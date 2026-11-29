@@ -92,7 +92,7 @@ def test_overlay_scripts_reference_variant_archive_and_official_indexes() -> Non
     assert '-Version "v3.0beta3"' in wrapper
 
     script = overlay.apply_script_text()
-    assert "Get-FileHash" in script
+    assert "[System.Security.Cryptography.SHA256]::Create()" in script
     assert "pip freeze" in script
     assert "New-Item -ItemType Directory -Force -Path $backupRoot" in script
     assert "tools\\7z\\7z.exe" in script

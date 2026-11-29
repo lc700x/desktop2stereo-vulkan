@@ -8,6 +8,7 @@
 - 深度模型扩展到 46 个条目：新增 DepthPro2-S/B/L/H、MoGe3-L/G 与 FlashDepth-S/L/Full；GUI 可直接下载所选模型，DepthPro2 使用公开 HF 镜像且无需 token；深度输出在 DIBR 前统一规范化。
 - Moonlight 串流随包提供 Sunshine 主机和 D2S GPU 编码器，AMD AMF 卡顿/停滞修复，macOS 直通媒体与 Metal viewer 全屏层级修复。
 - Windows 便携版继续提供 CUDA 12.8、ROCm RDNA1–3 与 ROCm gfx1200/gfx1201 三个变体；新增不含 Python 环境的覆盖升级补丁，脚本自动备份、校验并安装变化后的依赖。
+- 修复便携包原生 WGC 模块缺少 `cursor_capture` 参数导致的启动失败：发布包改为内置支持该参数的原生捕获模块，并在捕获后端保留旧绑定降级路径；同步提供仅替换两个文件的小增量补丁。
 - 已知限制：Moonlight XR 客户端连接与画面仍需头显端复核；OpenXR Screen Quad 保持禁用，推荐单 SBS Projection。公告版本为 `v3.0beta3`，应用内版本仍显示 `3.0beta`。
 
 ## 2026-11-01（对比 2026-10-17 打包版本）
