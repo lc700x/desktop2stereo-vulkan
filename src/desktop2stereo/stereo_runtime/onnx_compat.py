@@ -188,7 +188,137 @@ def stabilize_onnx_attention_for_migraphx(onnx_path: str | Path) -> int:
     return stabilized
 
 
+def stabilize_depthpro2_fp16_residual(onnx_path: str | Path) -> Path:
+    """Move the DepthPro2 residual stream into a safe FP16 range.
+
+    The large DepthPro2 presets contain LayerScale parameters whose products
+    can exceed the FP16 maximum.  TensorRT may execute the otherwise-explicit
+    FP32 residual casts in FP16 and turn those products into Inf/NaN.
+
+    This transform applies an algebraically equivalent global scale to the
+    encoder residual stream:
+
+    * scale the initial token stream by ``scale``;
+    * scale every encoder ``gamma_1``/``gamma_2`` by ``scale``;
+    * divide the reassemble convolution weights by ``scale`` so the decoder
+      receives the same feature magnitudes as before.
+
+    LayerNorm is invariant to the residual scale, so the encoder computation is
+    preserved while the largest FP16 intermediate is reduced by ``scale``.
+    """
+    source_path = Path(onnx_path)
+    if not source_path.is_file():
+        return source_path
+    target_path = source_path.with_name(f"{source_path.stem}_fp16safe{source_path.suffix}")
+    if target_path.is_file() and target_path.stat().st_mtime_ns >= source_path.stat().st_mtime_ns:
+        return target_path
+
+    try:
+        import numpy as np
+        import onnx
+        from onnx import helper, numpy_helper
+    except ImportError:
+        return source_path
+
+    model = onnx.load(str(source_path), load_external_data=False)
+    marker = next(
+        (node for node in model.graph.node if node.name == "D2SDepthPro2Fp16ResidualScale"),
+        None,
+    )
+    if marker is not None:
+        return source_path
+
+    scale = np.float32(0.25)
+    initializers: dict[str, object] = {}
+    for initializer in model.graph.initializer:
+        initializers[initializer.name] = numpy_helper.to_array(initializer)
+
+    gamma_names = [
+        name
+        for name in initializers
+        if name.startswith("model.encoder.blocks.")
+        and (name.endswith(".gamma_1") or name.endswith(".gamma_2"))
+    ]
+    if not gamma_names:
+        return source_path
+
+    for name in gamma_names:
+        value = initializers[name]
+        initializers[name] = (value.astype(np.float32) * scale).astype(value.dtype)
+
+    # Compensate the reassemble convolution weights for the scaled feature
+    # taps. Biases remain unchanged because the input scale is moved into the
+    # weights by the reciprocal factor.
+    for node in model.graph.node:
+        if node.op_type not in {"Conv", "ConvTranspose"} or "reassemble" not in node.name:
+            continue
+        if len(node.input) <= 1 or node.input[1] not in initializers:
+            continue
+        name = node.input[1]
+        value = initializers[name]
+        initializers[name] = (value.astype(np.float32) / scale).astype(value.dtype)
+
+    replacement_initializers = []
+    for initializer in model.graph.initializer:
+        value = initializers.get(initializer.name)
+        replacement_initializers.append(
+            initializer
+            if value is None
+            else numpy_helper.from_array(value, name=initializer.name)
+        )
+    model.graph.ClearField("initializer")
+    model.graph.initializer.extend(replacement_initializers)
+
+    block_input = next(
+        (
+            node.input[0]
+            for node in model.graph.node
+            if node.name.endswith("/blocks.0/norm1/LayerNormalization")
+        ),
+        None,
+    )
+    if block_input is None:
+        return source_path
+    producer_index = next(
+        (index for index, node in enumerate(model.graph.node) if block_input in node.output),
+        None,
+    )
+    if producer_index is None:
+        return source_path
+
+    scale_name = "d2s_depthpro2_fp16_residual_scale"
+    scaled_input = f"{block_input}__d2s_fp16safe"
+    model.graph.initializer.append(
+        numpy_helper.from_array(np.asarray([scale], dtype=np.float32), name=scale_name)
+    )
+    model.graph.node.insert(
+        producer_index + 1,
+        helper.make_node(
+            "Mul",
+            [block_input, scale_name],
+            [scaled_input],
+            name="D2SDepthPro2Fp16ResidualScale",
+        ),
+    )
+    for node in model.graph.node:
+        if node.name == "D2SDepthPro2Fp16ResidualScale":
+            continue
+        for index, value in enumerate(node.input):
+            if value == block_input:
+                node.input[index] = scaled_input
+
+    onnx.checker.check_model(model)
+    temporary_path = target_path.with_name(f".{target_path.name}.{os.getpid()}.tmp")
+    try:
+        onnx.save(model, str(temporary_path))
+        os.replace(temporary_path, target_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+    return target_path
+
+
 __all__ = [
     "normalize_onnx_transpose_perms",
+    "stabilize_depthpro2_fp16_residual",
     "stabilize_onnx_attention_for_migraphx",
 ]

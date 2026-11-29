@@ -44,6 +44,90 @@ def _compact_artifact_path(path: str | Path) -> str:
     return f"{parent_name}/{artifact.name}" if parent_name else artifact.name
 
 
+@dataclass(frozen=True)
+class _TensorRtOutputStats:
+    finite: bool
+    valid: bool
+    nonfinite_count: int
+    zero_count: int
+    min_value: float | None
+    max_value: float | None
+    mean_value: float | None
+    reason: str | None
+
+
+def _tensorrt_output_stats(depth: torch.Tensor) -> _TensorRtOutputStats:
+    """Inspect raw TensorRT output before depth normalization.
+
+    TensorRT can execute successfully while returning a poisoned buffer. A
+    fully NaN output is common for FP16 tactics on numerically sensitive
+    attention graphs, and an all-zero output otherwise looks like a valid
+    depth map after normalization.
+    """
+    if not isinstance(depth, torch.Tensor):
+        return _TensorRtOutputStats(
+            False, False, 0, 0, None, None, None, "output is not a tensor"
+        )
+    numel = int(depth.numel())
+    if numel == 0:
+        return _TensorRtOutputStats(False, False, 0, 0, None, None, None, "output is empty")
+    if not depth.is_floating_point():
+        return _TensorRtOutputStats(
+            False, False, 0, 0, None, None, None, "output is not floating point"
+        )
+
+    with torch.no_grad():
+        finite_mask = torch.isfinite(depth)
+        nonfinite_count = int((~finite_mask).sum().item())
+        zero_count = int((depth == 0).sum().item())
+        finite_values = depth[finite_mask]
+        if finite_values.numel():
+            min_value = float(finite_values.min().item())
+            max_value = float(finite_values.max().item())
+            mean_value = float(finite_values.mean().item())
+        else:
+            min_value = None
+            max_value = None
+            mean_value = None
+
+    reason = None
+    finite = nonfinite_count == 0
+    if not finite:
+        reason = f"non-finite values ({nonfinite_count}/{numel})"
+    else:
+        # A tiny fraction of legitimate zero response is possible at the far
+        # plane. All-zero or essentially all-zero output is not useful depth
+        # and usually indicates a failed TensorRT tactic or an uninitialized
+        # output buffer.
+        essentially_all_zero = zero_count * 1000 >= numel * 999
+        if essentially_all_zero:
+            reason = f"all-zero output ({zero_count}/{numel})"
+    return _TensorRtOutputStats(
+        finite=finite,
+        valid=reason is None,
+        nonfinite_count=nonfinite_count,
+        zero_count=zero_count,
+        min_value=min_value,
+        max_value=max_value,
+        mean_value=mean_value,
+        reason=reason,
+    )
+
+
+def _tensorrt_needs_fp16_residual_stabilization(model_id: str, model_name: str) -> bool:
+    """Return True for DepthPro2 variants that overflow FP16 TensorRT."""
+    key = f"{model_id} {model_name}".casefold()
+    return any(
+        token in key
+        for token in (
+            "depthpro2-l",
+            "depthpro2-h",
+            "depth-pro-2-l",
+            "depth-pro-2-h",
+        )
+    )
+
+
 def _infer_model_metadata_from_paths(
     onnx_path: Path,
     engine_path: Path,
@@ -643,6 +727,12 @@ class DistillAnyDepthBaseNativeTensorRt:
             model_id=model_id,
             model_name=model_name,
         )
+        self._fp16_residual_stabilization = _tensorrt_needs_fp16_residual_stabilization(
+            self.model_id, self.model_name
+        )
+        self._last_raw_output_stats: _TensorRtOutputStats | None = None
+        self._frame_count = 0
+        self._raw_output_validation_interval = 60
         self.depth_resolution = max(1, int(depth_resolution))
         self.local_files_only = bool(local_files_only)
         self.force_download = bool(force_download)
@@ -691,7 +781,9 @@ class DistillAnyDepthBaseNativeTensorRt:
         dtype = _dtype_from_onnx_name(onnx_path, self.dtype)
         if onnx_path != self.onnx_path or engine_path != self.engine_path or dtype != self.dtype:
             if self._engine is not None:
-                self._engine.close()
+                close = getattr(self._engine, "close", None)
+                if callable(close):
+                    close()
             self._engine = None
             self._cuda_graph_prepared = False
         self.onnx_path = onnx_path
@@ -706,11 +798,30 @@ class DistillAnyDepthBaseNativeTensorRt:
         )
         self.info = replace(self.info, onnx_path=str(self.onnx_path))
 
+    def _stabilize_fp16_artifacts(self, onnx_path: Path, engine_path: Path) -> tuple[Path, Path]:
+        if not self._fp16_residual_stabilization:
+            return onnx_path, engine_path
+        if "fp16" not in onnx_path.name.lower():
+            return onnx_path, engine_path
+        from ...onnx_compat import stabilize_depthpro2_fp16_residual
+
+        stabilized_onnx = stabilize_depthpro2_fp16_residual(onnx_path)
+        if stabilized_onnx == onnx_path:
+            return onnx_path, engine_path
+        if "_fp16safe" not in engine_path.stem:
+            engine_path = engine_path.with_name(f"{engine_path.stem}_fp16safe{engine_path.suffix}")
+        return stabilized_onnx, engine_path
+
     def _ensure_artifacts_for_input(self, height: int, width: int) -> None:
         input_size = self._preprocessor.input_size(height, width)
         if self._explicit_onnx_path is not None or self._explicit_engine_path is not None:
-            fixed_size = _input_size_from_artifact_name(self.onnx_path) or _input_size_from_artifact_name(self.engine_path) or input_size
-            self._set_artifact_paths(self.onnx_path, self.engine_path, fixed_size)
+            fixed_size = (
+                _input_size_from_artifact_name(self.onnx_path)
+                or _input_size_from_artifact_name(self.engine_path)
+                or input_size
+            )
+            onnx_path, engine_path = self._stabilize_fp16_artifacts(self.onnx_path, self.engine_path)
+            self._set_artifact_paths(onnx_path, engine_path, fixed_size)
             return
         if self._artifact_input_size == input_size and self.engine_path.exists():
             return
@@ -730,7 +841,11 @@ class DistillAnyDepthBaseNativeTensorRt:
             raise FileNotFoundError(f"ONNX artifact not found for {self.model_id} at input size {input_size}")
         source_path = Path(artifacts.selected_onnx_path) if artifacts.selected_onnx_path is not None else artifacts.paths.trt_path_for_dtype(self.onnx_dtype if self.onnx_dtype in ("fp16", "fp32") else "fp16")
         dtype_name = "fp32" if "fp32" in source_path.name.lower() else "fp16"
-        self._set_artifact_paths(artifacts.paths.onnx_path_for_dtype(dtype_name), artifacts.paths.trt_path_for_dtype(dtype_name), input_size)
+        onnx_path, engine_path = self._stabilize_fp16_artifacts(
+            artifacts.paths.onnx_path_for_dtype(dtype_name),
+            artifacts.paths.trt_path_for_dtype(dtype_name),
+        )
+        self._set_artifact_paths(onnx_path, engine_path, input_size)
 
     def load(self) -> NativeTensorRtEngine | None:
         if self._engine is not None:
@@ -802,7 +917,31 @@ class DistillAnyDepthBaseNativeTensorRt:
     def predict(self, rgb: torch.Tensor) -> torch.Tensor:
         return self.predict_profile(rgb).depth
 
+    def _should_validate_raw_output(self) -> bool:
+        frame_index = self._frame_count
+        self._frame_count += 1
+        return frame_index < 2 or frame_index % self._raw_output_validation_interval == 0
+
     def predict_profile(self, rgb: torch.Tensor) -> DepthProfileResult:
+        result = self._predict_profile_once(rgb)
+        stats = self._last_raw_output_stats
+        if stats is not None and not stats.valid:
+            raise RuntimeError(
+                f"TensorRT produced invalid depth output for {self.model_name}: {stats.reason}"
+            )
+        if stats is None:
+            return result
+        return replace(
+            result,
+            finite_depth=stats.finite,
+            nonfinite_count=stats.nonfinite_count,
+            depth_valid=stats.valid,
+            invalid_reason=stats.reason,
+        )
+
+    def _predict_profile_once(self, rgb: torch.Tensor) -> DepthProfileResult:
+        self._last_raw_output_stats = None
+
         def sync() -> None:
             if self.profile_sync and torch.cuda.is_available():
                 torch.cuda.synchronize(self.device)
@@ -871,6 +1010,16 @@ class DistillAnyDepthBaseNativeTensorRt:
                 predicted = engine(tensor)
         sync()
         _record_cuda_event(cuda_events, "depth_model_end", predicted)
+        if self._should_validate_raw_output():
+            self._last_raw_output_stats = _tensorrt_output_stats(predicted)
+            stats = self._last_raw_output_stats
+            cuda_events.update(
+                {
+                    "tensorrt_output_valid": bool(stats.valid),
+                    "tensorrt_output_nonfinite_count": stats.nonfinite_count,
+                    "tensorrt_output_zero_count": stats.zero_count,
+                }
+            )
         model_elapsed_ms = (time.perf_counter() - start) * 1000.0
         slot_wait_ms = 0.0
         slot_wait = getattr(engine, "slot_acquire_wait_ms", None)

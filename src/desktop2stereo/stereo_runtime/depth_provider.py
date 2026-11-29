@@ -127,6 +127,8 @@ class DepthProfileResult:
     model_profile: str | None = None
     zero_copy_output: bool = False
     host_readback_bytes: int = 0
+    depth_valid: bool = True
+    invalid_reason: str | None = None
 
     @property
     def total_ms(self) -> float:
@@ -146,6 +148,8 @@ class DepthProfileResult:
             "model_profile": self.model_profile,
             "zero_copy_output": bool(self.zero_copy_output),
             "host_readback_bytes": int(self.host_readback_bytes),
+            "depth_valid": bool(self.depth_valid),
+            "invalid_reason": self.invalid_reason,
             "raw_output_semantics": self.raw_output_semantics,
             "dibr_output_semantics": self.dibr_output_semantics,
         }

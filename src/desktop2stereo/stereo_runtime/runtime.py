@@ -243,6 +243,8 @@ class DepthRuntime:
                     slot_wait_ms=float(getattr(result, "slot_wait_ms", 0.0)),
                     finite_depth=bool(getattr(result, "finite_depth", True)),
                     nonfinite_count=int(getattr(result, "nonfinite_count", 0)),
+                    depth_valid=bool(getattr(result, "depth_valid", True)),
+                    invalid_reason=getattr(result, "invalid_reason", None),
                 )
 
         start = time.perf_counter()

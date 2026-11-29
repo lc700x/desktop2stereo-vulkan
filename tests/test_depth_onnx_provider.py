@@ -625,7 +625,7 @@ def test_native_tensorrt_provider_uses_engine_static_input_size(monkeypatch, tmp
 
         def __call__(self, tensor):
             captured["tensor_shape"] = tuple(tensor.shape)
-            return torch.zeros(1, 1, 294, 518, dtype=torch.float32)
+            return torch.ones(1, 1, 294, 518, dtype=torch.float32)
 
     class FakePreprocessor:
         fixed_input_size = None
@@ -663,7 +663,7 @@ def test_native_tensorrt_provider_reports_execution_slot(monkeypatch, tmp_path):
 
         def run_with_slot(self, tensor, *, synchronize):
             calls.append(("run", synchronize, tuple(tensor.shape)))
-            return torch.zeros(1, 1, 2, 2, dtype=torch.float32), 1
+            return torch.ones(1, 1, 2, 2, dtype=torch.float32), 1
 
         def slot_acquire_wait_ms(self, slot_index):
             assert slot_index == 1
