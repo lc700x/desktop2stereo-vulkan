@@ -1716,11 +1716,18 @@ def test_media_browser_stop_requests_shared_runtime_shutdown() -> None:
     assert presenter._accept_output is False
 
 
-def test_right_stick_scroll_sign_changes_only_vertical_axis() -> None:
+def test_right_stick_scroll_sign_changes_only_vertical_axis(monkeypatch) -> None:
     presenter = OpenXrVulkanPresenter()
     # Test the scroll sign, not user-local media state or live physical input.
     presenter._media_player_mode_active = lambda: False
     presenter._physical_input_has_priority = lambda **_kwargs: False
+    presenter._physical_input_override = False
+    monkeypatch.setattr(
+        core_openxr_vulkan, "_physical_mouse_active", lambda **_kwargs: False
+    )
+    monkeypatch.setattr(
+        core_openxr_vulkan, "_physical_keyboard_active", lambda **_kwargs: False
+    )
     calls = []
     presenter._accum_scroll = lambda x, y, dt: calls.append((x, y, dt))
 
