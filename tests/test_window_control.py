@@ -231,6 +231,43 @@ def test_cursor_suppression_replaces_system_cursor_images_for_overlay(monkeypatc
     assert sum(call[0] == "set" for call in calls) == 2 * len(window_control.SYSTEM_CURSOR_IDS)
 
 
+def test_restore_native_cursor_suppression_recovers_invisible_scheme(monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(window_control, "_cursor_suppression_windows", {123})
+    monkeypatch.setattr(
+        window_control,
+        "_set_native_cursor_suppressed",
+        lambda hidden: calls.append(("owned", bool(hidden))),
+    )
+    monkeypatch.setattr(
+        window_control.user32,
+        "GetCursorInfo",
+        lambda _info: calls.append(("queried", 0)) or True,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        window_control,
+        "ShowCursor",
+        lambda visible: calls.append(("show", bool(visible))) or 0,
+    )
+    monkeypatch.setattr(
+        window_control.user32,
+        "SystemParametersInfoW",
+        lambda action, size, value, flags: calls.append(
+            ("reload_scheme", action, flags)
+        )
+        or True,
+        raising=False,
+    )
+
+    window_control.restore_native_cursor_suppression(force=True)
+
+    assert calls[0] == ("owned", False)
+    assert ("show", True) in calls
+    assert ("reload_scheme", 0x0057, 0) in calls
+
+
 def test_overlay_registers_only_its_two_capture_excluded_windows(monkeypatch):
     overlay = object.__new__(window_control.StereoCursorOverlay)
     overlay.window_handles = [11, 22]

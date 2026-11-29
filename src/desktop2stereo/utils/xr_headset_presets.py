@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 
@@ -73,6 +74,55 @@ _PRESET_ALIASES = {
     "雷神 Air 1S": "Thunderobot Air 1S",
     "华为 Vision Glass": "Huawei Vision Glass",
 }
+_SYSTEM_NAME_PRESETS = (
+    (("quest3s",), "Meta Quest 3S"),
+    (("quest3",), "Meta Quest 3"),
+    (("questpro",), "Meta Quest Pro"),
+    (("quest2",), "Meta Quest 2"),
+    (("pico4",), "Pico 4 / 4 Ultra"),
+    (("piconeo3",), "Pico Neo 3"),
+    (("vivexrelite",), "HTC VIVE XR Elite"),
+    (("vivefocus3", "vivefocusvision"), "HTC VIVE Focus 3 / Vision"),
+    (("vivepro", "vivecosmos", "cosmos"), "HTC VIVE Pro / Cosmos"),
+    (("valveindex",), "Valve Index"),
+    (("pimaxcrystal", "crystal"), "Pimax Crystal / Light"),
+    (("pimax8k", "pimax5k", "pimaxartisan"), "Pimax 8K/5K/Artisan"),
+    (("dpvrsuper", "dpvre4", "dpvre3"), "DPVR E4 / E3"),
+    (("playstationvr2", "psvr2"), "Sony PS VR2"),
+    (("visionpro",), "Apple Vision Pro"),
+    (("varjoaero", "varjoxr3"), "Varjo Aero / XR-3"),
+)
+
+
+def _normalized_system_name(value: str | bytes | None) -> str:
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
+def detect_xr_headset_preset(value: str | bytes | None) -> XRHeadsetPreset | None:
+    """Map an OpenXR runtime system name to the closest UI headset preset."""
+    normalized = _normalized_system_name(value)
+    if not normalized:
+        return None
+    for tokens, preset_key in _SYSTEM_NAME_PRESETS:
+        if any(token in normalized for token in tokens):
+            return _PRESETS_BY_KEY[preset_key]
+    return None
+
+
+def controller_model_for_xr_headset(headset_key: str | None) -> str | None:
+    key = resolve_xr_headset_preset(headset_key).key
+    if key.startswith("Meta Quest"):
+        return "QUEST"
+    if key.startswith("Pico"):
+        return "PICO"
+    if key == "Valve Index":
+        return "INDEX"
+    if key.startswith("HTC VIVE"):
+        return "VIVE"
+    return None
+
 
 def resolve_xr_headset_preset(value: str | None) -> XRHeadsetPreset:
     text = str(value or "").strip()

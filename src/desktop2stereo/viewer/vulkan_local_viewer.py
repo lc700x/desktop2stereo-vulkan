@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from media_ui import (
+    MEDIA_BAR_HOVER_REDRAW_INTERVAL_S,
     MEDIA_BAR_TEXTURE_SIZE,
     MEDIA_BROWSER_LAYOUT_SIZE,
     MEDIA_BROWSER_TEXTURE_SIZE,
@@ -36,9 +37,13 @@ from media_ui import (
     media_browser_scrollbar_offset,
     media_control_enabled,
     media_bar_rect_for_eye,
+    media_hover_visual_key,
 )
 from utils.display_info import resolve_glfw_monitor_index
-from utils.queue_utils import _release_item
+from utils.queue_utils import (
+    _release_item,
+    media_frame_depth_ready_for_presentation,
+)
 from utils.sys_load import format_load_fields
 
 from viewer.cuda_vulkan_interop import CudaVulkanImageImporter
@@ -763,7 +768,9 @@ def _has_gpu_present_source(frame: Any, config: Any) -> bool:
 
 def is_media_capture_mode(capture_mode: Any) -> bool:
     """Return whether the Local Viewer is presenting interactive media."""
-    return str(capture_mode or "").strip().casefold() in {"file", "video"}
+    return str(capture_mode or "").strip().casefold() in {
+        "file", "video", "image", "media player",
+    }
 
 
 def frame_to_cuda_rgba(frame: Any) -> Any | None:
@@ -1063,6 +1070,8 @@ class VulkanLocalViewer:
         self._media_browser_rects: tuple[tuple[int, int, int, int], ...] = ()
         self._media_eye_rects: tuple[tuple[int, int, int, int], ...] = ()
         self._media_bar_texture_key: tuple[Any, ...] | None = None
+        self._media_bar_texture_base_key: tuple[Any, ...] | None = None
+        self._media_bar_hover_upload_at = 0.0
         self._media_browser_texture_key: tuple[Any, ...] | None = None
         self._media_browser_scroll = 0
         self._media_browser_scroll_drag = False
@@ -1467,7 +1476,7 @@ class VulkanLocalViewer:
             str(getattr(getattr(self, "config", None), "display_mode", "")),
         )
 
-    def _media_bar_texture_key_value(self) -> tuple[Any, ...]:
+    def _media_bar_texture_base_key_value(self) -> tuple[Any, ...]:
         state = self._media_state
         return (
             self._media_bar_expanded(),
@@ -1479,9 +1488,14 @@ class VulkanLocalViewer:
             int(float(state.get("duration", 0.0) or 0.0)),
             round(float(state.get("volume", 1.0) or 0.0), 2),
             state.get("audio_enabled"),
+            getattr(self.config, "locale", "EN"),
+        )
+
+    def _media_bar_texture_key_value(self) -> tuple[Any, ...]:
+        return (
+            *self._media_bar_texture_base_key_value(),
             self._media_hover_hit,
             round(self._media_hover_progress * 8) / 8,
-            getattr(self.config, "locale", "EN"),
         )
 
     def _media_browser_texture_key_value(self) -> tuple[Any, ...]:
@@ -1530,29 +1544,48 @@ class VulkanLocalViewer:
 
     def _refresh_media_textures(self) -> None:
         language = "CN" if getattr(self.config, "locale", "EN") == "CN" else "EN"
+        now = time.perf_counter()
         animator = getattr(self, "_media_hover_animation", None)
         if animator is None:
-            self._media_hover_hit = getattr(self, "_media_bar_hover", None)
+            self._media_hover_hit = media_hover_visual_key(
+                getattr(self, "_media_bar_hover", None)
+            )
             self._media_hover_progress = 1.0 if self._media_hover_hit else 0.0
         else:
             self._media_hover_hit, self._media_hover_progress = animator.update(
-                getattr(self, "_media_bar_hover", None), time.perf_counter()
+                getattr(self, "_media_bar_hover", None), now
             )
         media_bar_overlay = getattr(self, "_media_bar_overlay", None)
         if media_bar_overlay is not None and self._media_bar_visible():
+            base_key = self._media_bar_texture_base_key_value()
             key = self._media_bar_texture_key_value()
             if key != self._media_bar_texture_key:
-                rgba = build_media_bar_rgba(
-                    self._media_state,
-                    width=MEDIA_BAR_TEXTURE_SIZE[0],
-                    height=MEDIA_BAR_TEXTURE_SIZE[1],
-                    hover=self._media_hover_hit,
-                    hover_progress=self._media_hover_progress,
-                    lang=language,
-                    collapsed=not self._media_bar_expanded(),
+                hover_only = (
+                    getattr(self, "_media_bar_texture_base_key", None) == base_key
                 )
-                media_bar_overlay.set_rgba(rgba.tobytes(), MEDIA_BAR_TEXTURE_SIZE)
-                self._media_bar_texture_key = key
+                if (
+                    hover_only
+                    and now - getattr(self, "_media_bar_hover_upload_at", 0.0)
+                    < MEDIA_BAR_HOVER_REDRAW_INTERVAL_S
+                ):
+                    # Coalesce seek-preview motion. The next poll_events() call
+                    # will pick up the newest pointer position once the small
+                    # UI-only interval expires.
+                    pass
+                else:
+                    rgba = build_media_bar_rgba(
+                        self._media_state,
+                        width=MEDIA_BAR_TEXTURE_SIZE[0],
+                        height=MEDIA_BAR_TEXTURE_SIZE[1],
+                        hover=self._media_hover_hit,
+                        hover_progress=self._media_hover_progress,
+                        lang=language,
+                        collapsed=not self._media_bar_expanded(),
+                    )
+                    media_bar_overlay.set_rgba(rgba.tobytes(), MEDIA_BAR_TEXTURE_SIZE)
+                    self._media_bar_texture_key = key
+                    self._media_bar_texture_base_key = base_key
+                    self._media_bar_hover_upload_at = now
         media_browser_overlay = getattr(self, "_media_browser_overlay", None)
         if media_browser_overlay is not None and self._media_browser_visible():
             key = self._media_browser_texture_key_value()
@@ -1858,7 +1891,6 @@ class VulkanLocalViewer:
                 self._update_media_drag(hit_u)
             if not self._media_panel_hovered and self.config.pointer_mapping_enabled:
                 self._map_pointer_move(u, v)
-            self._refresh_media_textures()
             return
         self._media_pointer_uv = None
         self._media_hit_uv = None
@@ -2151,11 +2183,28 @@ class VulkanLocalViewer:
 
         return objc.objc_object(c_void_p=ptr)
 
+    def _hide_windows_system_cursor(self) -> None:
+        """Keep the OS pointer hidden over the Local Viewer window."""
+        if (
+            sys.platform != "win32"
+            or self.window is None
+            or self.config.cursor_passthrough
+        ):
+            return
+        cursor_attr = getattr(self.glfw, "CURSOR", None)
+        hidden_mode = getattr(self.glfw, "CURSOR_HIDDEN", None)
+        if cursor_attr is None or hidden_mode is None:
+            return
+        try:
+            self.glfw.set_input_mode(self.window, cursor_attr, hidden_mode)
+        except Exception:
+            pass
+
     def poll_events(self) -> None:
         self._read_media_state()
-        self._refresh_media_textures()
         self.glfw.poll_events()
         self._poll_media_pointer()
+        self._refresh_media_textures()
         if self.glfw.window_should_close(self.window):
             raise StopIteration
         self._keep_fullscreen_visible()
@@ -2166,6 +2215,7 @@ class VulkanLocalViewer:
                 show_in_app_switcher=self.config.show_in_app_switcher,
             )
         self._sync_media_passthrough()
+        self._hide_windows_system_cursor()
         if self.config.cursor_passthrough and self.config.hide_cursor_overlay:
             update_native_cursor_suppression()
 
@@ -3794,6 +3844,10 @@ class _TransferSource:
         monitor_size_ms = 0.0
         try:
             cap_mode = str(getattr(owner.config, "capture_mode", "") or "").strip()
+            if is_media_capture_mode(cap_mode):
+                # Never replace the decoded media aspect with the output
+                # monitor's aspect; presentation geometry must fit the frame.
+                return owner.config.input_size, 0.0
             if cap_mode.casefold() == "window":
                 title = str(getattr(owner.config, "window_title", "") or "").strip()
                 if title and sys.platform == "win32":
@@ -5033,6 +5087,15 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
                             preview_viewer = None
                             preview_disabled = True
                     continue
+            if not reused and not media_frame_depth_ready_for_presentation(
+                result, config.capture_mode
+            ):
+                # Keep the wall-clock media position/audio moving, but do not
+                # display a frame whose own depth inference is incomplete.
+                _release_item(result)
+                if config.on_breakdown_inc is not None:
+                    config.on_breakdown_inc("media_depth_incomplete_drop", 1)
+                continue
             if not reused and callable(media_clock_provider):
                 clock = media_clock_provider() or {}
                 metadata = getattr(result, "debug_info", None) or {}

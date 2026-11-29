@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import replace
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +12,10 @@ from stereo_runtime.depth_provider import (
     DISTILL_ANY_DEPTH_BASE_MODEL_ID,
     DepthProfileResult,
     DepthProviderInfo,
+    ZipDepthProvider,
     _is_zipdepth_model,
     _model_output_semantics,
     _model_profile_for,
-    ZipDepthProvider,
     _postprocess_generic_depth,
 )
 from stereo_runtime.depth_upsample import DepthUpsampleMode, _upsample_depth_canonical
@@ -26,6 +26,7 @@ from .pytorch_rocm import create_pytorch_rocm_provider, is_rocm_torch_available
 
 ZIPDEPTH_MIGRAPHX_MAX_ABS_DIFF = 0.05
 ZIPDEPTH_MIGRAPHX_RAW_MAX_ABS_DIFF = 0.005
+DEPTHPRO2_MIN_RESPONSE = 1.0e-6
 
 
 def _migraphx_output_index(name: str) -> int:
@@ -49,10 +50,11 @@ def build_migraphx_graph(
     fp8: bool = True,
     force_fp32: bool = False,
     force: bool = False,
+    stabilize_attention: bool = False,
 ) -> Path:
     onnx_path = Path(onnx_path)
     graph_path = Path(graph_path)
-    if graph_path.exists() and not force:
+    if graph_path.exists() and not force and not stabilize_attention:
         return graph_path
     if not onnx_path.exists():
         raise FileNotFoundError(f"ONNX file not found: {onnx_path}")
@@ -60,6 +62,25 @@ def build_migraphx_graph(
     import migraphx as mx
 
     graph_path.parent.mkdir(parents=True, exist_ok=True)
+    from stereo_runtime.onnx_compat import normalize_onnx_transpose_perms, stabilize_onnx_attention_for_migraphx
+
+    normalized_nodes = normalize_onnx_transpose_perms(onnx_path)
+    if normalized_nodes:
+        print(
+            f"[MIGraphX] Normalized {normalized_nodes} negative Transpose permutation(s) "
+            f"in {onnx_path.name}",
+            flush=True,
+        )
+    stabilized_blocks = stabilize_onnx_attention_for_migraphx(onnx_path) if stabilize_attention else 0
+    if stabilized_blocks:
+        print(
+            f"[MIGraphX] Stabilized {stabilized_blocks} attention block(s) in FP32 "
+            f"for {onnx_path.name}",
+            flush=True,
+        )
+    cache_invalidated = normalized_nodes > 0 or stabilized_blocks > 0
+    if graph_path.exists() and not force and not cache_invalidated:
+        return graph_path
     with activity_progress(f"Parsing ONNX for MIGraphX: {onnx_path.name}"):
         prog = mx.parse_onnx(str(onnx_path))
     if fp16 and not force_fp32:
@@ -220,6 +241,7 @@ class MIGraphXDepthProvider:
             family = ModelRegistry.default().get(self.model_name or self.model_id).family
         except KeyError:
             family = ""
+        self.model_family = family
         self.patch_size = (
             32
             if _is_zipdepth_model(self.model_id) or family == "depth-pro-2"
@@ -341,12 +363,25 @@ class MIGraphXDepthProvider:
             return self._load_zipdepth_encoder()
         if self.onnx_path is None and (self.build_graph or self.force_rebuild or not self.graph_path.exists()):
             raise FileNotFoundError("ONNX path is required to build a MIGraphX graph")
-        if self.onnx_path is not None and (self.build_graph or self.force_rebuild or not self.graph_path.exists()):
+        cache_invalidated = not self.graph_path.exists()
+        if self.model_family == "depth-pro-2" and self.onnx_path is not None:
+            from stereo_runtime.onnx_compat import (
+                normalize_onnx_transpose_perms,
+                stabilize_onnx_attention_for_migraphx,
+            )
+
+            normalized_nodes = normalize_onnx_transpose_perms(self.onnx_path)
+            stabilized_blocks = stabilize_onnx_attention_for_migraphx(self.onnx_path)
+            cache_invalidated = cache_invalidated or normalized_nodes > 0 or stabilized_blocks > 0
+            if self.graph_path.exists() and self.graph_path.stat().st_mtime_ns < self.onnx_path.stat().st_mtime_ns:
+                cache_invalidated = True
+        if self.onnx_path is not None and (self.build_graph or self.force_rebuild or cache_invalidated):
             build_migraphx_graph(
                 self.onnx_path,
                 self.graph_path,
                 fp16=True,
-                force=self.force_rebuild,
+                force=self.force_rebuild or cache_invalidated,
+                stabilize_attention=self.model_family == "depth-pro-2",
             )
         if not self.graph_path.exists():
             raise FileNotFoundError(f"MIGraphX graph not found: {self.graph_path}")
@@ -434,6 +469,12 @@ class MIGraphXDepthProvider:
             mode=self.depth_upsample,
             edge_strength=self.depth_upsample_edge_strength,
         )
+        if self.model_family == "depth-pro-2":
+            # Keep the far plane strictly positive. Zero exactly at the
+            # normalized far bound is visually equivalent, but downstream
+            # diagnostics and validation treat zero as an invalid/missing
+            # depth sample.
+            depth = depth.clamp_min(DEPTHPRO2_MIN_RESPONSE)
         sync()
         record("depth_upsample_end")
         record("depth_post_end")

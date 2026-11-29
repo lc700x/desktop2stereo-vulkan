@@ -50,6 +50,21 @@ _MEDIA_IMAGE_EXTENSIONS = (
     ".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp",
 )
 
+# A hidden PowerShell process does not naturally own the foreground window.
+# Give common dialogs a tiny transparent top-most owner so Windows activates
+# Explorer in front of the Flet GUI instead of behind it.
+_WINDOWS_PICKER_OWNER_SETUP = (
+    "$owner = New-Object System.Windows.Forms.Form; "
+    "$owner.ShowInTaskbar = $false; "
+    "$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None; "
+    "$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen; "
+    "$owner.Size = [System.Drawing.Size]::new(1, 1); "
+    "$owner.Opacity = 0; "
+    "$owner.TopMost = $true; "
+    "$owner.Show(); "
+    "$owner.Activate(); "
+)
+
 
 def _apple_script_quote(value: str) -> str:
     escaped = str(value or "").replace("\\", "\\\\").replace('"', '\\"')
@@ -99,8 +114,11 @@ def _native_media_picker(
                 "$dialog.Description = $env:D2S_PICKER_TITLE; "
                 "if ($env:D2S_PICKER_INITIAL_DIRECTORY) { "
                 "$dialog.SelectedPath = $env:D2S_PICKER_INITIAL_DIRECTORY }; "
-                "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
-                "[Console]::Out.Write($dialog.SelectedPath) }"
+                + _WINDOWS_PICKER_OWNER_SETUP
+                + "try { $result = $dialog.ShowDialog($owner); "
+                "if ($result -eq [System.Windows.Forms.DialogResult]::OK) { "
+                "[Console]::Out.Write($dialog.SelectedPath) } } "
+                "finally { $owner.Close(); $owner.Dispose() }"
             )
         else:
             script = (
@@ -110,8 +128,11 @@ def _native_media_picker(
                 "$dialog.Filter = 'Media files|*.*'; "
                 "if ($env:D2S_PICKER_INITIAL_DIRECTORY) { "
                 "$dialog.InitialDirectory = $env:D2S_PICKER_INITIAL_DIRECTORY }; "
-                "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
-                "[Console]::Out.Write($dialog.FileName) }"
+                + _WINDOWS_PICKER_OWNER_SETUP
+                + "try { $result = $dialog.ShowDialog($owner); "
+                "if ($result -eq [System.Windows.Forms.DialogResult]::OK) { "
+                "[Console]::Out.Write($dialog.FileName) } } "
+                "finally { $owner.Close(); $owner.Dispose() }"
             )
         result = subprocess.run(
             [
@@ -764,6 +785,83 @@ class GUIHandlerMixin:
         self.capture_mode_dd.update()
         self._sync_capture_mode_visibility()
 
+    def _media_source_readiness(self):
+        texts = UI_MESSAGES[getattr(self, "locale", "EN")]
+        if getattr(self, "capture_mode_key", "Monitor") != "File":
+            return True, ""
+        media_path = str(
+            getattr(self, "media_path", "")
+            or getattr(self, "_media_path", "")
+            or ""
+        ).strip()
+        if not media_path:
+            return False, texts["Select a media file before starting the runtime"]
+        expanded = os.path.abspath(os.path.expanduser(media_path))
+        if not os.path.exists(expanded):
+            return False, texts["Media source does not exist: {}"].format(expanded)
+        if os.path.isdir(expanded):
+            if is_disc_directory(expanded):
+                return True, ""
+            return False, texts["Select a media file before starting the runtime"]
+        extension = os.path.splitext(expanded)[1].casefold()
+        supported = set(_MEDIA_VIDEO_EXTENSIONS) | set(_MEDIA_IMAGE_EXTENSIONS)
+        if extension not in supported:
+            return False, texts["Could not open media: {}"].format(
+                "Unsupported media type"
+            )
+        return True, ""
+
+    def _refresh_media_file_display(self):
+        row = getattr(self, "media_file_row", None)
+        text = getattr(self, "media_path_text", None)
+        label = getattr(self, "media_file_label", None)
+        locale_messages = UI_MESSAGES[getattr(self, "locale", "EN")]
+        if label is not None:
+            label.value = locale_messages.get(
+                "Opened media:", "Opened media:"
+            )
+        media_path = str(
+            getattr(self, "media_path", "")
+            or getattr(self, "_media_path", "")
+            or ""
+        ).strip()
+        source_ready = False
+        if media_path and getattr(self, "capture_mode_key", "Monitor") == "File":
+            source_ready, _reason = self._media_source_readiness()
+        display_name = (
+            os.path.basename(os.path.normpath(media_path)) if source_ready else ""
+        )
+        if text is not None:
+            text.value = display_name
+            text.tooltip = media_path if display_name else None
+            text.visible = bool(display_name)
+        if row is not None:
+            row.visible = bool(display_name)
+
+    def _sync_run_button_state(self, *, running=None):
+        button = getattr(self, "run_btn", None)
+        if button is None:
+            return False
+        if running is None:
+            process = getattr(self, "process", None)
+            running = bool(getattr(self, "_starting", False)) or bool(
+                process is not None and getattr(process, "returncode", None) is None
+            )
+        source_ready, reason = self._media_source_readiness()
+        startup_ready = not bool(getattr(self, "_startup_defer_devices", False))
+        disabled = bool(running or not startup_ready or not source_ready)
+        tooltip = (
+            reason
+            if not source_ready
+            else UI_MESSAGES[getattr(self, "locale", "EN")].get("Run", "Run")
+        )
+        previous_tooltip = getattr(button, "tooltip", None)
+        changed = bool(button.disabled != disabled or previous_tooltip != tooltip)
+        button.disabled = disabled
+        if hasattr(button, "tooltip"):
+            button.tooltip = tooltip
+        return changed
+
     def _sync_capture_mode_visibility(self):
         mode = getattr(self, "capture_mode_key", "Monitor")
         is_media_player = mode == "File"
@@ -778,6 +876,7 @@ class GUIHandlerMixin:
         process_running = bool(getattr(self, "_starting", False)) or bool(
             process is not None and getattr(process, "returncode", None) is None
         )
+        run_button_changed = self._sync_run_button_state(running=process_running)
         self.capture_tool_label.visible = capture_tool_visible
         self.capture_tool_dd.visible = capture_tool_visible
         self.capture_tool_dd.disabled = is_media_player or process_running
@@ -787,6 +886,8 @@ class GUIHandlerMixin:
             self.capture_tool_label,
             self.capture_tool_dd,
         ]
+        if run_button_changed and hasattr(self, "run_btn"):
+            controls.append(self.run_btn)
         spacer = getattr(self, "_row8_spacer", None)
         if spacer is not None:
             spacer.visible = not is_media_player
@@ -795,7 +896,6 @@ class GUIHandlerMixin:
             ("media_controls_row", gui_media_controls_visible),
             ("media_transport_row", gui_media_controls_visible),
             ("media_seek_row", video_controls_visible),
-            ("media_path_text", gui_media_controls_visible),
             ("media_open_group", gui_media_controls_visible),
             ("media_open_file_label", gui_media_controls_visible),
             ("media_open_file_btn", gui_media_controls_visible),
@@ -822,13 +922,11 @@ class GUIHandlerMixin:
             if control is not None:
                 control.disabled = process_running
                 controls.append(control)
-        path_control = getattr(self, "media_path_text", None)
-        if path_control is not None:
-            path_control.value = str(
-                getattr(self, "_media_display_path", None)
-                or getattr(self, "media_path", "")
-                or ""
-            )
+        self._refresh_media_file_display()
+        for name in ("media_file_row", "media_file_label", "media_path_text"):
+            control = getattr(self, name, None)
+            if control is not None:
+                controls.append(control)
         self._safe_update(*controls)
         self._fit_window_to_content()
 
@@ -906,7 +1004,28 @@ class GUIHandlerMixin:
             selected_path if is_directory else os.path.dirname(selected_path)
         )
         if is_directory and not is_disc_directory(selected_path):
-            media_path = ""
+            # Selecting a browser location is not selecting a playable source.
+            # Keep the last file and its resume position intact so returning to
+            # Media Player still starts the previous item safely.
+            try:
+                current_position = max(
+                    0.0, float(getattr(self, "media_resume_position", 0.0) or 0.0)
+                )
+            except (TypeError, ValueError):
+                current_position = 0.0
+            if getattr(self, "_config", None) is not None:
+                self._config["Media Browser Directory"] = selected_path
+            self._persist_media_state(
+                media_path=current_path,
+                position=current_position,
+                browser_directory=selected_path,
+            )
+            self._refresh_media_file_display()
+            self._sync_run_button_state()
+            if not current_path:
+                self.set_status(texts["Select a media file before starting the runtime"])
+            self._fit_window_to_content()
+            return False
         same_video = (
             current_path
             and not is_directory
@@ -933,11 +1052,9 @@ class GUIHandlerMixin:
             self._config["Media Playback Position"] = position
             if browser_directory:
                 self._config["Media Browser Directory"] = browser_directory
-        path_control = getattr(self, "media_path_text", None)
-        if path_control is not None:
-            path_control.value = selected_path
-            self._safe_update(path_control)
         self._persist_media_state(media_path=media_path, position=position)
+        self._refresh_media_file_display()
+        self._sync_run_button_state()
         if getattr(self, "_media_session_id", None):
             self._write_media_command(
                 "open",
@@ -955,7 +1072,8 @@ class GUIHandlerMixin:
             return
         if not getattr(self, "_media_session_id", None):
             texts = UI_MESSAGES[self.locale]
-            selected_path = _native_media_picker(
+            selected_path = await asyncio.to_thread(
+                _native_media_picker,
                 directory=False,
                 title=texts.get("Select Video", "Select Video"),
                 initial_directory=self._media_initial_directory(),
@@ -975,7 +1093,8 @@ class GUIHandlerMixin:
             return
         if not getattr(self, "_media_session_id", None):
             texts = UI_MESSAGES[self.locale]
-            selected_path = _native_media_picker(
+            selected_path = await asyncio.to_thread(
+                _native_media_picker,
                 directory=True,
                 title=texts.get("Select Directory", "Select Directory"),
                 initial_directory=self._media_initial_directory(),
@@ -2435,6 +2554,10 @@ class GUIHandlerMixin:
             self.capture_mode_key = "Monitor"
         self.capture_mode_dd.value = t[label_keys[self.capture_mode_key]]
         self.capture_mode_dd.reapply_width()
+        if hasattr(self, "media_file_label"):
+            self.media_file_label.value = t.get(
+                "Opened media:", "Opened media:"
+            )
         self.stream_url_label.value = t["Streamer URL"]
         self.stream_port_label.value = t["Streamer Port:"]
         self.stream_proto_label.value = t["Stream Protocol:"]

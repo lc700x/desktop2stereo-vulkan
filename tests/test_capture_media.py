@@ -15,6 +15,7 @@ import pytest
 from capture.media import (
     MediaCaptureSource,
     _amf_vpp_filter,
+    _audio_dac_time,
     _is_amf_vpp_unavailable,
     _is_hardware_decode_unavailable,
     _is_software_decoder_unavailable,
@@ -23,6 +24,7 @@ from capture.media import (
     _probe_media,
     _resolve_amf_output_size,
     _resolve_media_playback_cadence,
+    _safe_media_position,
     _select_media_cadence_fps_for_display,
     _video_filter,
     _video_pixel_format,
@@ -1522,6 +1524,11 @@ def test_preferred_audio_output_device_prefers_windows_wasapi(monkeypatch):
     assert _preferred_audio_output_device(SoundDevice) == 17
 
 
+def test_audio_dac_time_falls_back_when_portaudio_clock_domain_is_relative():
+    assert _audio_dac_time(0.02, 6226.43, 0.0) == pytest.approx(6226.43)
+    assert _audio_dac_time(100.01, 200.0, 100.0) == pytest.approx(200.01)
+
+
 def test_audio_loop_records_device_failure_without_thread_exception():
     class Stream:
         def write(self, _samples):
@@ -1907,6 +1914,29 @@ def test_buffered_playback_bounds_large_exact_cadence_lag() -> None:
     assert item[2] == 4
     assert source._frame_buffer_stale_drops == 4
     assert [entry[2] for entry in source._frame_buffer] == [5, 6, 7]
+
+
+def test_media_resume_inside_eof_guard_restarts_from_zero():
+    duration = 346.410333
+
+    assert _safe_media_position(
+        346.35,
+        duration,
+        reset_near_end=True,
+    ) == 0.0
+    assert _safe_media_position(
+        100.0,
+        duration,
+        reset_near_end=True,
+    ) == pytest.approx(100.0)
+
+    # An explicit seek to the end lands just before the guard tail so the last
+    # decodable image can be presented and held instead of clearing to black.
+    assert _safe_media_position(
+        duration,
+        duration,
+        reset_near_end=False,
+    ) == pytest.approx(duration - 0.5)
 
 
 def test_media_initial_cadence_uses_requested_ceiling_not_fixed_40fps(monkeypatch):
@@ -2382,6 +2412,7 @@ def test_media_audio_setup_uses_dac_callback_and_precise_seek_pts(monkeypatch):
     assert calls[0]["blocksize"] == 480
     assert callable(calls[0]["callback"])
     assert source._audio_started_at is None
+    assert source._audio_callback_stream is True
     assert source._audio_sync.generation == 3
 
 
@@ -2424,6 +2455,49 @@ def test_media_audio_setup_uses_raw_stream_on_macos(monkeypatch):
 
     assert calls[0]["blocksize"] == 480
     assert "callback" not in calls[0]
+    assert source._audio_callback_stream is False
+
+
+def test_audio_reader_does_not_write_to_callback_stream():
+    data = np.arange(960, dtype=np.float32).reshape(480, 2)
+
+    class CallbackStream:
+        def __init__(self):
+            self.write_calls = 0
+
+        def write(self, _samples):
+            self.write_calls += 1
+            raise RuntimeError("callback stream must not be written directly")
+
+        def close(self):
+            pass
+
+    stream = CallbackStream()
+    chunks = []
+    process = SimpleNamespace(
+        stdout=io.BytesIO(data.tobytes()),
+        poll=lambda: 0,
+    )
+    source = object.__new__(MediaCaptureSource)
+    source._audio_process = process
+    source._audio_stream = stream
+    source._audio_stop = threading.Event()
+    source._audio_callback_stream = True
+    source._audio_sync = SimpleNamespace(
+        enqueue=lambda samples, stop: chunks.append(samples) or True,
+        render=lambda *_args, **_kwargs: None,
+        note_source_eof=lambda: None,
+    )
+    source.audio_error = ""
+    source.volume = 1.0
+    source.muted = False
+
+    source._audio_loop()
+
+    assert len(chunks) == 1
+    assert np.array_equal(chunks[0], data)
+    assert stream.write_calls == 0
+    assert source.audio_error == ""
 
 
 def test_media_audio_reader_assembles_partial_samples_without_timestamp_loss():

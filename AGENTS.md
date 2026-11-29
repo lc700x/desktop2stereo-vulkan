@@ -44,6 +44,11 @@ tests may skip when hardware or libraries are unavailable; record the
 environment for hardware validation. No repository-wide coverage threshold is
 configured.
 
+For repeated XR/OpenXR rendering validation, use the local `openxr_simulator`
+MCP tools with the local OpenXR-Simulator runtime selected through
+`XR_RUNTIME_JSON`. Do not substitute MetaXRSimulator / `metavr xrsim` unless the
+user explicitly requests it.
+
 ## Commit & Pull Request Guidelines
 
 Use Conventional Commits such as `fix(capture): handle lost monitor` or

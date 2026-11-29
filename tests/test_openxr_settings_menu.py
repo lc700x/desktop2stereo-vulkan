@@ -21,6 +21,8 @@ from xr_viewer.settings_menu import (
     _SIDEBAR_PANEL_RIGHT,
     PICTURE_DEFAULTS,
     SETTINGS_MENU_TEXTURE_SIZE,
+    SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD,
+    SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD,
     clamp_picture_values,
 )
 
@@ -149,12 +151,15 @@ def test_slider_hit_and_quantization():
     assert control.value_from_u((x0 + x1) * 0.5) == 1.1
 
 
-def test_outside_click_opens_only_after_release():
+def test_outside_click_opens_only_after_deliberate_trigger_press():
     menu = OpenXrSettingsMenu()
-    assert menu.sample_trigger(0, 0.8, outside_targets=True) is False
-    assert menu.sample_trigger(0, 0.2, outside_targets=True) is True
-    assert menu.sample_trigger(1, 0.8, outside_targets=False) is False
-    assert menu.sample_trigger(1, 0.2, outside_targets=False) is False
+    light_press = SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD - 0.01
+    assert menu.sample_trigger(0, light_press, outside_targets=True) is False
+    assert menu.sample_trigger(0, SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD, outside_targets=True) is False
+    assert menu.sample_trigger(0, SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD, outside_targets=True) is False
+    assert menu.sample_trigger(0, SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD, outside_targets=True) is True
+    assert menu.sample_trigger(1, SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD, outside_targets=False) is False
+    assert menu.sample_trigger(1, SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD, outside_targets=False) is False
 
 
 def test_disabled_curve_control_does_not_hit():

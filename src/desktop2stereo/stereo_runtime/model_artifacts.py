@@ -207,13 +207,14 @@ def ensure_model_downloaded(
             f"ZipDepth checkpoint download failed: {model_dir / filename}"
         ) from last_error
 
+    from huggingface_hub import snapshot_download
+
     from .depth_provider import (
         _download_hf_file_direct,
         _hf_download_progress_patch,
         _hf_endpoint,
         _reachable_hf_endpoints,
     )
-    from huggingface_hub import snapshot_download
 
     endpoints = _reachable_hf_endpoints(model_spec.model_id)
     last_error: Exception | None = None
@@ -485,9 +486,20 @@ def ensure_migraphx_graph(
     force_rebuild: bool = False,
 ) -> Path:
     graph_path = Path(graph_path)
-    if graph_path.exists() and not force_rebuild:
+    onnx_path = Path(onnx_path)
+    stabilize_attention = model_spec.family == "depth-pro-2"
+    cache_invalidated = False
+    if stabilize_attention and onnx_path.is_file():
+        from .onnx_compat import normalize_onnx_transpose_perms, stabilize_onnx_attention_for_migraphx
+
+        normalized_nodes = normalize_onnx_transpose_perms(onnx_path)
+        stabilized_blocks = stabilize_onnx_attention_for_migraphx(onnx_path)
+        cache_invalidated = normalized_nodes > 0 or stabilized_blocks > 0
+        if graph_path.exists() and graph_path.stat().st_mtime_ns < onnx_path.stat().st_mtime_ns:
+            cache_invalidated = True
+    if graph_path.exists() and not force_rebuild and not cache_invalidated:
         return graph_path
-    if not build_if_missing and not force_rebuild:
+    if not build_if_missing and not force_rebuild and not cache_invalidated:
         raise FileNotFoundError(f"MIGraphX graph not found for {model_spec.model_id}: {graph_path}")
 
     from .providers.amd.migraphx import build_migraphx_graph
@@ -496,7 +508,8 @@ def ensure_migraphx_graph(
         onnx_path,
         graph_path,
         fp16=dtype_from_onnx_path(onnx_path) == "fp16",
-        force=force_rebuild,
+        force=force_rebuild or cache_invalidated,
+        stabilize_attention=stabilize_attention,
     )
 
 
@@ -573,6 +586,19 @@ def prepare_model_artifacts(
             trt_ready = wants_trt and trt_path.exists()
         elif selected_onnx is None and not executable_ready:
             notes.append("onnx artifact missing")
+        if wants_migraphx and spec.family == "depth-pro-2" and selected_onnx is not None:
+            from .onnx_compat import normalize_onnx_transpose_perms, stabilize_onnx_attention_for_migraphx
+
+            normalized_nodes = normalize_onnx_transpose_perms(selected_onnx)
+            stabilized_blocks = stabilize_onnx_attention_for_migraphx(selected_onnx)
+            graph_is_stale = (
+                existing_migraphx is not None
+                and existing_migraphx.stat().st_mtime_ns < selected_onnx.stat().st_mtime_ns
+            )
+            if normalized_nodes > 0 or stabilized_blocks > 0 or graph_is_stale:
+                existing_migraphx = None
+                migraphx_path = paths.migraphx_fp16_path
+                migraphx_ready = False
         progress.update(1)
 
         progress.set_postfix_str("checking runtime artifact", refresh=True)

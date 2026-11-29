@@ -129,7 +129,7 @@ def test_parallel_depth_scheduler_waits_for_native_workers_on_close():
     assert calls == [(True, True)]
 
 
-def test_media_depth_reuse_is_bounded_to_media_generation_and_age():
+def test_media_depth_reuse_requires_exact_media_identity_by_default():
     import time
 
     loop = object.__new__(RuntimePipelineLoop)
@@ -184,34 +184,19 @@ def test_media_depth_reuse_is_bounded_to_media_generation_and_age():
             "source_pts": 4.033333,
         },
     )
-    temporal = loop._media_depth_reuse_candidate(
-        ctx, next_source_frame, frame_rgb, (2, 2), target_key
-    )
-    assert temporal is not None
-    assert temporal[0] is loop._media_depth_profile
-    assert loop._media_depth_cache_reason == "temporal_reuse"
-
-    changed_generation = CapturedFrame(
-        frame=captured.frame,
-        target_height=2,
-        timestamp=1.0,
-        capture_mode="Video",
-        metadata={
-            "capture_frame_id": 12,
-            "media_generation": 5,
-            "source_frame_index": 0,
-            "source_pts": 0.0,
-        },
-    )
     assert loop._media_depth_reuse_candidate(
-        ctx,
-        changed_generation,
-        frame_rgb,
-        (2, 2),
-        pipeline_module._source_target_key(changed_generation),
+        ctx, next_source_frame, frame_rgb, (2, 2), target_key
     ) is None
     assert loop._media_depth_profile is None
-    assert loop._media_depth_cache_reason == "generation_mismatch"
+    assert loop._media_depth_cache_reason == "identity_mismatch"
+
+
+def test_media_depth_temporal_reuse_is_explicit_opt_in(monkeypatch):
+    ctx = SimpleNamespace(run_mode="OpenXR")
+    monkeypatch.delenv("D2S_MEDIA_DEPTH_TEMPORAL_REUSE", raising=False)
+    assert not RuntimePipelineLoop._media_depth_temporal_reuse_enabled(ctx)
+    monkeypatch.setenv("D2S_MEDIA_DEPTH_TEMPORAL_REUSE", "1")
+    assert RuntimePipelineLoop._media_depth_temporal_reuse_enabled(ctx)
 
 
 def test_media_depth_reuse_is_disabled_for_media_frames():

@@ -12,19 +12,23 @@ from xr_viewer.overlay_textures import load_overlay_font_for_text
 from xr_viewer.settings_menu import OPENXR_MENU_COLORS, OPENXR_MENU_RADII
 
 _FONT_PATH = Path(__file__).resolve().parent / "xr_viewer" / "fonts" / "InterVariable.ttf"
-MEDIA_BAR_LAYOUT_SIZE = (1024, 160)
-MEDIA_BAR_TEXTURE_SIZE = (2048, 320)
+MEDIA_BAR_LAYOUT_SIZE = (1024, 184)
+MEDIA_BAR_TEXTURE_SIZE = (2048, 368)
+MEDIA_BAR_EYE_WIDTH_FRACTION = 0.96
+MEDIA_BAR_HALF_SBS_UI_SCALE = 1.5
 _MEDIA_BAR_SIZE = MEDIA_BAR_LAYOUT_SIZE
 MEDIA_BROWSER_LAYOUT_SIZE = (1600, 1200)
 MEDIA_BROWSER_TEXTURE_SIZE = (2048, 1536)
 MEDIA_BROWSER_TEXTURE_ASPECT = (
     MEDIA_BROWSER_TEXTURE_SIZE[0] / MEDIA_BROWSER_TEXTURE_SIZE[1]
 )
-MEDIA_BROWSER_XR_MAX_WIDTH_FRACTION = 0.94
-MEDIA_BROWSER_XR_MAX_HEIGHT_FRACTION = 0.90
-MEDIA_BROWSER_FONT_SCALE_MIN = 1.0
-MEDIA_BROWSER_FONT_SCALE_MAX = 2.6
+MEDIA_BROWSER_XR_MAX_WIDTH_FRACTION = 0.98
+MEDIA_BROWSER_XR_MAX_HEIGHT_FRACTION = 0.98
+MEDIA_BROWSER_FONT_SCALE_MIN = 1.4
+MEDIA_BROWSER_FONT_SCALE_MAX = 2.8
 # A 705px panel is the 1080p Half-SBS eye layout; keep its text at 1.6x.
+# Large high-resolution eye layouts previously bottomed out at 1.0, which
+# made controls difficult to read when the browser was screen height-limited.
 MEDIA_BROWSER_FONT_BOOST = 0.94
 _MEDIA_BROWSER_SIZE = MEDIA_BROWSER_LAYOUT_SIZE
 MEDIA_BROWSER_VISIBLE_ROWS = 10
@@ -36,6 +40,12 @@ _BROWSER_THUMBNAIL_SIZE = (384, 216)
 _BROWSER_THUMBNAIL_CACHE_ITEMS = 32
 _BROWSER_THUMBNAIL_MAX_PENDING = 8
 MEDIA_HOVER_DURATION_S = 0.16
+# Seek hover only moves a small preview marker. Quantizing that visual position
+# avoids rebuilding the full media-bar texture for every pointer/ray fraction.
+MEDIA_HOVER_SEEK_PREVIEW_STEPS = 120
+# Full media-bar textures are intentionally refreshed at most this often when
+# only hover visuals change. State changes still redraw immediately.
+MEDIA_BAR_HOVER_REDRAW_INTERVAL_S = 1.0 / 30.0
 MEDIA_POINTER_IDLE_SECONDS = 3.0
 _MEDIA_HOVER_BUTTON_SCALE = 0.035
 _MEDIA_HOVER_ROW_SCALE = 0.010
@@ -303,7 +313,7 @@ class MediaHoverAnimation:
         if hover != self.target_hit:
             self.target_hit = hover
             if hover is not None:
-                self.visual_hit = hover
+                self.visual_hit = media_hover_visual_key(hover)
                 if next_identity != previous_identity:
                     self.progress = 0.0
         if self.last_at is None:
@@ -381,6 +391,31 @@ def _hover_animation_identity(hover: str | None) -> str | None:
     return str(hover)
 
 
+def media_hover_visual_key(hover: str | None) -> str | None:
+    """Return the stable hover value used to rasterize media textures.
+
+    Exact seek fractions remain in the viewer's raw hover state for clicks and
+    drags. Only the preview marker is quantized so pointer/ray jitter cannot
+    force a full media-bar rebuild for every event.
+    """
+    if not hover:
+        return None
+    value = str(hover)
+    action, target = _hover_parts(value)
+    if action == "volume":
+        # The bar paints volume from the media state, not the hover fraction.
+        return "volume"
+    if action != "seek":
+        return value
+    try:
+        fraction = _clamp01(float(target))
+    except (TypeError, ValueError):
+        return value
+    steps = max(1, int(MEDIA_HOVER_SEEK_PREVIEW_STEPS))
+    bucket = round(fraction * steps)
+    return f"seek:{bucket / steps:.6f}"
+
+
 def _hover_amount(hover: str | None, action: str, progress: float) -> float:
     return _clamp01(progress) if _hover_parts(hover)[0] == str(action).casefold() else 0.0
 
@@ -393,9 +428,9 @@ def _draw_control_surface(
     hovered: bool,
     progress: float,
     primary: bool = False,
-    idle_alpha: int = 220,
-    disabled_alpha: int = 105,
-    hover_alpha: int = 230,
+    idle_alpha: int = 250,
+    disabled_alpha: int = 150,
+    hover_alpha: int = 255,
     radius: int = OPENXR_MENU_RADII["control"],
 ) -> tuple[int, int, int, int]:
     amount = _clamp01(progress) if hovered and enabled else 0.0
@@ -800,8 +835,28 @@ def media_control_enabled(action: str, state: dict) -> bool:
 
 
 def _seek_track_rect(width: int, height: int) -> tuple[int, int, int, int]:
-    track_y = max(26, int(height * 0.20))
-    return (24, track_y - 10, width - 78, track_y + 16)
+    margin = max(24, int(width * 0.026))
+    time_width = max(68, int(width * 0.068))
+    time_gap = max(6, int(width * 0.006))
+    track_y = max(32, int(height * 0.20))
+    return (
+        margin + time_width + time_gap,
+        track_y - 10,
+        width - margin - 60 - time_width - time_gap,
+        track_y + 16,
+    )
+
+
+def _browser_stop_rect(
+    width: int, height: int
+) -> tuple[int, int, int, int]:
+    """Keep the stop control inset from every sidebar edge."""
+    width, height = _browser_layout_dimensions(width, height)
+    panel_inset = 28
+    control_padding = max(16, int(width * 0.012))
+    left = panel_inset + control_padding
+    top = panel_inset + control_padding
+    return (left, top, left + 184, top + 72)
 
 
 def _browser_layout(state: dict, width: int, height: int) -> dict[str, int | str]:
@@ -811,14 +866,12 @@ def _browser_layout(state: dict, width: int, height: int) -> dict[str, int | str
     recent = list(state.get("recent_entries") or [])
     playlist = list(state.get("playlist_entries") or [])
     sidebar_right = max(480, min(520, int(width * 0.31)))
+    stop_rect = _browser_stop_rect(width, height)
     mount_count = min(4, len(mounts))
     recent_count = min(2, len(recent))
     playlist_offset = max(0, min(int(state.get("playlist_offset", 0) or 0), max(0, len(playlist) - 1)))
     playlist_count = min(4, len(playlist) - playlist_offset)
-    locations_heading_y = max(
-        132,
-        max(32, int(width * 0.018)) + 64 + 20,
-    )
+    locations_heading_y = max(132, stop_rect[3] + 24)
     mount_top = max(150, int(height * 0.125), locations_heading_y + 38)
     mount_row_height = 72
     recent_heading_y = mount_top + mount_count * mount_row_height + 34
@@ -989,11 +1042,11 @@ def _browser_grid_card_rect(
 
 
 def _browser_grid_add_rect(card: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-    return (card[2] - 56, card[3] - 56, card[2] - 8, card[3] - 8)
+    return (card[2] - 64, card[3] - 64, card[2] - 8, card[3] - 8)
 
 
 def _browser_list_add_rect(center_y: int, width: int) -> tuple[int, int, int, int]:
-    return (width - 94, center_y - 24, width - 46, center_y + 24)
+    return (width - 104, center_y - 28, width - 48, center_y + 28)
 
 
 def _browser_button_rects(
@@ -1005,29 +1058,25 @@ def _browser_button_rects(
     footer_margin = max(48, int(width * 0.030))
     top_gap = max(10, int(width * 0.008))
     footer_gap = max(24, int(width * 0.015))
-    button_w = 168
-    footer_button_w = 112
-    button_h = 64
+    button_w = 184
+    footer_button_w = 136
+    button_h = 72
     footer_y = height - footer_margin - button_h
     refresh_x = width - top_margin - button_w
     up_x = refresh_x - top_gap - button_w
     close_x = up_x - top_gap - button_w
-    view_size = 56
+    view_size = 64
     view_gap = 8
     view_list_x = close_x - view_gap - view_size
     view_grid_x = view_list_x - view_gap - view_size
-    sort_w = 96
+    sort_w = 112
     sort_x = view_grid_x - top_gap - sort_w
     previous_x = footer_margin
     next_x = previous_x + footer_button_w + footer_gap
     clear_x = next_x + footer_button_w + footer_gap
+    stop_rect = _browser_stop_rect(width, height)
     return {
-        "viewer_stop": (
-            top_margin,
-            top_margin,
-            top_margin + button_w,
-            top_margin + button_h,
-        ),
+        "viewer_stop": stop_rect,
         "browser_view_grid": (
             view_grid_x,
             top_margin,
@@ -1087,9 +1136,8 @@ def _browser_button_rects(
 def _button_rects(width: int, height: int) -> dict[str, tuple[int, int, int, int]]:
     # Spacing follows one rule: equal outer padding, one gutter inside each
     # group, and equal flexible gutters between the three logical groups.
-    margin = max(18, int(width * 0.018))
-    gap = max(10, int(width * 0.012))
-    control_center = 108
+    margin = max(24, int(width * 0.026))
+    control_center = int(height * 0.64)
     open_h = 72
     small_h = 64
     play_size = 80
@@ -1110,39 +1158,65 @@ def _button_rects(width: int, height: int) -> dict[str, tuple[int, int, int, int
 
     open_file_w = max(136, min(164, int(width * 0.148)))
     open_disc_w = max(132, min(156, int(width * 0.142)))
-    browse_right = margin + open_file_w
-    disc_left = browse_right + gap
-    disc_right = disc_left + open_disc_w
-
     previous_w = 64
     step_w = 64
     play_w = play_size
-    transport_w = previous_w * 2 + step_w * 2 + play_w + gap * 4
-
     mute_w = 64
     volume_w = max(132, min(150, int(width * 0.146)))
-    volume_left = width - margin - volume_w
-    mute_left = volume_left - gap - mute_w
-    transport_left = disc_right + max(
-        gap,
-        (mute_left - disc_right - transport_w) // 2,
+    widths = (
+        open_file_w,
+        open_disc_w,
+        previous_w,
+        step_w,
+        play_w,
+        step_w,
+        previous_w,
+        mute_w,
+        volume_w,
     )
-    previous_left = transport_left
-    seek_back_left = previous_left + previous_w + gap
-    play_left = seek_back_left + step_w + gap
-    seek_forward_left = play_left + play_w + gap
-    next_left = seek_forward_left + step_w + gap
-    return {
-        "browse": (margin, open_top, browse_right, open_bottom),
-        "browse_disc": (disc_left, open_top, disc_right, open_bottom),
-        "previous": (previous_left, y0, previous_left + previous_w, bottom),
-        "seek-10": (seek_back_left, y0, seek_back_left + step_w, bottom),
-        "play": (play_left, play_top, play_left + play_w, play_bottom),
-        "seek+10": (seek_forward_left, y0, seek_forward_left + step_w, bottom),
-        "next": (next_left, y0, next_left + previous_w, bottom),
-        "mute": (mute_left, y0, mute_left + mute_w, bottom),
-        "volume": (volume_left, y0, volume_left + volume_w, bottom),
-        "media_exit": (width - 60, 12, width - 12, 60),
+    total_width = sum(widths)
+    gap = max(10, (width - 2 * margin - total_width) // (len(widths) - 1))
+    leftover = width - 2 * margin - total_width - gap * (len(widths) - 1)
+    cursor = margin + max(0, leftover) // 2
+    rects = {}
+    content_top = {
+        "browse": open_top,
+        "browse_disc": open_top,
+        "play": play_top,
+    }
+    content_bottom = {
+        "browse": open_bottom,
+        "browse_disc": open_bottom,
+        "play": play_bottom,
+    }
+    for key, control_width in zip(
+        (
+            "browse",
+            "browse_disc",
+            "previous",
+            "seek-10",
+            "play",
+            "seek+10",
+            "next",
+            "mute",
+            "volume",
+        ),
+        widths,
+    ):
+        rects[key] = (
+            cursor,
+            content_top.get(key, y0),
+            cursor + control_width,
+            content_bottom.get(key, bottom),
+        )
+        cursor += control_width + gap
+    rects.update({
+        "media_exit": (
+            width - margin - 48,
+            margin,
+            width - margin,
+            margin + 48,
+        ),
         "browser_up": (browser_up_x, browser_button_y, browser_up_x + browser_button_w, browser_button_bottom),
         "browser_refresh": (
             browser_refresh_x,
@@ -1155,7 +1229,8 @@ def _button_rects(width: int, height: int) -> dict[str, tuple[int, int, int, int
         "playlist_previous": (margin, footer_y, margin + 82, footer_y + 48),
         "playlist_next": (margin + 88, footer_y, margin + 170, footer_y + 48),
         "playlist_clear": (margin + 176, footer_y, margin + 272, footer_y + 48),
-    }
+    })
+    return rects
 
 
 def build_media_bar_rgba(
@@ -1196,7 +1271,7 @@ def build_media_bar_rgba(
         # The controls fully disappear when idle. Pointer/ray movement still
         # reveals them through the invisible wake zone below.
         return np.asarray(image, dtype=np.uint8)
-    outer = (6, 6, width - 7, height - 7)
+    outer = (10, 10, width - 11, height - 11)
     draw.rounded_rectangle(
         outer,
         radius=OPENXR_MENU_RADII["panel"],
@@ -1210,20 +1285,27 @@ def build_media_bar_rgba(
     duration = max(0.0, float(state.get("duration", 0.0) or 0.0))
     position = max(0.0, min(float(state.get("position", 0.0) or 0.0), duration or 1e12))
     fraction = position / duration if duration > 0 else 0.0
-    track_left, track_right = 24, width - 78
-    track_y = max(26, int(height * 0.20))
-    # Keep endpoint thumb/glow inside a label gutter so hover scaling never
-    # crowds the elapsed/duration timecodes at either end of the timeline.
-    time_label_inset = 22
+    content_margin = max(24, int(width * 0.026))
+    track_rect = _seek_track_rect(width, height)
+    track_left, track_right = track_rect[0], track_rect[2]
+    track_y = max(32, int(height * 0.20))
     seek_enabled = media_control_enabled("seek", state)
-    bar_text(draw, (track_left + time_label_inset, 10), _format_time(position), 18, fill=_rgba("text_secondary"))
+    label_y = track_y + 4
     bar_text(
         draw,
-        (track_right - time_label_inset, 10),
+        (content_margin, label_y),
+        _format_time(position),
+        18,
+        fill=_rgba("text_secondary"),
+        anchor="lm",
+    )
+    bar_text(
+        draw,
+        (width - content_margin - 60, label_y),
         _format_time(duration),
         18,
         fill=_rgba("text_secondary"),
-        anchor="ra",
+        anchor="rm",
     )
     seek_hovered = bool(seek_enabled and hover_action == "seek")
     seek_progress = hover_amount if seek_hovered else 0.0
@@ -1561,7 +1643,10 @@ def media_bar_value_fraction(u: float, *, action: str) -> float | None:
         return None
     action = str(action or "").casefold()
     if action == "seek":
-        start, end = 24.0, float(width - 78)
+        # The visible timeline starts after the elapsed-time label and ends
+        # before the duration label. Use the same rect for painting and rays.
+        start, _, end, _ = _seek_track_rect(width, height)
+        start, end = float(start), float(end)
     elif action == "volume":
         start, _, end, _ = _button_rects(width, height)["volume"]
         start, end = float(start + 12), float(end - 12)
@@ -1573,18 +1658,26 @@ def media_bar_value_fraction(u: float, *, action: str) -> float | None:
 def media_bar_rect_for_eye(
     eye_rect: tuple[int, int, int, int], display_mode: str = ""
 ) -> tuple[int, int, int, int]:
-    """Return the shared playback bar bounds for one eye in drawable pixels."""
+    """Return playback bar bounds spanning 80% of one decoded eye viewport."""
     left, top, right, bottom = (int(value) for value in eye_rect)
     eye_width = max(1, right - left)
     eye_height = max(1, bottom - top)
-    panel_width = min(int(eye_width * 0.92), _MEDIA_BAR_SIZE[0])
-    panel_height = max(
-        70,
-        int(panel_width * _MEDIA_BAR_SIZE[1] / _MEDIA_BAR_SIZE[0]),
-    )
+    display_width = max(1, int(eye_width * MEDIA_BAR_EYE_WIDTH_FRACTION))
     normalized_mode = str(display_mode or "").strip().casefold().replace("_", "-")
     if normalized_mode == "half-sbs":
-        panel_width = max(1, panel_width // 2)
+        display_width = max(
+            1, int(display_width * MEDIA_BAR_HALF_SBS_UI_SCALE)
+        )
+    panel_height = max(
+        70,
+        int(display_width * _MEDIA_BAR_SIZE[1] / _MEDIA_BAR_SIZE[0]),
+    )
+    panel_width = display_width
+    if normalized_mode == "half-sbs":
+        # Half-SBS expands each packed eye horizontally during presentation.
+        # Pre-compress width while retaining the calculated height so controls
+        # are not stretched after the two eye images are expanded.
+        panel_width = max(1, display_width // 2)
     x = left + (eye_width - panel_width) // 2
     y = top + eye_height - panel_height - max(10, int(eye_height * 0.035))
     return (x, y, x + panel_width, y + panel_height)
@@ -1597,8 +1690,8 @@ def media_browser_rect_for_eye(
     left, top, right, bottom = (int(value) for value in eye_rect)
     eye_width = max(1, right - left)
     eye_height = max(1, bottom - top)
-    max_width = max(1, int(eye_width * 0.98))
-    max_height = max(1, int(eye_height * 0.88))
+    max_width = max(1, int(eye_width * MEDIA_BROWSER_XR_MAX_WIDTH_FRACTION))
+    max_height = max(1, int(eye_height * MEDIA_BROWSER_XR_MAX_HEIGHT_FRACTION))
     if max_width / max_height > MEDIA_BROWSER_TEXTURE_ASPECT:
         panel_height = max_height
         panel_width = max(1, int(panel_height * MEDIA_BROWSER_TEXTURE_ASPECT))
@@ -1646,9 +1739,12 @@ def build_media_browser_rgba(
     from PIL import Image, ImageDraw
 
     try:
-        font_scale = max(0.75, min(MEDIA_BROWSER_FONT_SCALE_MAX, float(font_scale)))
+        font_scale = max(
+            MEDIA_BROWSER_FONT_SCALE_MIN,
+            min(MEDIA_BROWSER_FONT_SCALE_MAX, float(font_scale)),
+        )
     except (TypeError, ValueError):
-        font_scale = 1.0
+        font_scale = MEDIA_BROWSER_FONT_SCALE_MIN
 
     render_width, render_height = int(width), int(height)
     width, height = _browser_layout_dimensions(render_width, render_height)
@@ -1689,12 +1785,12 @@ def build_media_browser_rgba(
     rects = _browser_button_rects(width, height)
     thumbnails = thumbnails or {}
     shell = (12, 12, width - 13, height - 13)
-    draw.rounded_rectangle(shell, radius=OPENXR_MENU_RADII["panel"], fill=_rgba("surface", 238))
+    draw.rounded_rectangle(shell, radius=OPENXR_MENU_RADII["panel"], fill=_rgba("surface", 252))
     sidebar_right = layout["sidebar_right"]
     draw.rounded_rectangle(
         (28, 28, sidebar_right, height - 28),
         radius=OPENXR_MENU_RADII["group"],
-        fill=_rgba("surface_container", 235),
+        fill=_rgba("surface_container", 252),
     )
     def translate(message):
         return gettext_for(normalize_locale(lang), message)
@@ -1725,8 +1821,8 @@ def build_media_browser_rgba(
                 row,
                 radius=8,
                 fill=_mix_rgba(
-                    _rgba("primary_container", 225),
-                    _rgba("primary_hover", 235),
+                    _rgba("primary_container", 238),
+                    _rgba("primary_hover", 252),
                     hover_amount if active else 0.0,
                 ),
             )
@@ -1785,8 +1881,8 @@ def build_media_browser_rgba(
                     row,
                     radius=8,
                     fill=_mix_rgba(
-                        _rgba("primary_container", 190),
-                        _rgba("primary_hover", 220),
+                        _rgba("primary_container", 220),
+                        _rgba("primary_hover", 248),
                         hover_amount if hovered else 0.0,
                     ),
                 )
@@ -1866,8 +1962,8 @@ def build_media_browser_rgba(
                 row,
                 radius=6,
                 fill=_mix_rgba(
-                    _rgba("primary_container", 190),
-                    _rgba("primary_hover", 225),
+                    _rgba("primary_container", 220),
+                    _rgba("primary_hover", 248),
                     hover_amount if row_hovered else 0.0,
                 ),
             )
@@ -1909,12 +2005,12 @@ def build_media_browser_rgba(
                 enabled=enabled,
                 hovered=action_hovered,
                 progress=hover_amount,
-                idle_alpha=220,
-                disabled_alpha=100,
+                idle_alpha=250,
+                disabled_alpha=150,
                 radius=OPENXR_MENU_RADII["control"],
             )
             browser_text(draw, ((action_rect[0] + action_rect[2]) // 2, (action_rect[1] + action_rect[3]) // 2),
-                label, 22, fill=_rgba("text_primary", 255 if enabled else 104), anchor="mm")
+                label, 22, fill=_rgba("text_primary", 255 if enabled else 150), anchor="mm")
     for action, label, left in (
         ("playlist_page_previous", "‹", sidebar_right - 112),
         ("playlist_page_next", "›", sidebar_right - 60),
@@ -1928,12 +2024,12 @@ def build_media_browser_rgba(
             enabled=enabled,
             hovered=action_hovered,
             progress=hover_amount,
-            idle_alpha=220,
-            disabled_alpha=100,
+            idle_alpha=250,
+            disabled_alpha=150,
             radius=OPENXR_MENU_RADII["control"],
         )
         browser_text(draw, ((action_rect[0] + action_rect[2]) // 2, (action_rect[1] + action_rect[3]) // 2),
-            label, 22, fill=_rgba("text_primary", 255 if enabled else 104), anchor="mm")
+            label, 22, fill=_rgba("text_primary", 255 if enabled else 150), anchor="mm")
 
     playlist_rects = rects
     for key, label in (
@@ -1951,16 +2047,16 @@ def build_media_browser_rgba(
             enabled=enabled,
             hovered=action_hovered,
             progress=hover_amount,
-            idle_alpha=220,
-            disabled_alpha=105,
-            radius=8,
+            idle_alpha=250,
+            disabled_alpha=150,
+            radius=10,
         )
         browser_text(
             draw,
             ((action_rect[0] + action_rect[2]) // 2, (action_rect[1] + action_rect[3]) // 2),
             label,
-            14,
-            fill=_rgba("text_primary", 255 if enabled else 104),
+            18,
+            fill=_rgba("text_primary", 255 if enabled else 150),
             anchor="mm",
         )
 
@@ -1999,7 +2095,7 @@ def build_media_browser_rgba(
         draw,
         (stop_rect[0] + 62, stop_center_y),
         translate("Stop"),
-        17,
+        19,
         fill=_rgba("destructive_text"),
         bold=True,
         anchor="lm",
@@ -2010,15 +2106,17 @@ def build_media_browser_rgba(
     draw.text(
         (header_left, 42),
         translate("Files"),
-        font=browser_font(28, text=translate("Files"), bold=True),
+        font=browser_font(30, text=translate("Files"), bold=True),
         fill=_rgba("text_primary"),
     )
-    header_actions_left = rects["browser_view_grid"][0] - 24
+    # The sort control is the leftmost header action. Reserve space before it
+    # so the path cannot paint underneath the larger controls.
+    header_actions_left = rects["browser_sort"][0] - 24
     browser_text(
         draw,
         (header_left, 94),
-        browser_fit(draw, path_text, 19, header_actions_left - header_left),
-        19,
+        browser_fit(draw, path_text, 20, max(0, header_actions_left - header_left)),
+        20,
         fill=_rgba("text_secondary"),
     )
     for key, label in (
@@ -2042,16 +2140,16 @@ def build_media_browser_rgba(
             enabled=enabled,
             hovered=action_hovered,
             progress=hover_amount,
-            idle_alpha=220,
-            disabled_alpha=105,
-            radius=8,
+            idle_alpha=250,
+            disabled_alpha=150,
+            radius=10,
         )
         browser_text(
             draw,
             ((action_rect[0] + action_rect[2]) // 2, (action_rect[1] + action_rect[3]) // 2),
             label,
-            15,
-            fill=_rgba("text_primary", 255 if enabled else 104),
+            18,
+            fill=_rgba("text_primary", 255 if enabled else 150),
             anchor="mm",
         )
     for key, mode in (("browser_view_grid", "grid"), ("browser_view_list", "list")):
@@ -2063,8 +2161,8 @@ def build_media_browser_rgba(
             hovered=hover_action == key,
             progress=hover_amount,
             primary=layout["view_mode"] == mode,
-            idle_alpha=230,
-            disabled_alpha=105,
+            idle_alpha=250,
+            disabled_alpha=150,
             radius=OPENXR_MENU_RADII["control"],
         )
         _draw_browser_view_icon(
@@ -2090,8 +2188,8 @@ def build_media_browser_rgba(
             selected = path == selected_path
             hovered = hover_action == "entry" and path == hover_path
             card_fill = _mix_rgba(
-                _rgba("surface_container", 225),
-                _rgba("primary_container", 220),
+                _rgba("surface_container", 246),
+                _rgba("primary_container", 238),
                 0.58 if selected else 0.0,
             )
             draw.rounded_rectangle(
@@ -2145,7 +2243,7 @@ def build_media_browser_rgba(
                     enabled=True,
                     hovered=add_hovered,
                     progress=hover_amount,
-                    idle_alpha=220,
+                    idle_alpha=250,
                     radius=OPENXR_MENU_RADII["control"],
                 )
                 browser_text(
@@ -2177,8 +2275,8 @@ def build_media_browser_rgba(
                     row,
                     radius=OPENXR_MENU_RADII["control"],
                     fill=_mix_rgba(
-                        _rgba("primary_container", 180),
-                        _rgba("primary_hover", 220),
+                        _rgba("primary_container", 220),
+                        _rgba("primary_hover", 248),
                         hover_amount if hovered else 0.0,
                     ),
                 )
@@ -2211,7 +2309,7 @@ def build_media_browser_rgba(
                     enabled=True,
                     hovered=add_hovered,
                     progress=hover_amount,
-                    idle_alpha=220,
+                    idle_alpha=250,
                     radius=OPENXR_MENU_RADII["control"],
                 )
                 browser_text(
@@ -2235,7 +2333,7 @@ def build_media_browser_rgba(
         draw.rounded_rectangle(
             scrollbar_track,
             radius=max(4, (scrollbar_track[2] - scrollbar_track[0]) // 2),
-            fill=_rgba("surface_container_high", 190),
+            fill=_rgba("surface_container_high", 230),
         )
         scrollbar_hovered = hover_action == "browser_scroll"
         draw.rounded_rectangle(

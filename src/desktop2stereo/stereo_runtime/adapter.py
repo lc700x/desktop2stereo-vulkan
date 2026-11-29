@@ -226,7 +226,11 @@ def runtime_config_from_d2s_settings(
     else:
         depth_backend = "auto"
 
-    onnx_dtype: OnnxDtypeMode = "fp16" if _to_bool(settings.get("FP16", True)) else "fp32"
+    onnx_dtype: OnnxDtypeMode = (
+        "fp16"
+        if depth_backend == "migraphx_rocm" or _to_bool(settings.get("FP16", True))
+        else "fp32"
+    )
     preset_value = settings.get("Stereo Preset", settings.get("Stereo Mode Preset"))
     mode_source = settings.get("Stereo Runtime Mode", settings.get("Run Mode"))
     if mode_source is None:

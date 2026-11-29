@@ -13,6 +13,9 @@ from utils.xr_headset_presets import DEFAULT_XR_HEADSET_MODEL, resolve_xr_headse
 from viewer.controller_help import get_controller_help_rows
 from viewer.upscaler import normalize_upscaler, normalize_upscaler_sharpness
 
+_MEDIA_CAPTURE_MODES = frozenset({"file", "video", "image"})
+_MEDIA_AUTO_FPS = 240
+
 
 @dataclass(frozen=True)
 class ViewerSettings:
@@ -165,9 +168,18 @@ def resolve_viewer_settings(settings: dict) -> ViewerSettings:
     elif isinstance(output_resolution, int):
         is_4k = output_resolution >= 2160
     detected_fps = get_fps(window_title, monitor_index)
-    if target_fps < 1 and is_4k:
+    media_capture = str(capture_mode or "").strip().casefold() in _MEDIA_CAPTURE_MODES
+    if target_fps < 1 and is_4k and not media_capture:
         target_fps = detected_fps
-    fps = target_fps if 1 <= target_fps <= 240 else detected_fps
+    # File/video input is not tied to the desktop refresh rate. Its native
+    # cadence is discovered by MediaCaptureSource, so give capture a high
+    # auto ceiling and let the media clock select 24/30/60/120 FPS itself.
+    # An explicit Target FPS still caps playback.
+    fps = (
+        target_fps
+        if 1 <= target_fps <= 240
+        else _MEDIA_AUTO_FPS if media_capture else detected_fps
+    )
     language = settings["Language"]
     controller_help_rows, environment_help_rows = get_controller_help_rows(language)
     xr_headset_model = settings.get("XR Headset Model", DEFAULT_XR_HEADSET_MODEL)
@@ -187,7 +199,9 @@ def resolve_viewer_settings(settings: dict) -> ViewerSettings:
         window_title=window_title,
         target_fps=target_fps,
         fps=fps,
-        _is_4k_default_applied=bool(is_4k and target_fps >= 40),
+        _is_4k_default_applied=bool(
+            not media_capture and is_4k and target_fps >= 40
+        ),
         fill_16_9=settings["Fill 16:9"],
         local_vsync=settings["VSync"],
         upscaler=normalize_upscaler(settings.get("Upscaler", "Off")),

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import torch
-
 from stereo_runtime.adapter import runtime_config_from_d2s_settings
 
 
@@ -37,6 +36,26 @@ def test_rocm_uses_migraphx_when_enabled(monkeypatch, tmp_path):
     assert config.depth_backend == "migraphx_rocm"
     assert config.build_migraphx_graph is True
     assert config.use_cuda_graph is False
+
+
+def test_rocm_uses_migraphx_for_depthpro2(monkeypatch, tmp_path):
+    monkeypatch.setattr(torch.version, "hip", "7.0.0")
+
+    config = runtime_config_from_d2s_settings(
+        {
+            "Depth Model": "DepthPro2-S",
+            "MIGraphX": True,
+            "Recompile MIGraphX": True,
+            "FP16": False,
+        },
+        cache_dir=tmp_path,
+        device="cuda",
+    )
+
+    assert config.depth_backend == "migraphx_rocm"
+    assert config.build_migraphx_graph is True
+    assert config.force_rebuild_migraphx is True
+    assert config.onnx_dtype == "fp16"
 
 
 def test_nvidia_ignores_stale_migraphx_toggle_when_tensorrt_is_enabled(monkeypatch, tmp_path):

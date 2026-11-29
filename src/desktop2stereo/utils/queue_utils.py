@@ -4,6 +4,33 @@ import queue
 from typing import Any, Callable
 
 
+def media_result_has_complete_depth(item: Any) -> bool:
+    """Return whether a media result may be presented with its own depth.
+
+    Missing metadata is treated as compatible for non-media callers and for
+    older result objects; an explicit false value is never presentable.
+    """
+    if isinstance(item, tuple) and len(item) == 2:
+        item = item[0]
+    values = []
+    for container_name in ("debug_info", "metadata"):
+        container = getattr(item, container_name, None)
+        if isinstance(container, dict) and "depth_complete" in container:
+            values.append(bool(container["depth_complete"]))
+    value = getattr(item, "depth_complete", None)
+    if value is not None:
+        values.append(bool(value))
+    return all(values) if values else True
+
+
+def media_frame_depth_ready_for_presentation(item: Any, capture_mode: Any) -> bool:
+    """Apply the media-only rule that incomplete depth frames are skipped."""
+    mode = str(capture_mode or "").strip().casefold()
+    if mode not in {"file", "video", "image", "media player"}:
+        return True
+    return media_result_has_complete_depth(item)
+
+
 def _release_item(item: Any) -> None:
     """Release an optional borrowed capture resource before dropping an item."""
     if isinstance(item, tuple) and len(item) == 2:

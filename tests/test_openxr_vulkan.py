@@ -42,7 +42,12 @@ from viewer.vulkan_context import (
 )
 from viewer.vulkan_resources import VulkanImageResource
 from viewer.vulkan_projection_screen import VulkanProjectionScreenPass
-from media_ui import MEDIA_BAR_TEXTURE_SIZE
+from media_ui import (
+    MEDIA_BAR_LAYOUT_SIZE,
+    MEDIA_BAR_TEXTURE_SIZE,
+    MEDIA_BROWSER_XR_MAX_HEIGHT_FRACTION,
+    MEDIA_BROWSER_XR_MAX_WIDTH_FRACTION,
+)
 from xr_viewer.core_openxr_vulkan import (
     OpenXrCompositionBuilder,
     OpenXrVulkanConfig,
@@ -63,7 +68,12 @@ from xr_viewer.core_openxr_vulkan import (
 )
 from xr_viewer.controller_models import controller_button_local_position
 from xr_viewer.overlay_textures import build_controller_callout_rgba, build_keyboard_rgba
-from xr_viewer.settings_menu import MenuControl, SETTINGS_MENU_WORLD_SIZE
+from xr_viewer.settings_menu import (
+    MenuControl,
+    SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD,
+    SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD,
+    SETTINGS_MENU_WORLD_SIZE,
+)
 from xr_viewer.msdf_font_atlas import MsdfFontAtlas
 from viewer.controller_help import get_controller_help_rows
 from viewer.vulkan_msdf_quad import VulkanMsdfQuadRequest
@@ -631,6 +641,32 @@ def test_rocm_keeps_required_panorama_pipeline_with_native_equirect(monkeypatch)
     presenter._create_projection_swapchains_for_scale(1.0)
 
     assert created == [(presenter.vulkan, 43, True, True)]
+
+
+def test_presenter_corrects_a_stale_headset_preset_from_runtime_identity() -> None:
+    presenter = OpenXrVulkanPresenter(
+        OpenXrVulkanConfig(
+            headset_model="Pico 4 / 4 Ultra",
+            controller_model="PICO",
+            render_scale=1.44,
+            render_scale_auto=True,
+            filament_screen_width=23.09,
+            filament_screen_distance=20.0,
+        )
+    )
+
+    presenter._apply_runtime_headset_identity(
+        SimpleNamespace(system_name=b"Oculus Quest2")
+    )
+
+    assert presenter._runtime_system_name == "Oculus Quest2"
+    assert presenter._headset_preset.key == "Meta Quest 2"
+    assert presenter.config.headset_model == "Meta Quest 2"
+    assert presenter.config.controller_model == "QUEST"
+    assert presenter.config.render_scale == pytest.approx(1.24)
+    assert presenter.config.filament_screen_width == pytest.approx(1.50)
+    assert presenter.config.filament_screen_distance == pytest.approx(1.30)
+    assert presenter._controller_brand.profile_id == "quest"
 
 
 def test_presenter_validates_configuration() -> None:
@@ -3534,6 +3570,39 @@ def test_laser_cursor_ring_is_emitted_at_screen_hit() -> None:
     assert specs[0][2][2] > -2.0
 
 
+def test_laser_cursor_ring_follows_media_overlay_instead_of_screen_plane() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = (
+        (0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0)
+    )
+    presenter._head_position_w = np.asarray((0.0, 0.0, 0.0), dtype=np.float64)
+    presenter._media_overlay_state = {
+        "mode": "Video",
+        "ready": True,
+        "browser_visible": False,
+    }
+    overlay_matrix, _overlay_size = presenter._media_overlay_matrix()
+    overlay_center = overlay_matrix[:3, 3].copy()
+    direction = overlay_center / np.linalg.norm(overlay_center)
+    presenter._controller_interaction_ray = lambda hand: (
+        (None, None)
+        if hand == 0
+        else (np.zeros(3, dtype=np.float64), direction)
+    )
+
+    specs = presenter._cursor_overlay_specs(
+        np.ones((64, 64, 4), dtype=np.uint8),
+        presenter._filament_screen_pose_mat4(),
+        presenter._head_position_w,
+    )
+
+    assert len(specs) == 1
+    cursor_position = np.asarray(specs[0][2], dtype=np.float64)
+    expected = overlay_center + overlay_matrix[:3, 2] * 0.003
+    assert cursor_position == pytest.approx(expected, abs=0.01)
+    assert cursor_position[1] < -0.1
+
+
 def test_vulkan_shortcuts_cycle_screen_preset_and_background() -> None:
     presenter = OpenXrVulkanPresenter()
     presenter._head_position_w = (0.0, 0.0, 0.0)
@@ -6199,6 +6268,7 @@ def _media_output_frame(
     source_pts: float,
     *, generation: int = 0,
     replayed_static: bool = False,
+    depth_complete: bool = True,
 ) -> VulkanStereoOutputFrame:
     return VulkanStereoOutputFrame(
         frame_id=frame_id,
@@ -6210,6 +6280,7 @@ def _media_output_frame(
             "source_frame_index": source_index,
             "source_pts": source_pts,
             "replayed_static_frame": int(replayed_static),
+            "depth_complete": int(depth_complete),
         },
     )
 
@@ -6240,6 +6311,50 @@ def test_presenter_drops_duplicate_and_out_of_order_media_frames() -> None:
         "openxr_output_source_regression_drop": 1,
         "openxr_output_source_duplicate_drop": 1,
     }
+
+
+def test_presenter_drops_media_frame_without_complete_depth() -> None:
+    presenter = OpenXrVulkanPresenter()
+    released = []
+    counters = {}
+    presenter._release_output_frame = released.append
+    presenter._on_breakdown_inc = lambda key, amount: counters.__setitem__(
+        key, counters.get(key, 0) + amount
+    )
+    incomplete = _media_output_frame(1, 10, 0.4, depth_complete=False)
+
+    presenter._submit_output_on_presenter(incomplete)
+
+    assert released == [incomplete]
+    assert len(presenter._media_output_queue) == 0
+    assert presenter._last_output_source_identity is None
+    assert counters == {"media_depth_incomplete_drop": 1}
+
+
+def test_presenter_drops_raw_media_result_before_conversion_without_depth() -> None:
+    presenter = OpenXrVulkanPresenter()
+    counters = {}
+    presenter._vulkan_device_is_lost = lambda: False
+    presenter._on_breakdown_inc = lambda key, amount: counters.__setitem__(
+        key, counters.get(key, 0) + amount
+    )
+    presenter._output_adapter = SimpleNamespace(
+        convert=lambda *_args, **_kwargs: pytest.fail("incomplete depth was converted")
+    )
+    result = SimpleNamespace(
+        debug_info={
+            "media_generation": 0,
+            "source_frame_index": 10,
+            "source_pts": 0.4,
+            "depth_complete": 0,
+        }
+    )
+
+    presenter._submit_runtime_result_on_presenter(result, 1.0)
+
+    assert presenter._last_output_source_identity is None
+    assert presenter._next_output_frame_id == 0
+    assert counters == {"media_depth_incomplete_drop": 1}
 
 
 def test_presenter_accepts_lower_source_index_for_new_media_generation() -> None:
@@ -8315,6 +8430,17 @@ def test_openxr_media_browser_view_toggle_preserves_aligned_grid_offset():
     assert presenter._media_overlay_scroll == 6
 
 
+def test_openxr_media_bar_keeps_ui_aspect_across_screen_ratios():
+    presenter = OpenXrVulkanPresenter()
+    expected_aspect = MEDIA_BAR_LAYOUT_SIZE[0] / MEDIA_BAR_LAYOUT_SIZE[1]
+    for width, height in ((23.09, 12.988), (16.0, 10.0), (16.0, 9.0)):
+        presenter._filament_screen = (
+            (0.0, 1.2, -2.0), width, height, (0.0, 0.0, 0.0)
+        )
+        _matrix, size = presenter._media_overlay_matrix(browser=False)
+        assert size[0] / size[1] == pytest.approx(expected_aspect)
+
+
 def test_openxr_media_browser_fits_texture_aspect_inside_screen():
     presenter = OpenXrVulkanPresenter()
     screen_width = 23.09
@@ -8326,15 +8452,15 @@ def test_openxr_media_browser_fits_texture_aspect_inside_screen():
     _matrix, size = presenter._media_overlay_matrix(browser=True)
 
     assert size[0] / size[1] == pytest.approx(1600.0 / 1200.0)
-    assert size[0] <= screen_width * 0.94 + 1e-6
-    assert size[1] <= screen_height * 0.90 + 1e-6
+    assert size[0] <= screen_width * MEDIA_BROWSER_XR_MAX_WIDTH_FRACTION + 1e-6
+    assert size[1] <= screen_height * MEDIA_BROWSER_XR_MAX_HEIGHT_FRACTION + 1e-6
 
 
 def test_openxr_media_browser_font_scale_uses_eye_render_extent():
     presenter = object.__new__(OpenXrVulkanPresenter)
     presenter._projection_eye_extents = lambda: ((1200, 1200), (1200, 1200))
 
-    assert presenter._media_browser_font_scale() == pytest.approx(1.33, abs=0.01)
+    assert presenter._media_browser_font_scale() == pytest.approx(1.4, abs=0.01)
 
 
 def test_openxr_media_overlays_are_precreated_for_vdxr_safe_uploads():
@@ -8947,11 +9073,17 @@ def test_settings_menu_single_trigger_click_applies_hovered_ray_control() -> Non
         lambda control, uv, **_kwargs: calls.append((control.key, uv))
     )
 
-    presenter._controller_inputs[1]["trigger"] = 1.0
+    presenter._controller_inputs[1]["trigger"] = (
+        SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD - 0.01
+    )
+    assert presenter._handle_settings_menu_input() is True
+    assert calls == []
+
+    presenter._controller_inputs[1]["trigger"] = SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD
     assert presenter._handle_settings_menu_input() is True
     assert calls and calls[0][0] == "depth:toggle_stereo"
 
-    presenter._controller_inputs[1]["trigger"] = 0.0
+    presenter._controller_inputs[1]["trigger"] = SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
     presenter._handle_settings_menu_input()
 
 

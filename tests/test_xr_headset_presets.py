@@ -1,6 +1,8 @@
 from utils.xr_headset_presets import (
     DEFAULT_XR_HEADSET_MODEL,
     XR_HEADSET_HORIZONTAL_FOV_DEG,
+    controller_model_for_xr_headset,
+    detect_xr_headset_preset,
     display_to_xr_headset,
     resolve_xr_headset_preset,
     xr_headset_options,
@@ -27,6 +29,27 @@ def test_xr_headset_presets_match_reference_screen_sizes():
     assert (pico.distance_m, pico.width_m, pico.height_m, pico.diagonal_in) == (20.0, 23.09, 12.99, 1043)
     assert (quest.distance_m, quest.width_m, quest.height_m, quest.diagonal_in) == (1.3, 1.50, 0.84, 68)
     assert (xreal.distance_m, xreal.width_m, xreal.height_m, xreal.diagonal_in) == (4.0, 4.62, 2.60, 209)
+
+
+def test_runtime_system_names_select_the_matching_headset_and_controller():
+    cases = {
+        b"Oculus Quest2": "Meta Quest 2",
+        "Oculus Quest 3": "Meta Quest 3",
+        "Meta Quest 3S": "Meta Quest 3S",
+        "Oculus Quest Pro": "Meta Quest Pro",
+        "Pico 4 Ultra": "Pico 4 / 4 Ultra",
+        "Pico Neo 3": "Pico Neo 3",
+        "VIVE XR Elite": "HTC VIVE XR Elite",
+        "Valve Index": "Valve Index",
+    }
+    for system_name, expected in cases.items():
+        detected = detect_xr_headset_preset(system_name)
+        assert detected is not None
+        assert detected.key == expected
+    assert detect_xr_headset_preset("Unknown OpenXR headset") is None
+    assert controller_model_for_xr_headset("Meta Quest 2") == "QUEST"
+    assert controller_model_for_xr_headset("Pico 4 / 4 Ultra") == "PICO"
+    assert controller_model_for_xr_headset("Valve Index") == "INDEX"
 
 
 def test_xr_headset_dropdown_options_are_localized_and_save_stable_keys():

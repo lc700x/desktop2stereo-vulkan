@@ -25,7 +25,12 @@ from dataclasses import replace
 from typing import Any
 
 from utils.display_info import resolve_glfw_monitor_index
+from utils.queue_utils import (
+    _release_item,
+    media_frame_depth_ready_for_presentation,
+)
 from media_ui import (
+    MEDIA_BAR_HOVER_REDRAW_INTERVAL_S,
     MEDIA_BAR_TEXTURE_SIZE,
     MEDIA_BROWSER_TEXTURE_SIZE,
     MEDIA_POINTER_IDLE_SECONDS,
@@ -42,6 +47,7 @@ from media_ui import (
     media_browser_scroll_metrics,
     media_browser_scrollbar_offset,
     media_control_enabled,
+    media_hover_visual_key,
 )
 
 if sys.platform == "darwin":
@@ -381,6 +387,8 @@ class MetalLocalViewer:
         self._media_overlay_texture = None
         self._media_overlay_size = (0, 0)
         self._media_overlay_key = None
+        self._media_overlay_base_key = None
+        self._media_bar_hover_upload_at = 0.0
         self._media_state: dict[str, Any] = {}
         self._media_state_read_at = 0.0
         self._media_browser_scroll = 0
@@ -826,15 +834,17 @@ class MetalLocalViewer:
         if not state:
             return
         hover = self._media_browser_hover if self._media_browser_visible() else self._media_bar_hover
+        now = time.perf_counter()
         animator = getattr(self, "_media_hover_animation", None)
         if animator is None:
-            self._media_hover_hit = hover
-            self._media_hover_progress = 1.0 if hover else 0.0
+            self._media_hover_hit = media_hover_visual_key(hover)
+            self._media_hover_progress = 1.0 if self._media_hover_hit else 0.0
         else:
             self._media_hover_hit, self._media_hover_progress = animator.update(
-                hover, time.perf_counter()
+                hover, now
             )
         lang = "CN" if str(getattr(self.config, "locale", "EN")).upper() == "CN" else "EN"
+        bar_base_key = None
         if self._media_browser_visible():
             key = (
                 "browser",
@@ -861,8 +871,7 @@ class MetalLocalViewer:
                 font_scale=self._media_browser_font_scale(eye_rects),
             )
         else:
-            key = (
-                "bar",
+            bar_base_key = (
                 self._media_bar_expanded(),
                 state.get("mode"),
                 state.get("ready"),
@@ -872,11 +881,23 @@ class MetalLocalViewer:
                 int(float(state.get("duration", 0.0) or 0.0)),
                 round(float(state.get("volume", 1.0) or 0.0), 2),
                 state.get("audio_enabled"),
-                self._media_hover_hit,
-                round(self._media_hover_progress * 8) / 8,
                 lang,
             )
+            key = (
+                "bar",
+                *bar_base_key,
+                self._media_hover_hit,
+                round(self._media_hover_progress * 8) / 8,
+            )
             if key == self._media_overlay_key:
+                return
+            if (
+                getattr(self, "_media_overlay_base_key", None) == bar_base_key
+                and now - getattr(self, "_media_bar_hover_upload_at", 0.0)
+                < MEDIA_BAR_HOVER_REDRAW_INTERVAL_S
+            ):
+                # Hover motion is coalesced; the next frame will render the
+                # latest pointer position without stalling video presentation.
                 return
             rgba = build_media_bar_rgba(
                 state,
@@ -898,6 +919,9 @@ class MetalLocalViewer:
             region, 0, rgba.tobytes(), width * 4
         )
         self._media_overlay_key = key
+        self._media_overlay_base_key = bar_base_key
+        if bar_base_key is not None:
+            self._media_bar_hover_upload_at = now
 
     def _sync_media_passthrough(self) -> None:
         if not getattr(self.config, "cursor_passthrough", False) or self.window is None:
@@ -1145,7 +1169,6 @@ class MetalLocalViewer:
             self._media_last_activity = time.monotonic()
         self._update_virtual_pointer_uv(xpos, ypos)
         self._update_media_hover(xpos, ypos)
-        self._refresh_media_overlay()
 
     def _poll_virtual_pointer(self) -> None:
         """Poll coordinates while the SBS window ignores mouse events."""
@@ -2670,7 +2693,6 @@ class MetalLocalViewer:
 
     def poll_events(self) -> None:
         self._read_media_state()
-        self._refresh_media_overlay()
         self.glfw.poll_events()
         self._poll_virtual_pointer()
         self._refresh_media_overlay()
@@ -2831,6 +2853,15 @@ def run_metal_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Any) 
                     if config.on_breakdown_inc is not None:
                         config.on_breakdown_inc("viewer_get", 1)
                         config.on_breakdown_inc("viewer_drop", 1)
+            if not media_frame_depth_ready_for_presentation(
+                result, config.capture_mode
+            ):
+                # Drop only this render result. The media source keeps its
+                # wall-clock PTS/audio position and will supply the next frame.
+                _release_item(result)
+                if config.on_breakdown_inc is not None:
+                    config.on_breakdown_inc("media_depth_incomplete_drop", 1)
+                continue
             # Deferred warp: pass the whole result so present() sees
             # viewer_rgb/viewer_depth; host-packed frames likewise; otherwise
             # the packed SBS tensor.

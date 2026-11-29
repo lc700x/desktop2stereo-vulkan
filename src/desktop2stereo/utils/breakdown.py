@@ -164,6 +164,7 @@ class FPSBreakdown:
             "runtime": 0,
             "viewer_get": 0,
             "viewer_drop": 0,
+            "media_depth_incomplete_drop": 0,
             "local_presented_frame": 0,
             "local_depth_presented_frame": 0,
             "local_reused_presented": 0,
@@ -533,6 +534,7 @@ class FPSBreakdown:
             f"rt_pending_limit={int(stats.get('parallel_inference_pending_limit', 1))} "
             f"viewer_get={rate('viewer_get'):.1f} "
             f"viewer_drop={rate('viewer_drop'):.1f} "
+            f"depth_drop={rate('media_depth_incomplete_drop'):.1f} "
             f"local_present={rate('local_presented_frame'):.1f} "
             f"depth_present={rate('local_depth_presented_frame'):.1f} "
             f"reused_present={rate('local_reused_presented'):.1f} "

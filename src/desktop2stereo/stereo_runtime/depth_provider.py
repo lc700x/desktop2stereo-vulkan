@@ -602,7 +602,8 @@ def _resolve_hf_model_file(
                         f"to {cache_dir_text}. First download may take several minutes."
                     )
                     status_write(
-                        f"正在下载深度模型权重：{model_id}/{filename}。首次下载可能需要几分钟，进度请看上方进度条。"
+                        f"Downloading depth model weights: {model_id}/{filename}. "
+                        "The first download may take several minutes; see the progress bar above."
                     )
                     download_url = _hf_resolve_url(endpoint, model_id, filename)
                     _progress_print(f"[Main] Model download URL: {download_url}")
@@ -627,14 +628,18 @@ def _resolve_hf_model_file(
                     if not _is_valid_model_weight_file(path):
                         _remove_invalid_model_weight(path)
                         path = _download_hf_file_direct(model_id, filename, cache_dir, endpoint)
-                    status_write("深度模型权重下载完成，正在准备下一步。")
+                    status_write(
+                        "Depth model weights downloaded; preparing the next step."
+                    )
                     _RESOLVED_HF_MODEL_FILES[cache_key] = path
                     return path
                 except Exception as exc:
                     last_error = exc
                     try:
                         path = _download_hf_file_direct(model_id, filename, cache_dir, endpoint)
-                        status_write("深度模型权重下载完成，正在准备下一步。")
+                        status_write(
+                            "Depth model weights downloaded; preparing the next step."
+                        )
                         _RESOLVED_HF_MODEL_FILES[cache_key] = path
                         return path
                     except Exception as direct_exc:

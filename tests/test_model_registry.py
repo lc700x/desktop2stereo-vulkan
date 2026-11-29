@@ -1,9 +1,8 @@
 import re
 from pathlib import Path
 
-from path_config import APP_ROOT
-
 from gui.model_catalog import GUI_MODEL_CATALOG, V25_GUI_MODEL_NAMES
+from path_config import APP_ROOT
 from stereo_runtime import DepthRuntimeConfig, ModelRegistry, resolve_model_dir
 from stereo_runtime.adapter import _depth_export_size_from_settings, depth_provider_config_from_runtime
 from stereo_runtime.model_artifacts import (
@@ -155,6 +154,7 @@ def test_zipdepth_only_exposes_small_to_coreml_and_migraphx():
 
 def test_migraphx_is_hidden_for_zipdepth_base_only():
     assert DISABLE_MIGRAPHX_KEYWORDS == ["zipdepth-base"]
+    assert not any(keyword in "depthpro2-s" for keyword in DISABLE_MIGRAPHX_KEYWORDS)
 
 
 def test_gui_model_catalog_matches_v25_model_list_without_legacy_models():

@@ -38,6 +38,7 @@ from viewer.vulkan_local_viewer import (
     VulkanLocalViewer,
     VulkanLocalViewerConfig,
 )
+from utils.queue_utils import media_frame_depth_ready_for_presentation
 
 
 class _Format:
@@ -252,6 +253,23 @@ def test_display_fit_contain_adds_only_expected_letterbox_bars() -> None:
     ) == (
         ((0, 0, 1920, 2160), (0, 120, 1920, 2280)),
         ((1920, 0, 3840, 2160), (1920, 120, 3840, 2280)),
+    )
+
+
+def test_media_presentation_does_not_use_output_monitor_aspect() -> None:
+    source = object.__new__(local_viewer_module._TransferSource)
+    owner = SimpleNamespace(
+        config=SimpleNamespace(capture_mode="Video", input_size=None)
+    )
+    assert source._input_size_for_presentation(owner) == (None, 0.0)
+
+
+def test_media_half_sbs_contain_uses_decoded_frame_aspect() -> None:
+    assert presentation_blit_regions(
+        (3840, 1920), (3840, 2160), "contain", "Half-SBS"
+    ) == (
+        ((0, 0, 1920, 1920), (0, 120, 1920, 2040)),
+        ((1920, 0, 3840, 1920), (1920, 120, 3840, 2040)),
     )
 
 
@@ -796,9 +814,9 @@ def test_local_viewer_counts_successful_depth_presentations_and_intervals(monkey
 
         def present(self, _frame):
             self.calls += 1
-            if self.calls == 3:
+            if self.calls == 2:
                 shutdown.set()
-            return self.calls > 1
+            return True
 
         def poll_events(self):
             pass
@@ -811,14 +829,99 @@ def test_local_viewer_counts_successful_depth_presentations_and_intervals(monkey
         runtime_q=runtime_q,
         shutdown_event=shutdown,
         config=VulkanLocalViewerConfig(
+            capture_mode="Video",
             on_breakdown_inc=lambda name, amount: counts.append((name, amount)),
             on_breakdown_add_time=lambda name, seconds: timings.append((name, seconds)),
         ),
     )
 
+    assert counts.count(("media_depth_incomplete_drop", 1)) == 1
     assert counts.count(("local_presented_frame", 1)) == 2
-    assert counts.count(("local_depth_presented_frame", 1)) == 1
+    assert counts.count(("local_depth_presented_frame", 1)) == 2
     assert [name for name, _ in timings].count("local_present_interval") == 1
+
+
+def test_media_depth_gate_only_drops_explicit_incomplete_video_frames() -> None:
+    incomplete = SimpleNamespace(depth_complete=False)
+    complete = SimpleNamespace(depth_complete=True)
+    missing = SimpleNamespace(sbs=object())
+
+    assert not media_frame_depth_ready_for_presentation(incomplete, "Video")
+    assert media_frame_depth_ready_for_presentation(complete, "Video")
+    assert media_frame_depth_ready_for_presentation(missing, "Video")
+    assert media_frame_depth_ready_for_presentation(incomplete, "Monitor")
+    assert not media_frame_depth_ready_for_presentation(
+        SimpleNamespace(debug_info={"depth_complete": 0}), "File"
+    )
+
+
+def test_local_viewer_drops_incomplete_depth_without_rebasing_media_clock(monkeypatch) -> None:
+    clock = [100.0]
+    presents = []
+    shutdown = threading.Event()
+    runtime_q = queue.Queue()
+    runtime_q._d2s_ordered = True
+    for name, complete, index, deadline in (
+        ("first", True, 0, 100.0),
+        ("incomplete", False, 1, 100.0166667),
+        ("third", True, 2, 100.05),
+    ):
+        runtime_q.put((SimpleNamespace(
+            sbs=name,
+            depth_complete=complete,
+            debug_info={
+                "media_generation": 1,
+                "source_frame_index": index,
+                "source_pts": index / 60.0,
+                "media_presentation_deadline": deadline,
+            },
+        ), 100.0))
+
+    class FakeViewer:
+        _output_refresh_hz = 60.0
+
+        def __init__(self, _config):
+            pass
+
+        def initialize(self):
+            pass
+
+        def present(self, image):
+            presents.append((image, clock[0]))
+            if image == "third":
+                shutdown.set()
+            return True
+
+        def _present_cached(self):
+            return True
+
+        def poll_events(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(local_viewer_module, "VulkanLocalViewer", FakeViewer)
+    monkeypatch.setattr(local_viewer_module, "time", SimpleNamespace(
+        perf_counter=lambda: clock[0],
+        sleep=lambda duration: clock.__setitem__(0, clock[0] + duration),
+    ))
+    original_wait = shutdown.wait
+    shutdown.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds) or shutdown.is_set()
+    try:
+        run_vulkan_local_viewer(
+            runtime_q=runtime_q,
+            shutdown_event=shutdown,
+            config=VulkanLocalViewerConfig(
+                capture_mode="Video",
+                window_preview=False,
+            ),
+        )
+    finally:
+        shutdown.wait = original_wait
+
+    assert [name for name, _at in presents] == ["first", "third"]
+    assert presents[1][1] == pytest.approx(100.05 - 0.5 / 60.0, abs=0.003)
 
 
 @pytest.mark.parametrize("vsync", [True, False])
@@ -2007,6 +2110,34 @@ def test_latest_frame_is_selected_after_previous_gpu_submission_completes(monkey
     else:
         assert stages["viewer_ready_wait_ms"] == pytest.approx(101.0)
         assert (stages["presented_at"] - started) * 1000.0 == pytest.approx(1.0)
+
+
+def test_windows_viewer_event_poll_hides_system_cursor_without_passthrough(monkeypatch):
+    if sys.platform != "win32":
+        pytest.skip("Windows system cursor hiding")
+    calls = []
+    viewer = VulkanLocalViewer(VulkanLocalViewerConfig())
+    viewer.window = object()
+    viewer.glfw = SimpleNamespace(
+        CURSOR=0x00034001,
+        CURSOR_HIDDEN=0x00034002,
+        set_input_mode=lambda window, mode, value: calls.append(
+            ("cursor", window, mode, value)
+        ),
+        poll_events=lambda: calls.append("events"),
+        window_should_close=lambda _window: False,
+    )
+    monkeypatch.setattr(viewer, "_keep_fullscreen_visible", lambda: None)
+
+    viewer.poll_events()
+
+    expected = (
+        "cursor",
+        viewer.window,
+        viewer.glfw.CURSOR,
+        viewer.glfw.CURSOR_HIDDEN,
+    )
+    assert expected in calls
 
 
 def test_viewer_event_poll_updates_monitor_scoped_cursor_hiding(monkeypatch):

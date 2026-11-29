@@ -1592,14 +1592,11 @@ class RuntimePipelineLoop:
 
     @staticmethod
     def _media_depth_temporal_reuse_enabled(ctx: RuntimePipelineContext) -> bool:
+        # Reusing depth from a different video timestamp makes foreground edges
+        # judder independently of the RGB frame. Match depth to the exact media
+        # identity by default; cross-frame reuse remains explicit opt-in.
         raw = os.environ.get("D2S_MEDIA_DEPTH_TEMPORAL_REUSE")
-        if raw is not None:
-            return str(raw or "0").strip().lower() in {"1", "true", "yes", "on"}
-        return str(getattr(ctx, "run_mode", "") or "") in {
-            "OpenXR",
-            "Local Viewer",
-            "Viewer",
-        }
+        return str(raw or "0").strip().lower() in {"1", "true", "yes", "on"}
 
     def _media_depth_reuse_candidate(
         self,

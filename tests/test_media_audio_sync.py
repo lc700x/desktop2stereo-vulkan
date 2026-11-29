@@ -124,16 +124,16 @@ def test_audio_snapshot_uses_current_dac_block_not_future_queued_audio():
 def test_audio_recovers_measured_lateness_without_changing_sample_rate():
     sync = MediaAudioSync(generation=1, start_pts=0.0)
     stop = threading.Event()
-    for index in range(10):
+    for index in range(20):
         sync.enqueue(np.full((480, 2), index + 1, dtype=np.float32), stop)
     sync.observe_video(1, 0, 0.0, 100.0, 0.04)
     output = np.zeros((480, 2), dtype=np.float32)
     sync.render(output, dac_at=100.0, volume=1.0, muted=False)
-    sync.observe_video(1, 5, 0.05, 100.05, 0.04)
-    sync.render(output, dac_at=100.05, volume=1.0, muted=False)
-    assert np.all(output == 6.0)
-    assert sync.snapshot(100.05)["audio_pts"] == pytest.approx(0.05)
-    assert sync.snapshot(100.05)["resync_frames"] == 1920
+    sync.observe_video(1, 14, 0.12, 100.12, 0.04)
+    sync.render(output, dac_at=100.12, volume=1.0, muted=False)
+    assert np.all(output == 13.0)
+    assert sync.snapshot(100.12)["audio_pts"] == pytest.approx(0.12)
+    assert sync.snapshot(100.12)["resync_frames"] == 5280
 
 
 def test_audio_can_cross_video_tick_in_future_dac_buffer_without_repeated_silence():
@@ -187,6 +187,42 @@ def test_media_sample_clock_stays_continuous_under_small_video_phase_jitter():
         assert np.all(output == 1.0)
     assert sync.snapshot(101.99)["held_frames"] == 0
     assert sync.snapshot(101.99)["resync_frames"] == 0
+
+
+def test_high_fps_audio_uses_measured_presentation_cadence_without_stutter():
+    sync = MediaAudioSync(generation=1, start_pts=0.0)
+    stop = threading.Event()
+    output = np.zeros((480, 2), dtype=np.float32)
+    sync.observe_video(1, 0, 0.0, 100.0, 1.0 / 120.0)
+    next_present_at = 100.058
+    block_index = 0
+    while block_index < 100:
+        assert sync.enqueue(np.ones((480, 2), dtype=np.float32), stop)
+        now = 100.0 + block_index * 0.01
+        if now >= next_present_at:
+            elapsed = now - 100.0
+            source_index = max(1, int(elapsed * 120.0))
+            sync.observe_video(
+                1,
+                source_index,
+                source_index / 120.0,
+                now,
+                1.0 / 120.0,
+            )
+            next_present_at += 0.058
+        sync.render(
+            output,
+            dac_at=now,
+            callback_at=now - 0.005,
+            volume=1.0,
+            muted=False,
+        )
+        assert np.all(output == 1.0)
+        block_index += 1
+    metrics = sync.snapshot(101.0)
+    assert metrics["held_frames"] == 0
+    assert metrics["resync_frames"] == 0
+    assert metrics["underruns"] == 0
 
 
 def test_stopped_audio_clock_never_plays_pre_seek_pcm_in_new_session():

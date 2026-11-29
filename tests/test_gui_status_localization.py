@@ -403,6 +403,92 @@ def test_media_selection_persists_path_and_resumes_same_video(monkeypatch, tmp_p
     assert settings["Media Playback Position"] == 0.0
 
 
+def test_media_directory_selection_keeps_previous_file_and_progress(
+    monkeypatch, tmp_path
+):
+    import gui.process as gui_process
+
+    class Harness(GUIHandlerMixin, GUIProcessMixin):
+        def _fit_window_to_content(self):
+            pass
+
+        def _safe_update(self, *_controls):
+            pass
+
+        def set_status(self, *_args, **_kwargs):
+            pass
+
+    monkeypatch.setattr(gui_process, "BASE_DIR", str(tmp_path))
+    movie = tmp_path / "movie.mp4"
+    browser = tmp_path / "browser"
+    movie.write_bytes(b"video")
+    browser.mkdir()
+    gui = Harness()
+    gui.locale = "EN"
+    gui.capture_mode_key = "File"
+    gui.media_path = str(movie)
+    gui._media_path = str(movie)
+    gui._media_display_path = str(movie)
+    gui.media_resume_position = 12.5
+    gui._media_resume_position = 12.5
+    gui._media_session_id = None
+    gui._media_runtime_state = None
+    gui._config = {
+        "Media Path": str(movie),
+        "Media Playback Position": 12.5,
+    }
+    gui.media_path_text = SimpleNamespace(value="")
+
+    assert gui._set_media_source(str(browser)) is False
+    assert gui.media_path == str(movie)
+    assert gui._media_resume_position == 12.5
+    settings = gui_process.read_yaml(str(tmp_path / "settings.yaml"))
+    assert settings["Media Path"] == str(movie)
+    assert settings["Media Playback Position"] == 12.5
+    assert settings["Media Browser Directory"] == str(browser)
+
+
+def test_media_file_row_displays_opened_filename_and_full_path_tooltip(tmp_path):
+    movie = tmp_path / "opened_movie.mp4"
+    movie.write_bytes(b"video")
+    gui = GUIHandlerMixin()
+    gui.locale = "EN"
+    gui.capture_mode_key = "File"
+    gui.media_path = str(movie)
+    gui._media_path = str(movie)
+    gui.media_file_row = SimpleNamespace(visible=False)
+    gui.media_file_label = SimpleNamespace(value="")
+    gui.media_path_text = SimpleNamespace(value="", tooltip=None, visible=False)
+
+    gui._refresh_media_file_display()
+
+    assert gui.media_file_row.visible is True
+    assert gui.media_file_label.value == "Opened media:"
+    assert gui.media_path_text.value == movie.name
+    assert gui.media_path_text.tooltip == str(movie)
+    assert gui.media_path_text.visible is True
+
+
+def test_media_mode_without_file_disables_run_button():
+    gui = GUIHandlerMixin()
+    gui.locale = "EN"
+    gui.capture_mode_key = "File"
+    gui.media_path = ""
+    gui._media_path = ""
+    gui.process = None
+    gui._starting = False
+    gui._startup_defer_devices = False
+    gui.run_btn = SimpleNamespace(disabled=False, tooltip="")
+
+    ready, reason = gui._media_source_readiness()
+
+    assert ready is False
+    assert reason == "Select a media file before starting the runtime"
+    assert gui._sync_run_button_state() is True
+    assert gui.run_btn.disabled is True
+    assert gui.run_btn.tooltip == reason
+
+
 def test_media_seek_and_pause_persist_latest_position(monkeypatch, tmp_path):
     import gui.process as gui_process
 

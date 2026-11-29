@@ -13,6 +13,7 @@ from typing import Any
 
 from capture import capture_frame_to_rgb, prepare_rgb_for_stereo_runtime
 from capture.adaptive_rate import AdaptiveCaptureRate, adaptive_capture_enabled_for_mode
+from capture.media_browser import is_disc_directory
 from capture.session import CaptureSessionLoop
 from stereo_runtime.model_registry import FAMILY_INPUT_MULTIPLE, ModelRegistry
 from stereo_runtime.nvfruc import probe_nvfruc
@@ -88,6 +89,21 @@ def _openxr_auto_capture_floor(base_fps: int) -> int:
     except (TypeError, ValueError):
         requested = 0
     return min(max(0, requested), max(1, int(base_fps)))
+
+
+def _validate_media_runtime_source(settings: dict[str, Any]) -> None:
+    """Reject an empty/missing media source before initializing a viewer."""
+    capture_mode = str(settings.get("Capture Mode", "")).strip().casefold()
+    if capture_mode not in {"file", "video", "image"}:
+        return
+    raw_path = str(settings.get("Media Path", "") or "").strip()
+    if not raw_path:
+        raise ValueError("Select a media file before starting the runtime")
+    media_path = Path(raw_path).expanduser()
+    if not media_path.exists():
+        raise FileNotFoundError(f"Media source does not exist: {media_path}")
+    if media_path.is_dir() and not is_disc_directory(str(media_path)):
+        raise ValueError("Select a media file before starting the runtime")
 
 
 def _macos_local_viewer_coreml_compute_units(
@@ -874,6 +890,11 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             # realtime profile. Unsupported profiles still use torch.
             os.environ.setdefault("D2S_MAC_STREAM_MPS_FUSED", "1")
     configured_target_fps = target_fps_for_run_mode(settings)
+    media_file_capture = str(
+        settings.get("Capture Mode", "")
+    ).strip().casefold() in {"file", "video", "image"}
+    if media_file_capture:
+        _validate_media_runtime_source(settings)
     nvfruc_requested = bool(
         settings.get(
             "NVIDIA Frame Generation",
@@ -889,8 +910,11 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
         )
     adaptive_capture_rate = AdaptiveCaptureRate(
         base_runtime_fps,
-        enabled=adaptive_capture_enabled_for_mode(
-            configured_run_mode, configured_target_fps
+        enabled=(
+            adaptive_capture_enabled_for_mode(
+                configured_run_mode, configured_target_fps
+            )
+            and not media_file_capture
         ),
         # A headset wake/focus handoff can produce a short low-SBS window.
         # Keep the floor opt-in so Auto mode does not impose a default frame
@@ -1036,8 +1060,11 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             base_runtime_fps = output_base_fps(FPS, enabled=False)
             adaptive_capture_rate = AdaptiveCaptureRate(
                 base_runtime_fps,
-                enabled=adaptive_capture_enabled_for_mode(
-                    configured_run_mode, configured_target_fps
+                enabled=(
+                    adaptive_capture_enabled_for_mode(
+                        configured_run_mode, configured_target_fps
+                    )
+                    and not media_file_capture
                 ),
             )
             if is_network_stream_mode(configured_run_mode):
@@ -1162,6 +1189,10 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
     def report_capture_refresh_warning(
         refresh_hz: int, capture_target: int
     ) -> None:
+        if media_file_capture:
+            # Media has its own PTS clock; the desktop refresh rate is not an
+            # input-rate ceiling and must not produce a monitor warning.
+            return
         if str(settings.get("Language", "EN")).strip().upper() == "CN":
             message = (
                 f"输入显示器当前仅 {refresh_hz} Hz，低于动态捕获目标 "
@@ -1749,7 +1780,11 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             input_size: tuple[int, int] | None = None
             try:
                 cap_mode = str(settings.get("Capture Mode", "")).strip()
-                if cap_mode.casefold() == "window":
+                if cap_mode.casefold() in {"file", "video", "image", "media player"}:
+                    # Media frames carry their own aspect ratio. Using the output
+                    # monitor size here stretches non-16:9 media in Local Viewer.
+                    input_size = None
+                elif cap_mode.casefold() == "window":
                     title = str(settings.get("Window Title", "")).strip()
                     if title and OS_NAME == "Windows":
                         try:

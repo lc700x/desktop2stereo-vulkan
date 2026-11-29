@@ -571,7 +571,10 @@ def export_depth_model_onnx(
     dummy_factory = torch.rand if "zipdepth" in model_id.lower() else torch.randn
     dummy_input = dummy_factory(1, 3, height, width, device=device_obj, dtype=dtype_obj)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    status_write(f"正在导出 ONNX：{output_path.name}。这个步骤可能需要一段时间，进度请看上方进度条。")
+    status_write(
+        f"Exporting ONNX: {output_path.name}. This may take a while; "
+        "see the progress bar above."
+    )
     with activity_progress(f"Exporting ONNX: {output_path.name}"), torch.no_grad(), _quiet_onnx_export_warnings():
         torch.onnx.export(
             model,
@@ -585,7 +588,23 @@ def export_depth_model_onnx(
             training=torch.onnx.TrainingMode.EVAL,
             dynamo=False,
         )
-    status_write(f"ONNX 导出完成：{output_path.name}。")
+    from .onnx_compat import normalize_onnx_transpose_perms, stabilize_onnx_attention_for_migraphx
+
+    normalized_nodes = normalize_onnx_transpose_perms(output_path)
+    if normalized_nodes:
+        status_write(
+            f"Normalized {normalized_nodes} ONNX negative Transpose "
+            "permutation(s) for MIGraphX compatibility."
+        )
+    model_key = f"{model_id} {model_name or ''}".casefold()
+    if "depthpro2" in model_key:
+        stabilized_blocks = stabilize_onnx_attention_for_migraphx(output_path)
+        if stabilized_blocks:
+            status_write(
+                f"Stabilized {stabilized_blocks} attention block(s) in FP32 "
+                "to avoid all-zero/NaN output from MIGraphX."
+            )
+    status_write(f"ONNX export complete: {output_path.name}.")
 
     return OnnxExportResult(
         output_path=output_path,

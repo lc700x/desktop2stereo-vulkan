@@ -637,6 +637,14 @@ def test_media_timeline_has_its_own_row_and_volume_shares_transport_row():
     assert "width=S(170)" in open_group
     assert "self.media_open_folder_btn = ft.Button(" in open_group
     assert "width=S(145)" in open_group
+    media_source_group = builders[
+        builders.index("self.media_input_file_btn = ft.Button("):
+        builders.index("row8 = ft.Row(")
+    ]
+    assert "width=S(150)" in media_source_group
+    assert "width=S(172)" in media_source_group
+    assert "ft.Container(width=S(1))" in media_source_group
+    assert "spacing=ACTION_GAP" in media_source_group
     assert "media_volume_slider" in transport
     assert 'bgcolor=color("surface")' in controls
     assert "border_radius=S(14)" in controls
@@ -663,7 +671,6 @@ def test_capture_source_refresh_gap_preserves_label_alignment_and_mode_visibilit
         _capture_mode_spacer=ft.Container(width=S(110)),
         monitor_dd=CompactDropdown(options=["1: D270H 3840x2160"], value="1: D270H 3840x2160"),
         window_dd=CompactDropdown(),
-        media_path_text=ft.Text(visible=False),
         refresh_btn=ft.Button(content="刷新", width=S(130)),
     )
     gui.window_dd.visible = False
@@ -679,7 +686,7 @@ def test_capture_source_refresh_gap_preserves_label_alignment_and_mode_visibilit
     source_group = row.controls[-1]
     assert row.controls[:-1] == [gui.capture_mode_dd, gui.media_input_row, gui._capture_mode_spacer]
     assert row.spacing == 1
-    assert source_group.controls == [gui.monitor_dd, gui.window_dd, gui.media_path_text, gui.refresh_btn]
+    assert source_group.controls == [gui.monitor_dd, gui.window_dd, gui.refresh_btn]
     assert source_group.spacing == ACTION_GAP
     assert source_group.vertical_alignment == ft.CrossAxisAlignment.CENTER
     assert gui.refresh_btn.width == S(130)
@@ -692,6 +699,16 @@ def test_capture_source_refresh_gap_preserves_label_alignment_and_mode_visibilit
     gui.window_dd.visible = gui.refresh_btn.visible = False
     assert not any(control.visible for control in source_group.controls)
 
+
+
+def test_media_file_row_sits_between_media_source_and_stereo_output() -> None:
+    builders = BUILDERS_SOURCE.read_text(encoding="utf-8")
+
+    assert builders.index("self.row7b, row8, self.media_file_row") < builders.index(
+        "self.media_controls_row, self.row6c, self.row9"
+    )
+    assert "self.media_file_label," in builders
+    assert "self.media_path_text," in builders
 
 
 def test_capture_mode_dropdown_is_compact_and_keeps_source_group_aligned():

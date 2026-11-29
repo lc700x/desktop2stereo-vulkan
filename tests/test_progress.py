@@ -1,4 +1,7 @@
+import ast
 import json
+from pathlib import Path
+import re
 import threading
 
 import pytest
@@ -62,6 +65,31 @@ def test_status_write_emits_status_marker(capsys):
     status_write("Downloading weights")
 
     assert capsys.readouterr().out == "[D2S_STATUS] Downloading weights\n"
+
+
+def test_runtime_status_messages_are_english():
+    runtime_root = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "desktop2stereo"
+        / "stereo_runtime"
+    )
+    cjk = re.compile(r"[\u3400-\u9fff]")
+    violations = []
+    for path in runtime_root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.id if isinstance(node.func, ast.Name) else None
+            if name != "status_write":
+                continue
+            for argument in node.args:
+                for child in ast.walk(argument):
+                    value = getattr(child, "value", None)
+                    if isinstance(value, str) and cjk.search(value):
+                        violations.append(f"{path}:{node.lineno}: {value}")
+    assert violations == []
 
 
 def test_download_progress_exposes_tqdm_lock():

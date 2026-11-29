@@ -9,26 +9,34 @@ import numpy as np
 import pytest
 import media_ui
 from media_ui import (
+    MEDIA_BAR_EYE_WIDTH_FRACTION,
+    MEDIA_BAR_HALF_SBS_UI_SCALE,
+    MEDIA_BAR_LAYOUT_SIZE,
     MEDIA_BAR_TEXTURE_SIZE,
     MEDIA_BROWSER_LAYOUT_SIZE,
     MEDIA_BROWSER_TEXTURE_SIZE,
+    MEDIA_BROWSER_XR_MAX_HEIGHT_FRACTION,
     MediaBrowserThumbnailCache,
     MediaHoverAnimation,
     _browser_button_rects,
     _browser_grid_card_rect,
     _browser_layout,
     _button_rects,
+    _seek_track_rect,
     build_media_bar_rgba,
     build_media_browser_rgba,
     build_pointer_rgba,
     media_bar_hit,
+    media_bar_rect_for_eye,
     media_bar_value_fraction,
     media_browser_hit,
     media_browser_font_scale_for_eye,
+    media_browser_rect_for_eye,
     media_browser_scroll_metrics,
     media_browser_scrollbar_metrics,
     media_browser_scrollbar_offset,
     media_control_enabled,
+    media_hover_visual_key,
     media_transport_icon,
 )
 from viewer.source_pointer import source_pointer_point
@@ -71,6 +79,21 @@ def _rgb(token):
     return tuple(int(value[index:index + 2], 16) for index in (0, 2, 4))
 
 
+def _expected_bar_volume_fraction(u):
+    left, _top, right, _bottom = _button_rects(1024, 160)["volume"]
+    track_left, track_right = left + 12, right - 12
+    return (u * 1024 - track_left) / (track_right - track_left)
+
+
+def test_media_hover_visual_key_quantizes_seek_preview_only():
+    first = media_hover_visual_key("seek:0.1234")
+    assert first == media_hover_visual_key("seek:0.1240")
+    assert first != media_hover_visual_key("seek:0.1300")
+    assert media_hover_visual_key("volume:0.314159") == "volume"
+    assert media_hover_visual_key("play") == "play"
+    assert media_hover_visual_key(None) is None
+
+
 def test_media_hover_animation_has_enter_and_exit_transitions():
     animation = MediaHoverAnimation(duration_s=0.16)
 
@@ -83,10 +106,13 @@ def test_media_hover_animation_has_enter_and_exit_transitions():
     assert animation.update(None, 100.40) == (None, 0.0)
 
     scrub = MediaHoverAnimation(duration_s=0.16)
-    assert scrub.update("seek:0.10", 200.0) == ("seek:0.10", 0.0)
+    assert scrub.update("seek:0.10", 200.0) == (
+        media_hover_visual_key("seek:0.10"),
+        0.0,
+    )
     _, progress = scrub.update("seek:0.10", 200.08)
     visual_hit, moved_progress = scrub.update("seek:0.30", 200.12)
-    assert visual_hit == "seek:0.30"
+    assert visual_hit == media_hover_visual_key("seek:0.30")
     assert moved_progress > progress
 
 
@@ -101,6 +127,31 @@ def test_media_bar_controls_keep_large_touch_targets():
     assert bottom - top >= 80
 
 
+def test_media_bar_buttons_and_timeline_gutters_use_uniform_spacing():
+    rects = _button_rects(1024, 184)
+    order = (
+        "browse",
+        "browse_disc",
+        "previous",
+        "seek-10",
+        "play",
+        "seek+10",
+        "next",
+        "mute",
+        "volume",
+    )
+    gaps = [
+        rects[right][0] - rects[left][2]
+        for left, right in zip(order, order[1:])
+    ]
+    assert len(set(gaps)) == 1
+
+    track = _seek_track_rect(1024, 184)
+    margin = max(24, int(1024 * 0.026))
+    assert track[0] > margin
+    assert track[2] < 1024 - margin - 60
+
+
 def test_media_bar_hover_changes_pixels_and_keeps_timeline_end_knob_visible():
     idle = build_media_bar_rgba(_state())
     hovered = build_media_bar_rgba(
@@ -111,9 +162,21 @@ def test_media_bar_hover_changes_pixels_and_keeps_timeline_end_knob_visible():
     assert np.any(idle != hovered)
     # The preview knob at the far end must stay inside the texture and alter
     # the right-hand track region rather than being clipped by its edge.
-    right_edge = hovered[56:104, 1880:2040, 3]
+    right_edge = hovered[56:104, 1680:1740, 3]
     assert right_edge.max() > 0
-    assert np.any(right_edge != idle[56:104, 1880:2040, 3])
+    assert np.any(right_edge != idle[56:104, 1680:1740, 3])
+
+
+def test_media_seek_fraction_uses_the_visible_track_after_time_gutters():
+    track_left, _, track_right, _ = _seek_track_rect(*MEDIA_BAR_LAYOUT_SIZE)
+    assert media_bar_value_fraction(
+        track_left / MEDIA_BAR_LAYOUT_SIZE[0], action="seek"
+    ) == pytest.approx(0.0)
+    assert media_bar_value_fraction(
+        track_right / MEDIA_BAR_LAYOUT_SIZE[0], action="seek"
+    ) == pytest.approx(1.0)
+    midpoint = (track_left + track_right) / 2 / MEDIA_BAR_LAYOUT_SIZE[0]
+    assert media_bar_value_fraction(midpoint, action="seek") == pytest.approx(0.5)
 
 
 def test_media_bar_default_uses_a_2x_texture_with_the_same_hit_geometry():
@@ -170,8 +233,15 @@ def test_vulkan_media_bar_overlay_upload_uses_hidpi_texture(monkeypatch):
 
 
 def test_media_browser_font_scale_tracks_eye_output_size():
-    assert media_browser_font_scale_for_eye(1200, 1200) == pytest.approx(1.33, abs=0.01)
-    assert media_browser_font_scale_for_eye(2048, 2048) == 1.0
+    assert media_browser_font_scale_for_eye(1200, 1200) == pytest.approx(1.4, abs=0.01)
+    assert media_browser_font_scale_for_eye(2048, 2048) == pytest.approx(1.4)
+
+
+def test_media_browser_uses_the_same_eye_fit_for_local_and_openxr():
+    rect = media_browser_rect_for_eye((0, 0, 1920, 1080))
+    assert rect[3] - rect[1] == int(
+        1080 * MEDIA_BROWSER_XR_MAX_HEIGHT_FRACTION
+    )
 
 
 def test_overlay_font_selection_uses_script_and_weight(monkeypatch):
@@ -280,14 +350,14 @@ def test_media_bar_texture_and_hit_targets_are_stable():
     assert media_bar_hit(0.08, 0.72, state) == "browse"
     assert media_bar_hit(0.22, 0.72, state) == "browse_disc"
     assert media_bar_hit(0.5, 0.25, state).startswith("seek:")
-    assert media_bar_hit(1000 / 1024, 0.25, state) == "media_exit"
-    assert media_bar_hit(930 / 1024, 0.25, state).startswith("seek:")
+    assert media_bar_hit(974 / 1024, 0.25, state) == "media_exit"
+    assert media_bar_hit(800 / 1024, 0.25, state).startswith("seek:")
 
 
 def test_media_exit_is_enabled_only_outside_the_file_browser():
     state = _state()
     exit_rect = _button_rects(1024, 160)["media_exit"]
-    assert exit_rect == (964, 12, 1012, 60)
+    assert exit_rect == (950, 26, 998, 74)
     exit_u = (exit_rect[0] + exit_rect[2]) / 2 / 1024
     exit_v = (exit_rect[1] + exit_rect[3]) / 2 / 160
 
@@ -310,9 +380,14 @@ def test_media_bar_previous_next_and_volume_hit_targets():
     assert media_bar_hit(0.69, 0.72, state) == "playlist_next"
     volume = media_bar_hit(0.90, 0.72, state)
     assert volume is not None and volume.startswith("volume:")
-    assert abs(float(volume.split(":", 1)[1]) - 0.421) < 0.01
+    assert abs(
+        float(volume.split(":", 1)[1]) - _expected_bar_volume_fraction(0.90)
+    ) < 0.01
     assert media_bar_value_fraction(0.90, action="volume") is not None
-    assert abs(media_bar_value_fraction(0.90, action="volume") - 0.421) < 0.01
+    assert abs(
+        media_bar_value_fraction(0.90, action="volume")
+        - _expected_bar_volume_fraction(0.90)
+    ) < 0.01
     assert media_bar_value_fraction(0.90, action="seek") > 0.9
     assert media_bar_hit(0.5, 0.96, state, collapsed=True) == "wake"
     assert media_bar_hit(0.5, 0.50, state, collapsed=True) is None
@@ -336,11 +411,12 @@ def _browser_uv(x: float, y: float) -> tuple[float, float]:
 
 
 def test_browser_hover_progress_changes_hovered_row_and_button_surfaces():
-    idle = build_media_browser_rgba(_state())
+    idle = build_media_browser_rgba(_state(), font_scale=1.4)
     hovered = build_media_browser_rgba(
         _state(),
         hover="entry:C:/Videos/movie.mp4",
         hover_progress=1.0,
+        font_scale=1.4,
     )
     assert hovered.shape == idle.shape
     assert np.any(hovered != idle)
@@ -348,8 +424,38 @@ def test_browser_hover_progress_changes_hovered_row_and_button_surfaces():
         _state(),
         hover="browser_close",
         hover_progress=0.5,
+        font_scale=1.4,
     )
     assert np.any(close_hovered != idle)
+
+
+def test_browser_uses_opaque_chrome_and_larger_action_targets():
+    width, height = MEDIA_BROWSER_TEXTURE_SIZE
+    rgba = build_media_browser_rgba(_state(), font_scale=1.4)
+    buttons = _browser_button_rects(width, height)
+
+    for key, minimum_width in (
+        ("viewer_stop", 184),
+        ("playlist_previous", 136),
+        ("playlist_sort", 136),
+    ):
+        left, top, right, bottom = buttons[key]
+        assert right - left >= minimum_width
+        assert bottom - top >= 72
+
+    shell_alpha = int(rgba[height // 2, width // 2, 3])
+    assert shell_alpha >= 250
+    stop = buttons["viewer_stop"]
+    stop_alpha = int(rgba[stop[1] + 8, stop[0] + 8, 3])
+    assert stop_alpha >= 245
+
+
+def test_browser_header_path_stays_left_of_the_sort_action():
+    width, height = MEDIA_BROWSER_TEXTURE_SIZE
+    layout = _browser_layout(_state(), width, height)
+    header_left = layout["sidebar_right"] + 34
+    buttons = _browser_button_rects(width, height)
+    assert buttons["browser_sort"][0] - 24 > header_left
 
 
 def test_browser_texture_and_playlist_hit_targets():
@@ -460,10 +566,13 @@ def test_media_browser_stop_hit_requests_local_viewer_shutdown():
     width, height = MEDIA_BROWSER_TEXTURE_SIZE
     rect = _browser_button_rects(width, height)["viewer_stop"]
     layout = _browser_layout(state, width, height)
-    assert rect[2] - rect[0] == 168
-    assert rect[3] - rect[1] == 64
-    assert rect[0] >= 32 and rect[1] >= 32
-    assert layout["locations_heading_y"] >= rect[3] + 18
+    assert rect[2] - rect[0] == 184
+    assert rect[3] - rect[1] == 72
+    sidebar_left = sidebar_top = 28
+    assert rect[0] - sidebar_left >= 16
+    assert rect[1] - sidebar_top >= 16
+    assert layout["sidebar_right"] - rect[2] >= 16
+    assert layout["locations_heading_y"] - rect[3] >= 24
     assert layout["mount_top"] >= layout["locations_heading_y"] + 38
     hit = media_browser_hit(
         *_browser_uv((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2),
@@ -656,10 +765,22 @@ def test_local_viewer_places_media_overlays_inside_each_eye():
     assert left[0] >= 0 and left[2] <= 960
     assert right[0] >= 960 and right[2] <= 1920
     assert left[3] <= 1080 and right[3] <= 1080
+    assert left[2] - left[0] == int(960 * MEDIA_BAR_EYE_WIDTH_FRACTION)
+    assert right[2] - right[0] == int(960 * MEDIA_BAR_EYE_WIDTH_FRACTION)
 
     browser = viewer._media_rect_for_eye((0, 0, 960, 1080), browser=True)
     assert browser[2] - browser[0] >= int(960 * 0.95)
     assert browser[3] - browser[1] >= int(1080 * 0.60)
+
+
+def test_half_sbs_media_bar_precompresses_width_without_stretching_height():
+    base_width = int(960 * MEDIA_BAR_EYE_WIDTH_FRACTION)
+    displayed_width = int(base_width * MEDIA_BAR_HALF_SBS_UI_SCALE)
+    rect = media_bar_rect_for_eye((960, 0, 1920, 1080), "Half-SBS")
+    assert rect[2] - rect[0] == displayed_width // 2
+    assert rect[3] - rect[1] == int(
+        displayed_width * MEDIA_BAR_LAYOUT_SIZE[1] / MEDIA_BAR_LAYOUT_SIZE[0]
+    )
 
 
 def test_half_sbs_browser_fills_both_eyes_and_keeps_click_targets_aligned():
@@ -805,6 +926,78 @@ def test_local_viewer_dispatches_playlist_controls_from_bar_hits():
     assert actions == [("playlist_previous", None), ("playlist_next", None)]
 
 
+def test_local_cursor_hover_updates_state_without_synchronous_texture_rebuild():
+    refreshes = []
+    viewer = object.__new__(VulkanLocalViewer)
+    viewer.window = object()
+    viewer.config = SimpleNamespace(display_mode="SBS", pointer_mapping_enabled=False)
+    viewer.glfw = SimpleNamespace(get_window_size=lambda _window: (1000, 500))
+    viewer.extent = (1000, 500)
+    viewer._media_last_cursor_position = None
+    viewer._media_last_activity = 0.0
+    viewer._media_eye_rects = ((0, 0, 500, 500), (500, 0, 1000, 500))
+    viewer._media_bar_rects = ((0, 0, 1000, 500),)
+    viewer._media_browser_rects = ()
+    viewer._media_browser_visible = lambda: False
+    viewer._media_bar_expanded = lambda: True
+    viewer._media_hit = lambda _u, _v: "seek:0.500000"
+    viewer._media_browser_scroll_drag = False
+    viewer._media_drag_action = None
+    viewer._media_hit_uv = None
+    viewer._media_pointer_uv = None
+    viewer._media_panel_hovered = False
+    viewer._refresh_media_textures = lambda: refreshes.append(True)
+
+    viewer._on_cursor_pos(None, 500.0, 400.0)
+
+    assert refreshes == []
+    assert viewer._media_bar_hover == "seek:0.500000"
+
+
+def test_local_media_bar_coalesces_hover_only_redraws(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(vulkan_local_viewer.time, "perf_counter", lambda: clock[0])
+    renders = []
+    uploads = []
+
+    def build(*_args, **kwargs):
+        renders.append(kwargs)
+        return SimpleNamespace(tobytes=lambda: b"media-bar")
+
+    class Overlay:
+        def set_rgba(self, rgba, size):
+            uploads.append((rgba, size))
+
+    monkeypatch.setattr(vulkan_local_viewer, "build_media_bar_rgba", build)
+    viewer = object.__new__(VulkanLocalViewer)
+    viewer.config = SimpleNamespace(locale="EN")
+    viewer._media_state = {**_state(), "browser_visible": False}
+    viewer._media_bar_expanded = lambda: True
+    viewer._media_bar_hover = "seek:0.10"
+    viewer._media_hover_animation = MediaHoverAnimation()
+    viewer._media_hover_hit = None
+    viewer._media_hover_progress = 0.0
+    viewer._media_bar_overlay = Overlay()
+    viewer._media_bar_visible = lambda: True
+    viewer._media_bar_texture_key = None
+    viewer._media_bar_texture_base_key = None
+    viewer._media_bar_hover_upload_at = 0.0
+    viewer._media_browser_overlay = None
+
+    viewer._refresh_media_textures()
+    viewer._media_bar_hover = "seek:0.20"
+    clock[0] = 100.01
+    viewer._refresh_media_textures()
+    assert len(renders) == 1
+    assert len(uploads) == 1
+    assert viewer._media_bar_hover == "seek:0.20"
+
+    clock[0] = 100.04
+    viewer._refresh_media_textures()
+    assert len(renders) == 2
+    assert len(uploads) == 2
+
+
 def test_local_viewer_polls_cursor_to_reveal_controls_through_passthrough():
     calls = []
     viewer = object.__new__(VulkanLocalViewer)
@@ -838,7 +1031,7 @@ def test_local_viewer_volume_drag_uses_volume_track_mapping():
 
     assert len(actions) == 1
     assert actions[0][0] == "volume"
-    assert abs(actions[0][1] - 0.421) < 0.01
+    assert abs(actions[0][1] - _expected_bar_volume_fraction(0.90)) < 0.01
 
 
 def test_local_viewer_play_toggle_uses_pause_while_playing_and_updates_icon_state():

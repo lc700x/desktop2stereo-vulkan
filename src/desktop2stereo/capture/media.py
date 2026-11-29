@@ -25,6 +25,10 @@ _VIDEO_EXTENSIONS = VIDEO_EXTENSIONS
 _NVDEC_DLL_DIRECTORY_HANDLES = []
 _MEDIA_CADENCE_TARGET_LOCK = threading.Lock()
 _MEDIA_CADENCE_TARGET_FPS: float | None = None
+# Resuming inside the final guard window can decode only a few end-of-file
+# frames and then leave every presenter showing black. Restart the file
+# instead, while explicit seeks land just before EOF so the final image holds.
+_MEDIA_END_GUARD_SECONDS = 0.5
 _AMF_DECODERS = {
     "h264": "h264_amf",
     "hevc": "hevc_amf",
@@ -69,6 +73,33 @@ def _media_cadence_adaptive_enabled() -> bool:
     return str(os.environ.get("D2S_MEDIA_CADENCE_ADAPTIVE", "0")).strip().lower() not in {
         "0", "false", "no", "off"
     }
+
+
+def _safe_media_position(
+    position: Any,
+    duration: Any,
+    *,
+    reset_near_end: bool,
+) -> float:
+    """Keep resume/seek positions out of the undecodable EOF tail."""
+    try:
+        value = float(position)
+    except (TypeError, ValueError):
+        value = 0.0
+    try:
+        total = float(duration)
+    except (TypeError, ValueError):
+        total = 0.0
+    if not math.isfinite(value):
+        value = 0.0
+    value = max(0.0, value)
+    if not math.isfinite(total) or total <= 0.0:
+        return value
+    guard = min(total, _MEDIA_END_GUARD_SECONDS)
+    safe_end = max(0.0, total - guard)
+    if reset_near_end and value >= safe_end:
+        return 0.0
+    return min(value, safe_end)
 
 
 def _is_hardware_decode_unavailable(exc: Exception) -> bool:
@@ -119,6 +150,28 @@ def _is_software_decoder_unavailable(exc: Exception) -> bool:
             "unknown decoder",
         )
     )
+
+
+def _audio_dac_time(
+    raw_dac_time: float,
+    callback_at: float,
+    clock_offset: float,
+) -> float:
+    """Map PortAudio callback time into perf_counter, with domain fallback.
+
+    Some WDM-KS/OpenXR endpoints report ``outputBufferDacTime`` starting near
+    zero while ``stream.time`` already follows another domain. Adding the
+    offset then produces a time thousands of seconds behind the video clock,
+    which makes the sync layer emit silence forever.
+    """
+    try:
+        projected = float(raw_dac_time) + float(clock_offset)
+        callback = float(callback_at)
+    except (TypeError, ValueError):
+        return float(callback_at)
+    if not math.isfinite(projected) or abs(projected - callback) > 2.0:
+        return callback
+    return projected
 
 
 def _preferred_audio_output_device(sounddevice_module) -> int | None:
@@ -767,6 +820,8 @@ class MediaCaptureSource:
         self._macos_media_player = None
         self._audio_process = None
         self._audio_stream = None
+        self._audio_callback_stream = False
+        self._audio_output_device = ""
         self._audio_thread = None
         self._audio_started_at = None
         self._audio_position_anchor = self.position
@@ -993,7 +1048,11 @@ class MediaCaptureSource:
                 flush=True,
             )
         self._has_audio = info["audio"] and self._audio_enabled
-        self.position = min(self.position, max(0.0, self.duration - 0.05))
+        self.position = _safe_media_position(
+            self.position,
+            self.duration,
+            reset_near_end=True,
+        )
         self._position_anchor = self.position
         self.playing = True
         self._position_anchor_time = None
@@ -1372,6 +1431,7 @@ class MediaCaptureSource:
 
             sync_enabled = bool(getattr(self.config, "media_presentation_sync", False))
             callback_stream = sync_enabled and sys.platform != "darwin"
+            self._audio_callback_stream = bool(callback_stream)
             command = [self._ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin"]
             if not sync_enabled:
                 command.append("-re")
@@ -1409,7 +1469,11 @@ class MediaCaptureSource:
                         # Pa_GetStreamTime is calibrated once to perf_counter.
                         # Mapping from callback entry/currentTime on every block
                         # would add Python/GIL scheduling delay to the DAC PTS.
-                        dac_at = float(time_info.outputBufferDacTime) + audio_clock_offset
+                        dac_at = _audio_dac_time(
+                            float(time_info.outputBufferDacTime),
+                            callback_at,
+                            audio_clock_offset,
+                        )
                         sync.render(
                             outdata,
                             dac_at=dac_at,
@@ -1430,6 +1494,23 @@ class MediaCaptureSource:
                     raise
                 stream_kwargs.pop("device", None)
                 self._audio_stream = stream_type(**stream_kwargs)
+            selected_device = stream_kwargs.get("device")
+            try:
+                device_info = sd.query_devices(
+                    selected_device if selected_device is not None else sd.default.device[1],
+                    "output",
+                )
+                device_index = int(device_info.get("index", -1))
+                device_name = str(device_info.get("name") or "system default")
+                self._audio_output_device = (
+                    f"{device_name} (#{device_index})" if device_index >= 0 else device_name
+                )
+            except Exception:
+                self._audio_output_device = "system default"
+            print(
+                f"[media] audio output device: {self._audio_output_device}",
+                flush=True,
+            )
             audio_clock_offset = (
                 time.perf_counter() - float(self._audio_stream.time) if sync_enabled else 0.0
             )
@@ -1480,21 +1561,22 @@ class MediaCaptureSource:
                 if sync is not None:
                     if not sync.enqueue(samples.reshape(-1, 2), stop):
                         break
-                    render = getattr(sync, "render", None)
-                    write = getattr(stream, "write", None)
-                    if callable(render) and callable(write):
-                        output = np.empty((len(samples) // 2, 2), dtype=np.float32)
-                        try:
-                            stream_time = float(getattr(stream, "time", 0.0))
-                        except (TypeError, ValueError, RuntimeError):
-                            stream_time = 0.0
-                        render(
-                            output,
-                            dac_at=stream_time + float(getattr(self, "_audio_clock_offset", 0.0)),
-                            volume=self.volume,
-                            muted=self.muted,
-                        )
-                        write(output)
+                    if not getattr(self, "_audio_callback_stream", False):
+                        render = getattr(sync, "render", None)
+                        write = getattr(stream, "write", None)
+                        if callable(render) and callable(write):
+                            output = np.empty((len(samples) // 2, 2), dtype=np.float32)
+                            try:
+                                stream_time = float(getattr(stream, "time", 0.0))
+                            except (TypeError, ValueError, RuntimeError):
+                                stream_time = 0.0
+                            render(
+                                output,
+                                dac_at=stream_time + float(getattr(self, "_audio_clock_offset", 0.0)),
+                                volume=self.volume,
+                                muted=self.muted,
+                            )
+                            write(output)
                     continue
                 gain = 0.0 if self.muted else max(0.0, min(1.0, self.volume))
                 if gain != 1.0:
@@ -1557,6 +1639,7 @@ class MediaCaptureSource:
 
     def _close_audio(self) -> None:
         self._audio_stop.set()
+        self._audio_callback_stream = False
         sync, self._audio_sync = getattr(self, "_audio_sync", None), None
         if sync is not None:
             # Wake a decoder blocked by the bounded PCM queue before joining
@@ -2379,7 +2462,11 @@ class MediaCaptureSource:
             self._source_frame_index = 0
             self._current_source_frame_identity = None
             self._eof = False
-            self.position = max(0.0, min(float(position), self.duration or float(position)))
+            self.position = _safe_media_position(
+                position,
+                self.duration,
+                reset_near_end=False,
+            )
             self._position_anchor = self.position
             self._position_anchor_time = None
             self._frame = None
@@ -2404,7 +2491,11 @@ class MediaCaptureSource:
         self._video_process = None
         self._close_audio()
         self._eof = False
-        self.position = max(0.0, min(float(position), self.duration or float(position)))
+        self.position = _safe_media_position(
+            position,
+            self.duration,
+            reset_near_end=False,
+        )
         self._position_anchor = self.position
         self.playing = bool(playing)
         self._position_anchor_time = None
@@ -2590,11 +2681,15 @@ class MediaCaptureSource:
                     self._ready = False
                     print(f"[media] {self.error}", flush=True)
             elif action == "play" and not self._image:
-                position = self._current_position()
-                if getattr(self, "_eof", False) or (
-                    self.duration > 0 and position >= self.duration - 0.05
-                ):
-                    position = 0.0
+                position = (
+                    0.0
+                    if getattr(self, "_eof", False)
+                    else _safe_media_position(
+                        self._current_position(),
+                        self.duration,
+                        reset_near_end=True,
+                    )
+                )
                 self._browser_mode = False
                 if not hasattr(self, "_frame_buffer_condition"):
                     self._restart(position, playing=True)
@@ -2619,9 +2714,11 @@ class MediaCaptureSource:
                     if action == "seek_relative"
                     else amount
                 )
-                if self.duration > 0:
-                    position = min(position, self.duration)
-                position = max(0.0, position)
+                position = _safe_media_position(
+                    position,
+                    self.duration,
+                    reset_near_end=False,
+                )
                 self._restart(position, playing=self.playing)
             elif action == "volume":
                 try:
@@ -3130,6 +3227,9 @@ class MediaCaptureSource:
             "decode_backend": self._decode_backend,
             "decode_fallback_reason": self.decode_fallback_reason,
             "audio_enabled": bool(getattr(self, "_has_audio", False)),
+            "audio_output_device": str(
+                getattr(self, "_audio_output_device", "") or ""
+            ),
             "error": self.error,
             "audio_error": self.audio_error,
             **(self._browser.snapshot() if hasattr(self, "_browser") else {}),

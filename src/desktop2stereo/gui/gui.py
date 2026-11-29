@@ -105,6 +105,14 @@ class Desktop2StereoGUI(
         self._instance_activation_task = None
 
     async def setup(self):
+        try:
+            from viewer.window_control import restore_native_cursor_suppression
+
+            # Recover the OS pointer after a prior viewer/runtime crash left a
+            # hidden cursor scheme behind. This is a no-op when it is visible.
+            restore_native_cursor_suppression(force=True)
+        except Exception:
+            pass
         self.gui_log_handler = _setup_console_logging()
         self._loop = asyncio.get_running_loop()
         self._proc_lock = asyncio.Lock()

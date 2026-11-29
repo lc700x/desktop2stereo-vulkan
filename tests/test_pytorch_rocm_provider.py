@@ -4,15 +4,14 @@ import types
 from types import SimpleNamespace
 
 import pytest
+import stereo_runtime.providers.amd.migraphx as migraphx_provider
 import torch
-
 from stereo_runtime.depth_provider import DepthProviderConfig, create_depth_provider
 from stereo_runtime.providers.amd import (
     GenericTorchRocmDepthProvider,
     MIGraphXDepthProvider,
     TorchRocmDepthProvider,
 )
-import stereo_runtime.providers.amd.migraphx as migraphx_provider
 
 
 @pytest.mark.parametrize("profile_sync", [False, True])
@@ -85,6 +84,31 @@ def test_migraphx_explicit_profile_sync_still_waits(monkeypatch, tmp_path):
     assert result.depth.shape == (1, 1, 8, 12)
 
 
+def test_depthpro2_migraphx_depth_has_no_zero_or_nonfinite_values(monkeypatch, tmp_path):
+    provider = MIGraphXDepthProvider(
+        device="cpu",
+        onnx_path=tmp_path / "depthpro2_fp16_288x512.onnx",
+        model_id="lc700x/DepthPro2",
+        model_name="DepthPro2-S",
+        depth_resolution=512,
+        allow_pytorch_fallback=False,
+    )
+    predicted = torch.zeros(1, 1, 2, 3)
+
+    class Engine:
+        input_image_size = (2, 3)
+
+        def __call__(self, tensor):
+            return predicted
+
+    monkeypatch.setattr(provider, "load", lambda: Engine())
+    result = provider.predict_profile(torch.zeros(1, 3, 8, 12))
+
+    assert torch.isfinite(result.depth).all()
+    assert float(result.depth.min()) > 0.0
+    assert float(result.depth.max()) <= 1.0
+
+
 def test_create_pytorch_rocm_provider_marks_backend():
     provider = create_depth_provider(
         DepthProviderConfig(
@@ -140,6 +164,29 @@ def test_create_migraphx_rocm_provider_falls_back_to_pytorch_rocm(monkeypatch):
     assert isinstance(provider, TorchRocmDepthProvider)
     assert provider.info.depth_backend == "pytorch_rocm"
     assert provider.info.fallback_reason == "migraphx is not installed"
+
+
+def test_depthpro2_keeps_migraphx_when_explicitly_requested(monkeypatch, tmp_path):
+    monkeypatch.setattr(migraphx_provider, "is_rocm_torch_available", lambda: True)
+    monkeypatch.setattr(migraphx_provider, "is_migraphx_available", lambda: True)
+    onnx_path = tmp_path / "depthpro2.onnx"
+    graph_path = tmp_path / "depthpro2.mgx"
+    onnx_path.write_bytes(b"onnx")
+    graph_path.write_bytes(b"mgx")
+
+    provider = migraphx_provider.create_migraphx_rocm_provider(
+        model_id="lc700x/DepthPro2",
+        model_name="DepthPro2-S",
+        device="cpu",
+        cache_dir=tmp_path,
+        onnx_path=onnx_path,
+        graph_path=graph_path,
+        depth_resolution=512,
+        allow_pytorch_fallback=True,
+    )
+
+    assert isinstance(provider, MIGraphXDepthProvider)
+    assert provider.model_family == "depth-pro-2"
 
 
 def test_create_migraphx_rocm_provider_preserves_model_id_and_size(monkeypatch, tmp_path):

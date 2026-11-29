@@ -7,6 +7,10 @@ from theme_tokens import MOONLIGHT_BLUE_COLORS
 
 SETTINGS_MENU_TEXTURE_SIZE = (1024, 832)
 SETTINGS_MENU_WORLD_SIZE = (0.95, 0.77)
+# Require a deliberate analog-trigger press for menu clicks.  Light touches
+# should only move the ray cursor, not open, close, or activate a control.
+SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD = 0.85
+SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD = 0.30
 OPENXR_RENDER_SCALE_MIN = 0.5
 OPENXR_RENDER_SCALE_MAX = 4.0
 # Shared semantic tokens keep the in-headset and desktop OpenXR panels aligned.
@@ -962,8 +966,8 @@ class OpenXrSettingsMenu:
     def sample_trigger(self, hand: int, value: float, *, outside_targets: bool) -> bool:
         """Return True once a short outside click should open the menu."""
         hand = int(hand)
-        pressed = float(value) >= 0.7
-        released = float(value) <= 0.3
+        pressed = float(value) >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD
+        released = float(value) <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
         if not self._trigger_down[hand] and pressed:
             self._trigger_down[hand] = True
             self._outside_down[hand] = bool(outside_targets)

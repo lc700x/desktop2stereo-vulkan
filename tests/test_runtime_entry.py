@@ -118,6 +118,28 @@ def test_macos_local_media_audio_defaults_on_and_can_be_opted_out(monkeypatch) -
     assert options["media_audio_enabled"] is False
 
 
+def test_media_runtime_validation_rejects_empty_missing_and_directory(tmp_path):
+    from app_runtime.runtime_entry import _validate_media_runtime_source
+
+    with pytest.raises(ValueError, match="Select a media file"):
+        _validate_media_runtime_source(
+            {"Capture Mode": "File", "Media Path": ""}
+        )
+    with pytest.raises(FileNotFoundError, match="does not exist"):
+        _validate_media_runtime_source(
+            {"Capture Mode": "File", "Media Path": str(tmp_path / "missing.mp4")}
+        )
+    with pytest.raises(ValueError, match="Select a media file"):
+        _validate_media_runtime_source(
+            {"Capture Mode": "File", "Media Path": str(tmp_path)}
+        )
+    movie = tmp_path / "movie.mp4"
+    movie.write_bytes(b"video")
+    _validate_media_runtime_source(
+        {"Capture Mode": "File", "Media Path": str(movie)}
+    )
+
+
 def test_viewer_media_exit_command_is_written(tmp_path: Path) -> None:
     from app_runtime.runtime_callbacks import RuntimeCallbacks
 

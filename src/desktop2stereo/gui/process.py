@@ -664,8 +664,13 @@ class GUIProcessMixin:
         # Re-sending its disabled state while the mouse is held cancels Flet's
         # in-progress click gesture, so a long hold would never reach on_click.
         changed_controls = []
-        if self.run_btn.disabled != running:
+        sync_run_button = getattr(self, "_sync_run_button_state", None)
+        if callable(sync_run_button):
+            run_button_changed = sync_run_button(running=running)
+        else:
+            run_button_changed = self.run_btn.disabled != running
             self.run_btn.disabled = running
+        if run_button_changed:
             changed_controls.append(self.run_btn)
         model_download_btn = getattr(self, "download_model_btn", None)
         if model_download_btn is not None:
@@ -1553,6 +1558,10 @@ class GUIProcessMixin:
             output_monitor_index=output_monitor_index,
         )
         file_mode = self.capture_mode_key == "File"
+        if file_mode:
+            source_ready, source_error = self._media_source_readiness()
+            if not source_ready:
+                return False, source_error
         # Local Viewer supports same-monitor SBS on Windows and macOS. The
         # runtime excludes its output window from the monitor-capture session
         # while keeping it visible to OBS and other capture clients. Do not
@@ -2033,15 +2042,15 @@ class GUIProcessMixin:
                 "Pause" if state["playing"] else "Play",
             )
             changed_controls.append(play_button)
+        refresh_media_display = getattr(self, "_refresh_media_file_display", None)
+        if callable(refresh_media_display):
+            refresh_media_display()
         path_control = getattr(self, "media_path_text", None)
         if path_control is not None:
-            path_control.value = str(
-                media_path
-                or state.get("browser_path")
-                or getattr(self, "_media_display_path", "")
-                or ""
-            )
             changed_controls.append(path_control)
+        file_row = getattr(self, "media_file_row", None)
+        if file_row is not None:
+            changed_controls.append(file_row)
         safe_update = getattr(self, "_safe_update", None)
         if changed_controls and callable(safe_update):
             safe_update(*changed_controls)
@@ -2050,13 +2059,22 @@ class GUIProcessMixin:
             set_transport_enabled(running=True)
         return True
 
-    def _persist_media_state(self, *, media_path=None, position=None):
+    def _persist_media_state(
+        self, *, media_path=None, position=None, browser_directory=None
+    ):
         if not getattr(self, "_media_session_id", None) and media_path is None:
             return
         state = getattr(self, "_media_runtime_state", None) or {}
+        config = getattr(self, "_config", None)
         if media_path is None:
             media_path = state.get("path") or getattr(self, "_media_path", "") or ""
         media_path = str(media_path).strip()
+        browser_directory = str(
+            browser_directory
+            or state.get("browser_path")
+            or (config.get("Media Browser Directory") if isinstance(config, dict) else "")
+            or ""
+        ).strip()
         if position is None:
             position = getattr(self, "_media_resume_position", 0.0)
         try:
@@ -2079,9 +2097,8 @@ class GUIProcessMixin:
         if state.get("volume") is not None:
             settings["Media Volume"] = state.get("volume")
         settings["Media Muted"] = bool(state.get("muted", False))
-        if state.get("browser_path"):
-            settings["Media Browser Directory"] = state.get("browser_path")
-        config = getattr(self, "_config", None)
+        if browser_directory:
+            settings["Media Browser Directory"] = browser_directory
         if isinstance(config, dict):
             if media_path:
                 config["Media Path"] = media_path
@@ -2089,8 +2106,8 @@ class GUIProcessMixin:
             if state.get("volume") is not None:
                 config["Media Volume"] = state.get("volume")
             config["Media Muted"] = bool(state.get("muted", False))
-            if state.get("browser_path"):
-                config["Media Browser Directory"] = state.get("browser_path")
+            if browser_directory:
+                config["Media Browser Directory"] = browser_directory
         self.media_path = media_path
         self._media_path = media_path
         self.media_resume_position = position
@@ -2247,6 +2264,15 @@ class GUIProcessMixin:
                     self._restore_precalibration_target()
                     self._close_stream_calibration_dialog()
             code = proc.returncode if proc else None
+            try:
+                from viewer.window_control import restore_native_cursor_suppression
+
+                # The viewer owns the OS hide count inside the child process.
+                # Restore it here as well so startup failures and forced stops
+                # cannot leave the desktop pointer invisible.
+                restore_native_cursor_suppression(force=True)
+            except Exception:
+                pass
             user_stop_requested = bool(
                 getattr(self, "_user_stop_requested", False)
             )

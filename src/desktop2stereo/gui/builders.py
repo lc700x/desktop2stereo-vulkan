@@ -995,12 +995,44 @@ class GUIBuilderMixin:
             on_click=self.on_media_open_folder,
             style=_main_menu_action_style("secondary"),
         )
+        self.media_file_label = ft.Text(
+            media_messages.get("Opened media:", "Opened media:"),
+            size=max(10, FONT_SIZE - 1),
+            color=ft.Colors.ON_SURFACE_VARIANT,
+            no_wrap=True,
+        )
         self.media_path_text = ft.Text(
             "",
             size=max(10, FONT_SIZE - 1),
-            width=S(220),
+            expand=True,
             no_wrap=True,
             overflow=ft.TextOverflow.ELLIPSIS,
+        )
+        self.media_file_row = ft.Container(
+            content=ft.Row(
+                [
+                    ft.Icon(
+                        ft.Icons.VIDEO_FILE,
+                        size=S(16),
+                        color=ft.Colors.PRIMARY,
+                    ),
+                    self.media_file_label,
+                    self.media_path_text,
+                ],
+                spacing=S(7),
+                tight=True,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            padding=ft.Padding(S(10), S(4), S(10), S(4)),
+            bgcolor=ft.Colors.with_opacity(0.08, ft.Colors.PRIMARY),
+            border=ft.Border(
+                ft.BorderSide(1, ft.Colors.with_opacity(0.28, ft.Colors.PRIMARY)),
+                ft.BorderSide(1, ft.Colors.with_opacity(0.28, ft.Colors.PRIMARY)),
+                ft.BorderSide(1, ft.Colors.with_opacity(0.28, ft.Colors.PRIMARY)),
+                ft.BorderSide(1, ft.Colors.with_opacity(0.28, ft.Colors.PRIMARY)),
+            ),
+            border_radius=6,
+            visible=False,
         )
         self.media_input_file_label = ft.Text(
             media_messages.get("Select Video", "Select Video"),
@@ -1017,7 +1049,7 @@ class GUIBuilderMixin:
                 tight=True,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
-            width=S(200),
+            width=S(150),
             tooltip=media_messages.get("Select Video", "Select Video"),
             disabled=True,
             on_click=self.on_media_open_file,
@@ -1038,15 +1070,20 @@ class GUIBuilderMixin:
                 tight=True,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
-            width=S(220),
+            width=S(172),
             tooltip=media_messages.get("Select Directory", "Select Directory"),
             disabled=True,
             on_click=self.on_media_open_folder,
             style=_main_menu_action_style("secondary"),
         )
         self.media_input_row = ft.Row(
-            [self.media_input_file_btn, self.media_input_folder_btn],
-            spacing=COMPONENT_GAP,
+            [
+                # Empty child so Row spacing also separates the capture dropdown.
+                ft.Container(width=S(1)),
+                self.media_input_file_btn,
+                self.media_input_folder_btn,
+            ],
+            spacing=ACTION_GAP,
             tight=True,
             visible=False,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -1060,7 +1097,6 @@ class GUIBuilderMixin:
                     [
                         self.monitor_dd,
                         self.window_dd,
-                        self.media_path_text,
                         self.refresh_btn,
                     ],
                     spacing=ACTION_GAP,
@@ -1280,8 +1316,8 @@ class GUIBuilderMixin:
             color=ft.Colors.ON_SURFACE,
         )
         device_content = ft.Column([self._devices_output_group_heading, row5, row6, color_row1, color_row2, color_row3, projection_lod_row, projection_sharpen_row, projection_screen_oversample_row, self.row6b, self.row6d, self.row6g, self.row6e, self.row6f,
-                       self.row7a, self.xr_headset_row, self.row7b, row8, self.media_controls_row,
-                       self.row6c, self.row9,
+                       self.row7a, self.xr_headset_row, self.row7b, row8, self.media_file_row,
+                       self.media_controls_row, self.row6c, self.row9,
                        self.moonlight_controls_row,
                        self.stream_url_row], spacing=ROW_GAP, scroll=ft.ScrollMode.AUTO,
                        tight=True)
@@ -1856,7 +1892,7 @@ class GUIBuilderMixin:
             )
             if saved_capture_tool in (self.capture_tool_dd.options or []):
                 self.capture_tool_dd.value = saved_capture_tool
-            self.run_btn.disabled = False
+            self._sync_run_button_state()
             self._safe_update(
                 self.device_dd,
                 self.capture_tool_dd,

@@ -1116,3 +1116,56 @@ runtime-diagnostics/media-acceptance/rocm-av-final-summary.json for this run.
 ## Verification gate
 
 - Do not consider source edits complete until relevant tests have been run and passed. Add or update focused regression tests for behavior changes, then run the focused module and broader related checks when practical. If a required test cannot run, state exactly what remains unverified instead of implying completion.
+
+## XR black-screen diagnosis constraints (2026-11-29)
+
+- User clarification: for the current black-screen investigation, use the local
+  `C:\Users\zjuli\OpenXR-Simulator` runtime and `mcp__openxr_simulator_*` MCP
+  tools. Do not substitute `metavr xrsim` / MetaXRSimulator.
+- Rejected hypothesis: a stale Pico headset preset was not the root cause. The
+  runtime correctly detects `Oculus Quest2`; auto-correction to the Quest 2
+  preset is useful hardening, but must not be reported as the black-screen fix.
+- Confirmed symptom: XR keeps running while the headset image is entirely
+  black. In media playback, diagnostics still reported roughly 60.5 decode FPS,
+  50 fresh screen frames/s, 71.9 XR presents/s, active Vulkan composition, and
+  zero projection/overlay failures. A Quest ADB screenshot was completely black.
+  Monitor capture in the same OpenXR path was visible, so compare media-mode
+  composition against the working monitor path rather than treating this as an
+  app crash.
+- Launch the app under test with `XR_RUNTIME_JSON` set only in that process to
+  `C:\Users\zjuli\OpenXR-Simulator\openxr_simulator.json`. Use the local
+  simulator MCP to inspect session state, capture the composed frame, and read
+  simulator logs.
+- Useful stage boundary already built into the presenter:
+  `D2S_SBS_CAPTURE_DIR` writes pre-projection left/right eye images. Use that to
+  separate black upstream SBS/media output from a later OpenXR composition or
+  Filament-clear failure.
+
+- Local MCP simulator isolation (2026-11-29): launching the app with only
+  `XR_RUNTIME_JSON=C:\Users\zjuli\OpenXR-Simulator\openxr_simulator.json`
+  produced a FOCUSED session, 1340+ frames, and a clearly visible media image in
+  `openxr_simulator_capture_screenshot`. The same media mode was all-black over
+  VirtualDesktopXR on Quest. Therefore the media/depth/SBS pipeline and generic
+  OpenXR layer submission are not globally black; the remaining fault is in the
+  VDXR/Quest-specific presentation path or a runtime/adapter interaction.
+- Use `mcp__openxr_simulator_*` for every XR test from this point unless the user
+  explicitly requests a physical Quest run.
+
+- Confirmed root cause for the reproduced XR/media black screen (2026-11-29):
+  persisted `Media Playback Position` was `346.35s` on a `346.410333s` file.
+  `MediaCaptureSource._open()` clamped that to `duration - 0.05s`, inside the
+  EOF tail; only a few frames decoded, the pipeline then repeated/stalled, and
+  every XR output was black. This was not a headset-preset or resolution fault:
+  the same `2619x2857` per-eye target displayed correctly when playback started
+  at 10 seconds.
+- Fix: `_safe_media_position()` with a 0.5s EOF guard. Startup/play resumes in
+  the final 0.5s restart at zero; explicit seeks clamp to `duration - 0.5s` so
+  the final decodable image can be held. Regression test added in
+  `tests/test_capture_media.py`.
+- Local OpenXR Simulator MCP verification: malformed saved position `346.35s`
+  now restarted to zero; diagnostics showed `source_pts` advancing to `19.733`,
+  `media_decode_fps=59.64`, `xr_present_fps=90`, and a visible stereo media
+  capture at per-eye `2619x2857`. Related tests: `1029 passed, 7 skipped`.
+- Every XR rendering test must continue to use the local `openxr_simulator` MCP
+  with `XR_RUNTIME_JSON=C:\Users\zjuli\OpenXR-Simulator\openxr_simulator.json`;
+  do not use MetaXRSimulator / `metavr xrsim` unless explicitly requested.

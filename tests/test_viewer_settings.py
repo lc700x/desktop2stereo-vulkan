@@ -87,6 +87,44 @@ def test_4k_network_stream_auto_fps_uses_detected_refresh_rate(monkeypatch):
     assert resolved.fps == 120
 
 
+def test_media_auto_fps_uses_native_source_ceiling_not_display_refresh(monkeypatch):
+    import viewer.settings as viewer_settings
+
+    monkeypatch.setattr(viewer_settings, "get_fps", lambda *_args: 60)
+    settings = dict(
+        BASE_SETTINGS,
+        VSync=False,
+        **{
+            "Run Mode": "OpenXR Link",
+            "Capture Mode": "File",
+            "Processing Resolution": "3840x2160",
+            "Target FPS": 0,
+        },
+    )
+
+    resolved = resolve_viewer_settings(settings)
+
+    assert resolved.target_fps == 0
+    assert resolved.fps == 240
+    assert resolved._is_4k_default_applied is False
+
+
+def test_media_explicit_target_fps_still_caps_native_cadence(monkeypatch):
+    import viewer.settings as viewer_settings
+
+    monkeypatch.setattr(viewer_settings, "get_fps", lambda *_args: 60)
+    settings = dict(
+        BASE_SETTINGS,
+        VSync=False,
+        **{"Capture Mode": "File", "Target FPS": 90},
+    )
+
+    resolved = resolve_viewer_settings(settings)
+
+    assert resolved.target_fps == 90
+    assert resolved.fps == 90
+
+
 def test_resolve_viewer_settings_reads_vsync_key():
     settings = dict(BASE_SETTINGS, VSync=False)
 

@@ -579,7 +579,8 @@ def build_native_tensorrt_engine(
     monitor = _attach_tensorrt_progress_monitor(trt, config, build_desc)
     print(f"[Main] {build_desc}...", flush=True)
     status_write(
-        f"正在编译 TensorRT 引擎：{engine_path.name}。这个步骤耗时较长，请耐心等待，进度请看上方进度条。"
+        f"Compiling TensorRT engine: {engine_path.name}. This may take a long "
+        "time; see the progress bar above."
     )
     if monitor is None:
         with activity_progress(build_desc):
@@ -596,7 +597,7 @@ def build_native_tensorrt_engine(
         f"engine={_compact_artifact_path(engine_path)}",
         flush=True,
     )
-    status_write(f"TensorRT 引擎编译完成：{engine_path.name}。")
+    status_write(f"TensorRT engine compilation complete: {engine_path.name}.")
     return engine_path
 
 

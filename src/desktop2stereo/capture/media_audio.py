@@ -31,6 +31,7 @@ class MediaAudioSync:
         self._offset = 0
         self._video: tuple[int, float, float, float] | None = None
         self._presentation_epochs: deque[float] = deque(maxlen=9)
+        self._presentation_periods: deque[float] = deque(maxlen=9)
         self._clock_epoch = 0.0
         self._aligned = False
         self._audio_pts: float | None = None
@@ -53,11 +54,32 @@ class MediaAudioSync:
         with self._condition:
             if self._closed or (self._video is not None and index <= self._video[0]):
                 return
+            source_period = max(0.001, float(period))
             if self._video is not None:
                 _, previous_pts, previous_at, previous_period = self._video
-                if abs((at - previous_at) - (pts - previous_pts)) > 2.0 * previous_period:
+                elapsed = float(at) - previous_at
+                if abs(elapsed - (pts - previous_pts)) > 2.0 * previous_period:
                     self._presentation_epochs.clear()
-            self._video = (int(index), float(pts), float(at), max(0.001, float(period)))
+                if 0.001 <= elapsed <= 1.0:
+                    self._presentation_periods.append(elapsed)
+            # Source FPS is not presentation FPS: a 120 FPS file can be shown
+            # at 24-60 FPS after inference. Use the measured display cadence so
+            # audio does not insert silence every 1.5 source-frame intervals.
+            presentation_period = (
+                median(self._presentation_periods)
+                if self._presentation_periods
+                else source_period
+            )
+            presentation_period = max(
+                source_period,
+                min(0.25, float(presentation_period)),
+            )
+            self._video = (
+                int(index),
+                float(pts),
+                float(at),
+                presentation_period,
+            )
             self._presentation_epochs.append(float(at) - float(pts))
             # A missed display tick must not modulate audio by a whole refresh.
             # Use the measured short-window phase, not a configured delay.
@@ -97,7 +119,12 @@ class MediaAudioSync:
                 self._held_frames += len(output)
                 return
             callback_at = dac_at if callback_at is None else callback_at
-            fresh = callback_at - video[2] <= 1.5 * video[3]
+            # A high-FPS source can be presented through a much slower
+            # inference/output cadence. Keep a short continuity floor so the
+            # first few callbacks do not alternate between samples and silence
+            # while the next presented frame is still in flight.
+            fresh_window = max(0.12, 1.5 * float(video[3]))
+            fresh = callback_at - video[2] <= fresh_window
 
             # The DAC buffer plays in the future. Predict that future source
             # time while fresh video is arriving, rather than inserting silence
@@ -127,7 +154,11 @@ class MediaAudioSync:
                 expected_pts = expected(sample_dac_at)
                 ahead = sample_pts - expected_pts
                 block_period = len(output) / self.sample_rate
-                if self._aligned and ahead < -2.0 * block_period:
+                # Ignore normal video/decoder jitter. Hard sample deletion is
+                # reserved for a genuine discontinuity; small corrections here
+                # cause audible crackle on high-FPS media presented through a
+                # slower inference cadence.
+                if self._aligned and ahead < -0.10:
                     resync_target = expected_pts
                 if resync_target is not None and sample_pts < resync_target - 0.5 / self.sample_rate:
                     # Recover a measured startup/seek/underrun discontinuity
@@ -141,7 +172,7 @@ class MediaAudioSync:
                         self._blocks.popleft()
                         self._offset = 0
                     continue
-                if ahead > 0.5 * block_period:
+                if ahead > max(0.05, 0.5 * block_period):
                     silence = min(len(output) - written, max(1, int(math.ceil(ahead * self.sample_rate))))
                     written += silence
                     self._held_frames += silence

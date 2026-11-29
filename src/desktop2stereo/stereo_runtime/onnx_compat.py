@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+
+def _atomic_save_onnx(model, onnx_path: Path) -> None:
+    import onnx
+
+    temporary_path = onnx_path.with_name(f".{onnx_path.name}.{os.getpid()}.tmp")
+    try:
+        onnx.save(model, str(temporary_path))
+        os.replace(temporary_path, onnx_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def normalize_onnx_transpose_perms(onnx_path: str | Path) -> int:
+    """Replace negative ONNX Transpose axes with their explicit equivalents.
+
+    PyTorch's legacy ONNX exporter can emit permutations such as
+    ``[0, -1, 1, 2]``.  ONNX Runtime accepts those in some versions, but
+    MIGraphX requires a literal permutation of ``[0, rank)`` and rejects the
+    graph during ``parse_onnx``.  Normalizing the axes preserves tensor
+    semantics while making the cached ONNX artifact portable across runtimes.
+
+    Returns the number of Transpose nodes updated.  Non-ONNX files are left
+    untouched; the downstream parser will report the original format error.
+    """
+    onnx_path = Path(onnx_path)
+    if not onnx_path.is_file():
+        return 0
+
+    try:
+        import onnx
+    except ImportError:
+        return 0
+
+    try:
+        model = onnx.load(str(onnx_path), load_external_data=False)
+    except Exception:  # noqa: BLE001 - build_migraphx_graph reports the authoritative parse error.
+        return 0
+
+    changed = 0
+    for node in model.graph.node:
+        if node.op_type != "Transpose":
+            continue
+        perm_attr = next((attribute for attribute in node.attribute if attribute.name == "perm"), None)
+        if perm_attr is None or not perm_attr.ints:
+            continue
+        perm = [int(axis) for axis in perm_attr.ints]
+        rank = len(perm)
+        normalized = [axis + rank if axis < 0 else axis for axis in perm]
+        if normalized == perm:
+            continue
+        if sorted(normalized) != list(range(rank)):
+            raise ValueError(
+                f"invalid ONNX Transpose permutation {perm} on node {node.name or '<unnamed>'}"
+            )
+        perm_attr.ints[:] = normalized
+        changed += 1
+
+    if changed:
+        _atomic_save_onnx(model, onnx_path)
+    return changed
+
+
+def stabilize_onnx_attention_for_migraphx(onnx_path: str | Path) -> int:
+    """Keep attention score MatMul and Softmax in FP32 for MIGraphX.
+
+    The DepthPro2 exporter writes ``MatMul(Q, K.T) -> Softmax`` in the input
+    dtype.  On high-contrast frames QK scores can exceed the FP16 maximum, so
+    MIGraphX's Softmax receives infinities and produces NaNs.  ONNX Runtime's
+    fused attention path happens to mask this, but the standalone MIGraphX
+    graph cannot recover it.
+
+    Cast the two score-MatMul inputs to FP32, run Softmax in FP32, then cast
+    the probabilities back to the graph's original dtype.  This is algebraically
+    equivalent while keeping the numerically sensitive section finite.
+
+    Returns the number of attention blocks stabilized.
+    """
+    onnx_path = Path(onnx_path)
+    if not onnx_path.is_file():
+        return 0
+
+    try:
+        import onnx
+        from onnx import TensorProto as tensor_proto
+        from onnx import helper
+    except ImportError:
+        return 0
+
+    try:
+        model = onnx.load(str(onnx_path), load_external_data=False)
+    except Exception:  # noqa: BLE001 - the downstream parser reports malformed ONNX.
+        return 0
+
+    producers = {
+        output_name: node
+        for node in model.graph.node
+        for output_name in node.output
+    }
+    score_matmul_outputs = {
+        node.input[0]
+        for node in model.graph.node
+        if node.op_type == "Softmax"
+        and not node.input[0].endswith("__d2s_score_fp32")
+        and (producer := producers.get(node.input[0])) is not None
+        and producer.op_type == "MatMul"
+        and not producer.output[0].endswith("__d2s_score_fp32")
+    }
+    if not score_matmul_outputs:
+        return 0
+
+    try:
+        inferred = onnx.shape_inference.infer_shapes(model, strict_mode=False, data_prop=False)
+        inferred_types = {
+            value_info.name: int(value_info.type.tensor_type.elem_type)
+            for value_info in inferred.graph.value_info
+        }
+    except Exception:  # noqa: BLE001 - type inference is optional; skip unsafe casts.
+        inferred_types = {}
+
+    softmax_output_types = {
+        node.output[0]: inferred_types.get(node.output[0], tensor_proto.FLOAT16)
+        for node in model.graph.node
+        if node.op_type == "Softmax" and node.input[0] in score_matmul_outputs
+    }
+    float_types = {tensor_proto.FLOAT, tensor_proto.FLOAT16, tensor_proto.BFLOAT16}
+    if not all(dtype in float_types for dtype in softmax_output_types.values()):
+        return 0
+
+    stabilized = 0
+    nodes = []
+    for node in model.graph.node:
+        if node.op_type == "MatMul" and node.output[0] in score_matmul_outputs:
+            original_output = node.output[0]
+            left_name = f"{original_output}__d2s_q_fp32"
+            right_name = f"{original_output}__d2s_k_fp32"
+            score_name = f"{original_output}__d2s_score_fp32"
+            nodes.append(
+                helper.make_node(
+                    "Cast",
+                    [node.input[0]],
+                    [left_name],
+                    name=f"{original_output}__d2s_cast_q",
+                    to=tensor_proto.FLOAT,
+                )
+            )
+            nodes.append(
+                helper.make_node(
+                    "Cast",
+                    [node.input[1]],
+                    [right_name],
+                    name=f"{original_output}__d2s_cast_k",
+                    to=tensor_proto.FLOAT,
+                )
+            )
+            node.input[0] = left_name
+            node.input[1] = right_name
+            node.output[0] = score_name
+            nodes.append(node)
+            stabilized += 1
+        elif node.op_type == "Softmax" and node.input[0] in score_matmul_outputs:
+            original_output = node.output[0]
+            output_dtype = softmax_output_types[original_output]
+            probability_name = f"{original_output}__d2s_softmax_fp32"
+            node.input[0] = f"{node.input[0]}__d2s_score_fp32"
+            node.output[0] = probability_name
+            nodes.append(node)
+            nodes.append(
+                helper.make_node(
+                    "Cast",
+                    [probability_name],
+                    [original_output],
+                    name=f"{original_output}__d2s_cast_probabilities",
+                    to=output_dtype,
+                )
+            )
+        else:
+            nodes.append(node)
+
+    del model.graph.node[:]
+    model.graph.node.extend(nodes)
+    onnx.checker.check_model(model)
+    _atomic_save_onnx(model, onnx_path)
+    return stabilized
+
+
+__all__ = [
+    "normalize_onnx_transpose_perms",
+    "stabilize_onnx_attention_for_migraphx",
+]

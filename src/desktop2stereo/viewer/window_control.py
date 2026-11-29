@@ -507,6 +507,24 @@ if OS_NAME == "Windows":
         # boundary. Keep the existing cursor resource and two-eye overlay handling.
         _set_native_cursor_suppressed(hidden)
 
+    def restore_native_cursor_suppression(*, force: bool = False) -> None:
+        """Release owned hides and recover an invisible scheme after a crash."""
+        _cursor_suppression_windows.clear()
+        _set_native_cursor_suppressed(False)
+        if not force:
+            return
+        info = CursorInfo()
+        info.cbSize = ctypes.sizeof(CursorInfo)
+        if user32.GetCursorInfo(ctypes.byref(info)) and info.flags & 0x1:
+            return
+        for _ in range(32):
+            if int(ShowCursor(True)) >= 0:
+                break
+        # A process killed between SetSystemCursor and atexit leaves the global
+        # cursor scheme pointing at its invisible clones. Reload the user's
+        # configured Windows scheme without changing it.
+        user32.SystemParametersInfoW(0x0057, 0, None, 0)
+
     def _set_window_capture_affinity(glfw_window, affinity):
         hwnd = glfw.get_win32_window(glfw_window)
         if not hwnd:
@@ -1209,6 +1227,23 @@ elif OS_NAME == "Darwin":
         except Exception:
             _restore_hidden_cursor()
 
+    def restore_native_cursor_suppression(*, force: bool = False):
+        _cursor_passthrough_windows.clear()
+        _restore_hidden_cursor()
+        if not force or Quartz is None or _cursor_is_visible() is not False:
+            return
+        display_id = _cursor_display_id()
+        if display_id is None and hasattr(Quartz, "CGMainDisplayID"):
+            display_id = int(Quartz.CGMainDisplayID())
+        if display_id is not None:
+            for _ in range(4):
+                try:
+                    Quartz.CGDisplayShowCursor(display_id)
+                except Exception:
+                    break
+                if _cursor_is_visible() is not False:
+                    break
+
     atexit.register(_restore_hidden_cursor)
 
     def set_window_mouse_passthrough(window, enabled, *, hide_cursor_overlay=False):
@@ -1281,6 +1316,9 @@ else:
         return False
 
     def update_native_cursor_suppression():
+        return None
+
+    def restore_native_cursor_suppression(*, force: bool = False):
         return None
 
     def configure_macos_viewer_window(

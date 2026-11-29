@@ -44,7 +44,13 @@ from viewer.vulkan_msdf_quad import VulkanMsdfQuadRenderer, VulkanMsdfQuadReques
 from viewer.vulkan_projection_screen import VulkanProjectionScreenPass
 from viewer.vulkan_multiview_diagnostic import VulkanMultiviewEyeDiagnosticPass
 from app_runtime.output_contract import VulkanStereoOutputFrame
+from utils.queue_utils import (
+    _release_item,
+    media_result_has_complete_depth,
+)
 from media_ui import (
+    MEDIA_BAR_HOVER_REDRAW_INTERVAL_S,
+    MEDIA_BAR_LAYOUT_SIZE,
     MEDIA_BAR_TEXTURE_SIZE,
     MEDIA_BROWSER_TEXTURE_ASPECT,
     MEDIA_BROWSER_LAYOUT_SIZE,
@@ -61,11 +67,14 @@ from media_ui import (
     media_browser_scroll_metrics,
     media_browser_scrollbar_offset,
     media_control_enabled,
+    media_hover_visual_key,
 )
 
 
 _OUTPUT_FRAME_UNSET = object()
-_MEDIA_BAR_TEXTURE_ASPECT = 1024.0 / 160.0
+_MEDIA_BAR_TEXTURE_ASPECT = (
+    float(MEDIA_BAR_LAYOUT_SIZE[0]) / float(MEDIA_BAR_LAYOUT_SIZE[1])
+)
 # Screen geometry is evaluated from the live headset pose, so its diagnostic
 # values can change every frame while the user is looking around. Keep the
 # diagnostics useful without allowing pose-driven changes to flood the child
@@ -113,6 +122,8 @@ from .settings_menu import (
     OPENXR_RENDER_SCALE_MAX,
     OPENXR_RENDER_SCALE_MIN,
     PICTURE_DEFAULTS,
+    SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD,
+    SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD,
     SETTINGS_MENU_WORLD_SIZE,
 )
 from .keyboard_layout import _KB_TEX_H, _KB_TEX_W
@@ -147,7 +158,11 @@ from gui.config import (
     environment_display_label,
     load_environment_display_names,
 )
-from utils.xr_headset_presets import resolve_xr_headset_preset
+from utils.xr_headset_presets import (
+    controller_model_for_xr_headset,
+    detect_xr_headset_preset,
+    resolve_xr_headset_preset,
+)
 from utils.screen_resolution_policy import (
     ScreenSamplingPlan,
     ScreenSamplingPlanStabilizer,
@@ -1349,6 +1364,8 @@ class OpenXrVulkanPresenter(
         self._media_overlay_pose: tuple[tuple[float, ...], tuple[float, ...]] | None = None
         self._media_overlay_size = (0.92, 0.14)
         self._media_overlay_texture_key: tuple[Any, ...] | None = None
+        self._media_overlay_texture_base_key: tuple[Any, ...] | None = None
+        self._media_overlay_bar_redraw_at = 0.0
         self._media_overlay_browser_key: tuple[Any, ...] | None = None
         self._settings_menu_trigger_down = [False, False]
         self._settings_menu_allow_curve = True
@@ -1812,6 +1829,71 @@ class OpenXrVulkanPresenter(
                 flush=True,
             )
 
+    def _apply_runtime_headset_identity(self, properties: Any) -> None:
+        """Correct stale GUI presets from the live OpenXR system identity."""
+        raw_name = getattr(properties, "system_name", "")
+        if isinstance(raw_name, bytes):
+            system_name = raw_name.decode("utf-8", errors="replace").strip()
+        else:
+            system_name = str(raw_name or "").strip()
+        detected = detect_xr_headset_preset(system_name)
+        self._runtime_system_name = system_name
+        if detected is None:
+            print(
+                "[OpenXRViewer] Headset runtime identity: "
+                f"{system_name or 'unknown'} (using configured preset "
+                f"{self._headset_preset.key})",
+                flush=True,
+            )
+            return
+        configured_key = self._headset_preset.key
+        controller_model = (
+            controller_model_for_xr_headset(detected.key)
+            or self.config.controller_model
+        )
+        if (
+            detected.key == configured_key
+            and str(controller_model).strip().casefold()
+            == str(self.config.controller_model).strip().casefold()
+        ):
+            print(
+                "[OpenXRViewer] Headset runtime identity: "
+                f"{system_name} -> {detected.key} (configured preset matches)",
+                flush=True,
+            )
+            return
+        render_scale = (
+            float(detected.recommended_render_scale)
+            if self.config.render_scale_auto
+            else float(self.config.render_scale)
+        )
+        self._headset_preset = detected
+        self.config = replace(
+            self.config,
+            headset_model=detected.key,
+            controller_model=controller_model,
+            render_scale=render_scale,
+            filament_screen_width=float(detected.width_m),
+            filament_screen_distance=float(detected.distance_m),
+        )
+        brand = select_controller_brand(self._controller_brands, controller_model)
+        self._controller_brand = brand
+        self._controller_calibration_offset = np.asarray(
+            brand.offset if brand is not None else (0.0, 0.0, 0.0),
+            dtype=np.float64,
+        )
+        self._controller_calibration_rotation_deg = float(
+            brand.rotation_deg if brand is not None else 0.0
+        )
+        print(
+            "[OpenXRViewer] Headset runtime identity corrected: "
+            f"{system_name} selected={detected.key} previous={configured_key} "
+            f"render_scale={render_scale:.2f} "
+            f"screen={detected.width_m:.2f}x{detected.height_m:.2f}m "
+            f"distance={detected.distance_m:.2f}m controller={controller_model}",
+            flush=True,
+        )
+
     def initialize(self) -> None:
         if self._initialized:
             return
@@ -1921,6 +2003,17 @@ class OpenXrVulkanPresenter(
                 self.instance,
                 xr.SystemGetInfo(form_factor=xr.FormFactor.HEAD_MOUNTED_DISPLAY),
             )
+            try:
+                system_properties = xr.get_system_properties(
+                    self.instance, self.system_id
+                )
+                self._apply_runtime_headset_identity(system_properties)
+            except Exception as exc:
+                print(
+                    "[OpenXRViewer] Headset runtime identity unavailable: "
+                    f"{type(exc).__name__}: {exc}",
+                    flush=True,
+                )
             requirements = _get_vulkan_graphics_requirements2(
                 xr, self.instance, self.system_id
             )
@@ -7028,7 +7121,7 @@ class OpenXrVulkanPresenter(
             for hand in (0, 1):
                 trigger = float(inputs[hand].get("trigger", 0.0) or 0.0)
                 if self._settings_menu_trigger_down[hand]:
-                    if trigger <= 0.3:
+                    if trigger <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD:
                         self._settings_menu_trigger_down[hand] = False
                     continue
                 origin, direction = self._controller_interaction_ray(hand)
@@ -7088,13 +7181,18 @@ class OpenXrVulkanPresenter(
         for hand in (0, 1):
             trigger = float(inputs[hand].get("trigger", 0.0) or 0.0)
             if grab_hand == hand and float(inputs[hand].get("grip", 0.0) or 0.0) > 0.5:
-                self._settings_menu_trigger_down[hand] = trigger >= 0.7
+                self._settings_menu_trigger_down[hand] = (
+                    trigger >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD
+                )
                 if self._settings_menu.active_hand == hand:
                     self._settings_menu.active_hand = None
                     self._settings_menu.active_key = None
                 continue
             control_for_hand = controls_by_hand[hand]
-            if not self._settings_menu_trigger_down[hand] and trigger >= 0.7:
+            if (
+                not self._settings_menu_trigger_down[hand]
+                and trigger >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD
+            ):
                 if self._settings_menu.active_hand is None:
                     self._settings_menu.active_hand = hand
                     self._settings_menu.active_key = (
@@ -7107,7 +7205,10 @@ class OpenXrVulkanPresenter(
                         self._settings_menu.close()
                     elif control_for_hand is not None:
                         self._apply_settings_menu_control(control_for_hand, hits[hand])
-            elif self._settings_menu_trigger_down[hand] and trigger <= 0.3:
+            elif (
+                self._settings_menu_trigger_down[hand]
+                and trigger <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
+            ):
                 self._settings_menu_trigger_down[hand] = False
                 if self._settings_menu.active_hand == hand:
                     active_key = self._settings_menu.active_key
@@ -8800,6 +8901,13 @@ class OpenXrVulkanPresenter(
 
         debug_info = dict(getattr(runtime_result, "debug_info", None) or {})
         identity = self._output_source_identity(runtime_result)
+        if identity is not None and not media_result_has_complete_depth(runtime_result):
+            # Never convert or present a media result without its own depth.
+            # The media clock continues independently so playback keeps 1.0x.
+            _release_item(runtime_result)
+            if self._on_breakdown_inc is not None:
+                self._on_breakdown_inc("media_depth_incomplete_drop", 1)
+            return
         owner = getattr(self._on_controller_shortcut, "__self__", None)
         clock_provider = getattr(owner, "media_presentation_clock", None)
         clock = clock_provider() if callable(clock_provider) else {}
@@ -9081,6 +9189,11 @@ class OpenXrVulkanPresenter(
         return False
 
     def _submit_output_on_presenter(self, frame: VulkanStereoOutputFrame) -> None:
+        if not media_result_has_complete_depth(frame):
+            if self._on_breakdown_inc is not None:
+                self._on_breakdown_inc("media_depth_incomplete_drop", 1)
+            self._release_output_frame(frame)
+            return
         if not self._accept_output_source_order(frame):
             self._release_output_frame(frame)
             return
@@ -14494,6 +14607,17 @@ class OpenXrVulkanPresenter(
             keyboard_hit = None
             if self._keyboard_visible:
                 keyboard_hit = self._keyboard_plane_hit(origin, direction)
+            media_hit = None
+            media_browser = False
+            if self._media_overlay_visible():
+                # The media bar is submitted in front of the screen. Place the
+                # cursor on that quad before falling back to the screen plane.
+                media_browser = bool(
+                    self._media_overlay_state.get("browser_visible")
+                )
+                media_hit = self._media_overlay_ray_hit(
+                    hand, browser=media_browser
+                )
             if keyboard_hit != (None, None) and keyboard_hit is not None:
                 pose = self._keyboard_pose_mat4()
                 x, y = (float(keyboard_hit[0]), float(keyboard_hit[1]))
@@ -14502,6 +14626,21 @@ class OpenXrVulkanPresenter(
                 matrix[:3, 3] = (
                     pose[:3, 3] + pose[:3, :3] @ local + pose[:3, 2] * 0.003
                 )
+            elif media_hit is not None:
+                matrix, media_size = self._media_overlay_matrix(
+                    browser=media_browser
+                )
+                matrix = matrix.copy()
+                u, v = (float(media_hit[0]), float(media_hit[1]))
+                matrix[:3, 3] += matrix[:3, :3] @ np.asarray(
+                    (
+                        (u - 0.5) * float(media_size[0]),
+                        (0.5 - v) * float(media_size[1]),
+                        0.0,
+                    ),
+                    dtype=np.float64,
+                )
+                matrix[:3, 3] += matrix[:3, 2] * 0.003
             else:
                 hit = self._screen_ray_hit_for_hand(hand)
                 if hit is None:
@@ -15134,13 +15273,14 @@ class OpenXrVulkanPresenter(
                 "browser_view_mode": browser_view_mode,
             }
             expanded = self._media_overlay_expanded()
+            now = time.perf_counter()
             animator = getattr(self, "_media_overlay_hover_animation", None)
             if animator is None:
-                hover_visual = self._media_overlay_hover
+                hover_visual = media_hover_visual_key(self._media_overlay_hover)
                 hover_progress = 1.0 if hover_visual else 0.0
             else:
                 hover_visual, hover_progress = animator.update(
-                    self._media_overlay_hover, time.perf_counter()
+                    self._media_overlay_hover, now
                 )
             thumbnails, thumbnail_revision = {}, 0
             if browser_visible:
@@ -15186,7 +15326,7 @@ class OpenXrVulkanPresenter(
                 language,
                 round(browser_font_scale, 3),
             )
-            bar_key = (
+            bar_base_key = (
                 expanded,
                 media_state.get("mode"),
                 media_state.get("ready"),
@@ -15196,9 +15336,12 @@ class OpenXrVulkanPresenter(
                 int(float(media_state.get("duration", 0.0) or 0.0)),
                 round(float(media_state.get("volume", 1.0) or 0.0), 2),
                 media_state.get("audio_enabled"),
+                language,
+            )
+            bar_key = (
+                *bar_base_key,
                 hover_visual,
                 round(hover_progress * 8) / 8,
-                language,
             )
             if browser_visible:
                 if (
@@ -15222,21 +15365,35 @@ class OpenXrVulkanPresenter(
                 rgba = self._tool_quad_texture_cache["media_browser"]
                 matrix, size = self._media_overlay_matrix(browser=True)
             else:
-                if (
-                    bar_key != self._media_overlay_texture_key
-                    or self._tool_quad_texture_cache.get("media_bar") is None
-                ):
-                    self._tool_quad_texture_cache["media_bar"] = build_media_bar_rgba(
-                        media_state,
-                        width=MEDIA_BAR_TEXTURE_SIZE[0],
-                        height=MEDIA_BAR_TEXTURE_SIZE[1],
-                        hover=hover_visual,
-                        hover_progress=hover_progress,
-                        lang=language,
-                        collapsed=not expanded,
+                cached_bar = self._tool_quad_texture_cache.get("media_bar")
+                if bar_key != self._media_overlay_texture_key or cached_bar is None:
+                    hover_only = (
+                        cached_bar is not None
+                        and getattr(self, "_media_overlay_texture_base_key", None)
+                        == bar_base_key
                     )
-                    self._media_overlay_texture_key = bar_key
-                rgba = self._tool_quad_texture_cache["media_bar"]
+                    if (
+                        hover_only
+                        and now
+                        - getattr(self, "_media_overlay_bar_redraw_at", 0.0)
+                        < MEDIA_BAR_HOVER_REDRAW_INTERVAL_S
+                    ):
+                        pass
+                    else:
+                        cached_bar = build_media_bar_rgba(
+                            media_state,
+                            width=MEDIA_BAR_TEXTURE_SIZE[0],
+                            height=MEDIA_BAR_TEXTURE_SIZE[1],
+                            hover=hover_visual,
+                            hover_progress=hover_progress,
+                            lang=language,
+                            collapsed=not expanded,
+                        )
+                        self._tool_quad_texture_cache["media_bar"] = cached_bar
+                        self._media_overlay_texture_key = bar_key
+                        self._media_overlay_texture_base_key = bar_base_key
+                        self._media_overlay_bar_redraw_at = now
+                rgba = cached_bar
                 matrix, size = self._media_overlay_matrix(browser=False)
             self._media_overlay_pose = self._overlay_pose_from_matrix(matrix)
             position, rotation = self._media_overlay_pose

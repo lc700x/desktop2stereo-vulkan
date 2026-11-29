@@ -36,6 +36,61 @@ def test_metal_viewer_allows_prepacked_media_frame() -> None:
     assert "viewer_frame_np" in _VIEWER_SOURCE
 
 
+def test_metal_viewer_drops_incomplete_depth_video_frames_before_present(monkeypatch) -> None:
+    shutdown = threading.Event()
+    runtime_q = queue.Queue()
+    runtime_q._d2s_ordered = True
+    for depth_complete in (True, False, True):
+        runtime_q.put((SimpleNamespace(sbs=object(), depth_complete=depth_complete), 0.0))
+    counts = []
+    presented = []
+
+    class FakeViewer:
+        def __init__(self, _config):
+            self._last_present_texture = None
+            self._last_native_frame = None
+
+        def initialize(self):
+            pass
+
+        def present_blank(self):
+            pass
+
+        def present(self, frame):
+            presented.append(frame)
+            if len(presented) == 2:
+                shutdown.set()
+            return True
+
+        def record_present(self, reused):
+            pass
+
+        def record_frame_latency(self, *_args, **_kwargs):
+            pass
+
+        def poll_events(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(metal_viewer, "MetalLocalViewer", FakeViewer)
+    metal_viewer.run_metal_local_viewer(
+        runtime_q=runtime_q,
+        shutdown_event=shutdown,
+        config=SimpleNamespace(
+            capture_mode="Video",
+            manage_glfw_lifecycle=False,
+            on_breakdown_inc=lambda name, amount: counts.append((name, amount)),
+            on_breakdown_add_time=lambda _name, _seconds: None,
+        ),
+    )
+
+    assert len(presented) == 2
+    assert counts.count(("media_depth_incomplete_drop", 1)) == 1
+    assert counts.count(("local_presented_frame", 1)) == 2
+
+
 def test_metal_viewer_shows_virtual_cursor_only_for_media_capture() -> None:
     viewer = object.__new__(metal_viewer.MetalLocalViewer)
     viewer.config = SimpleNamespace(
@@ -223,6 +278,8 @@ def test_metal_browser_shader_rects_keep_both_eye_origins_and_sizes() -> None:
 
 
 def test_metal_viewer_refreshes_and_places_media_controls(monkeypatch) -> None:
+    if not hasattr(metal_viewer, "Metal"):
+        pytest.skip("Metal is only available on macOS")
     class FakeTexture:
         def __init__(self):
             self.uploads = []
@@ -300,7 +357,7 @@ def test_vulkan_and_metal_use_the_same_media_bar_geometry() -> None:
     metal.config = vulkan.config
 
     assert metal._media_bar_rect_for_eye(eye_rect) == vulkan._media_rect_for_eye(eye_rect)
-    assert metal._media_bar_rect_for_eye(eye_rect) == (1219, 906, 1660, 1043)
+    assert metal._media_bar_rect_for_eye(eye_rect) == (1095, 795, 1785, 1043)
 
     browser_rect = metal._media_browser_rect_for_eye(eye_rect, "Half-SBS")
     assert browser_rect == vulkan._media_rect_for_eye(eye_rect, browser=True)
