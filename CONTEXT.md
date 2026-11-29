@@ -96,7 +96,7 @@ target machine. The build emits dependency/source manifests, SHA256 sums,
 English and Chinese usage notes, and relocation validation results alongside
 the `.7z` archives.
 
-Latest local release: `v3.0beta3` from the clean release-prep commit, built into `dist/windows-portable/<date>-<source-sha>/` with CUDA 12.8, ROCm RDNA1–3, and ROCm gfx1200/gfx1201. The user-facing announcement is `docs/release-notes-v3.0beta3.md` and the same summary is prepended to `changelog.md`. The app version constant remains `3.0beta`; `v3.0beta3` is the release label only. This release is local-only; no GitHub Release or upload was created.
+Latest local release: `v3.0beta3`, build `2026-11-29-58b6adc` from clean commit `58b6adc452220a9b897d5e1ac1e88c80ff08ddf1`, built into `dist/windows-portable/2026-11-29-58b6adc/` with CUDA 12.8, ROCm RDNA1–3, and ROCm gfx1200/gfx1201. The user-facing announcement is `docs/release-notes-v3.0beta3.md` and the same summary is prepended to `changelog.md`. The app version constant remains `3.0beta`; `v3.0beta3` is the release label only. This release is local-only; no GitHub Release or upload was created.
 
 No-Python overlay patches are built from the same staging tree by `scripts/tools/build_windows_portable_overlay.py`. Each variant gets a `.7z` containing every staged file except `src/python3`, runtime caches, logs, and Python bytecode, plus `apply-overlay-<variant>.bat`, `apply-overlay.ps1`, `update-dependencies-<variant>.bat`, `overlay-files-<variant>.txt`, bundled 7-Zip tools, an `OVERLAY_MANIFEST-*.json`, and SHA256 files. The script verifies the archive hash, snapshots `pip freeze`, backs up overwritten files into `rollback/`, extracts in place, and installs changed dependencies with the portable Python from official indexes.
 
