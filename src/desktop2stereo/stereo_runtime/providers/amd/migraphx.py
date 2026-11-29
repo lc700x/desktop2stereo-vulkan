@@ -367,9 +367,24 @@ class MIGraphXDepthProvider:
         if self.model_family == "depth-pro-2" and self.onnx_path is not None:
             from stereo_runtime.onnx_compat import (
                 normalize_onnx_transpose_perms,
+                stabilize_depthpro2_fp16_residual,
                 stabilize_onnx_attention_for_migraphx,
             )
 
+            model_key = f"{self.model_id} {self.model_name}".casefold()
+            if any(token in model_key for token in ("depthpro2-l", "depthpro2-h", "depth-pro-2-l", "depth-pro-2-h")):
+                stabilized_onnx = stabilize_depthpro2_fp16_residual(self.onnx_path)
+                if stabilized_onnx != self.onnx_path:
+                    self.onnx_path = stabilized_onnx
+                    if "_fp16safe" not in self.graph_path.stem:
+                        self.graph_path = self.graph_path.with_name(
+                            f"{self.graph_path.stem}_fp16safe{self.graph_path.suffix}"
+                        )
+                    self.info = replace(self.info, onnx_path=str(self.onnx_path))
+                    cache_invalidated = (
+                        not self.graph_path.exists()
+                        or self.graph_path.stat().st_mtime_ns < self.onnx_path.stat().st_mtime_ns
+                    )
             normalized_nodes = normalize_onnx_transpose_perms(self.onnx_path)
             stabilized_blocks = stabilize_onnx_attention_for_migraphx(self.onnx_path)
             cache_invalidated = cache_invalidated or normalized_nodes > 0 or stabilized_blocks > 0
