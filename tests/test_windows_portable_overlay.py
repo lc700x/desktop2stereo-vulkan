@@ -15,6 +15,12 @@ def _write(path: Path, text: str = "x") -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def test_portable_builder_accepts_release_label(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["build_windows_portable.py", "--release-label", "v3.0beta3"])
+
+    assert portable.parse_args().release_label == "v3.0beta3"
+
+
 def test_portable_stages_native_capture_build_inputs() -> None:
     assert "wc_capture_build.py" in portable.PATCH_SCRIPTS
     assert set(portable.NATIVE_PATCH_CRATES) >= {

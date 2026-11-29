@@ -1413,6 +1413,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build relocatable Windows Portable packages for Desktop2Stereo.")
     parser.add_argument("--python-archive", type=Path, default=PYTHON_ARCHIVE_DEFAULT)
     parser.add_argument("--output-root", type=Path)
+    parser.add_argument(
+        "--release-label",
+        help="Version label for the build ID, output folder, and archive names.",
+    )
     parser.add_argument("--staging-root", type=Path)
     parser.add_argument("--verification-root", type=Path)
     parser.add_argument("--7z", dest="seven_zip")
@@ -1430,7 +1434,9 @@ def main() -> int:
         raise FileNotFoundError(f"Python runtime archive not found: {python_archive}")
     seven_zip = find_7z(args.seven_zip)
     commit = current_commit()
-    build_id = f"{dt.date.today().isoformat()}-{commit[:7]}"
+    build_id = args.release_label or f"{dt.date.today().isoformat()}-{commit[:7]}"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", build_id):
+        raise ValueError(f"Invalid release label: {build_id}")
     output_root = (args.output_root or ROOT / "dist" / "windows-portable" / build_id).resolve()
     staging_root = (args.staging_root or Path(os.environ.get("TEMP", r"C:\Temp")) / f"d2sps-{build_id}").resolve()
     system_drive = Path(os.environ.get("SystemDrive", r"C:") + "\\")
