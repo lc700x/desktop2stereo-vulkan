@@ -112,6 +112,23 @@ def _windows_capture_kwargs(config, capture_tool, *, include_window_exclusion=Tr
     return kwargs
 
 
+def _create_windows_capture(capture_cls, kwargs):
+    """Create a WGC capture, falling back when the native binding lacks cursor support."""
+    try:
+        return capture_cls(**kwargs), bool(kwargs.get("cursor_capture", False))
+    except TypeError as exc:
+        if "cursor_capture" not in str(exc):
+            raise
+        print(
+            "[capture_loop] native binding has no cursor_capture support; "
+            "continuing without native cursor capture",
+            flush=True,
+        )
+        fallback_kwargs = dict(kwargs)
+        fallback_kwargs.pop("cursor_capture", None)
+        return capture_cls(**fallback_kwargs), False
+
+
 def _capture_monitor_rect(monitor_index):
     if os.name != "nt":
         return None
@@ -645,7 +662,9 @@ class WindowsCaptureEventRunner:
                     f"{list(initial_excluded_window_handles)}",
                     flush=True,
                 )
-            cap = WindowsCapture(**capture_kwargs)
+            cap, cursor_capture_enabled = _create_windows_capture(
+                WindowsCapture, capture_kwargs
+            )
             if exclusion_requested and not bool(
                 getattr(cap, "window_exclusion_available", False)
             ):
@@ -790,7 +809,7 @@ class WindowsCaptureEventRunner:
                         "backend": "windows_capture_event",
                         "capture_frame_id": capture_frame_id,
                         "capture_configuration_iteration": configuration_iteration,
-                        "cursor_capture": True,
+                        "cursor_capture": cursor_capture_enabled,
                         "cursor_position_uv": _cursor_position_uv(
                             self._capture_monitor_rect
                         ),

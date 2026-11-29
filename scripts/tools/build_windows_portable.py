@@ -255,6 +255,9 @@ def clean_environment(runtime: Path, *, profile: str, slug: str) -> dict[str, st
             ]
         )
 
+    cargo = shutil.which("cargo")
+    if cargo:
+        path_entries.append(str(Path(cargo).parent))
     path_entries.extend(
         [
             str(runtime.parent / "desktop2stereo" / "msvcstub" / "bin"),

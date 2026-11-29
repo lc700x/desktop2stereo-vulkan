@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -13,6 +14,19 @@ import build_windows_portable_overlay as overlay
 def _write(path: Path, text: str = "x") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def test_clean_environment_keeps_cargo_on_path(monkeypatch, tmp_path: Path) -> None:
+    cargo_bin = Path(r"C:\tools\cargo\bin")
+    monkeypatch.setattr(
+        portable.shutil,
+        "which",
+        lambda name: str(cargo_bin / "cargo.exe") if name == "cargo" else None,
+    )
+
+    env = portable.clean_environment(tmp_path / "runtime", profile="cuda", slug="cuda")
+
+    assert str(cargo_bin) in env["PATH"].split(os.pathsep)
 
 
 def test_portable_builder_accepts_release_label(monkeypatch) -> None:

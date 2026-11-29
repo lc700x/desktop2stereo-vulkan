@@ -859,6 +859,45 @@ def test_windows_capture_rocm_uses_bounded_gpu_tensor_pool(monkeypatch):
     )["output_buffer_count"] == 4
 
 
+def test_create_windows_capture_falls_back_without_cursor_support():
+    calls = []
+
+    class LegacyCapture:
+        def __init__(self, **kwargs):
+            calls.append(dict(kwargs))
+            if "cursor_capture" in kwargs:
+                raise TypeError(
+                    "LegacyCapture.__new__() got an unexpected keyword argument 'cursor_capture'"
+                )
+
+    cap, enabled = windows_capture_event._create_windows_capture(
+        LegacyCapture, {"monitor_index": 1, "cursor_capture": True}
+    )
+
+    assert isinstance(cap, LegacyCapture)
+    assert enabled is False
+    assert calls == [
+        {"monitor_index": 1, "cursor_capture": True},
+        {"monitor_index": 1},
+    ]
+
+
+def test_create_windows_capture_keeps_native_cursor_support():
+    calls = []
+
+    class ModernCapture:
+        def __init__(self, **kwargs):
+            calls.append(dict(kwargs))
+
+    cap, enabled = windows_capture_event._create_windows_capture(
+        ModernCapture, {"monitor_index": 1, "cursor_capture": False}
+    )
+
+    assert isinstance(cap, ModernCapture)
+    assert enabled is False
+    assert calls == [{"monitor_index": 1, "cursor_capture": False}]
+
+
 def test_windows_capture_can_disable_source_cursor_for_sbs_overlay():
     config = CaptureConfig(
         capture_tool="WindowsCaptureCUDA",
