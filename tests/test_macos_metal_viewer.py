@@ -11,7 +11,7 @@ from viewer.vulkan_local_viewer import VulkanLocalViewer
 import viewer.macos_metal_viewer as metal_viewer
 
 
-_VIEWER_SOURCE = Path(metal_viewer.__file__).read_text()
+_VIEWER_SOURCE = Path(metal_viewer.__file__).read_text(encoding="utf-8")
 
 
 def test_metal_viewer_preserves_display_referred_capture_bytes() -> None:

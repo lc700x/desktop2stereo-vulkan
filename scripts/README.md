@@ -57,6 +57,21 @@ src\python3\python.exe scripts\tools\cleanup_windows_portable.py `
     --verification-root "C:\Temp\Desktop2Stereo Portable 验证\<build-id>-moonlight" --archives-moved --apply
 ```
 
+No-Python overlay patches are built from the completed staging tree:
+
+```powershell
+src\python3\python.exe scripts\tools\build_windows_portable_overlay.py `
+    --staging-root ".portable-build\<build-id>" `
+    --output-root "dist\windows-portable\<release-folder>"
+```
+
+Each overlay archive contains every staged file except `src/python3`, runtime
+caches, logs, and bytecode. The generated `.bat`/`.ps1` scripts verify the
+archive SHA256, back up overwritten files and `pip freeze`, extract in place,
+and update dependencies with the portable Python from official indexes. Copy
+the scripts, `tools/7z`, file list, checksum file, and archive into an existing
+portable package root before running `apply-overlay-<variant>.bat`.
+
 The package workflow, current build scope, and verified release record are in
 the repository root `CONTEXT.md`.
 

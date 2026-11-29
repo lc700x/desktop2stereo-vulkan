@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "tools"))
+
+import build_windows_portable as portable
+import build_windows_portable_overlay as overlay
+
+
+def _write(path: Path, text: str = "x") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_portable_stages_native_capture_build_inputs() -> None:
+    assert "wc_capture_build.py" in portable.PATCH_SCRIPTS
+    assert set(portable.NATIVE_PATCH_CRATES) >= {
+        "wc_cuda",
+        "wc_rocm",
+        "windows_capture_exclusion",
+    }
+
+
+def test_portable_app_source_ignores_untracked_diagnostics() -> None:
+    ignored = portable.app_ignore(str(portable.APP_SOURCE), [
+        "runtime-diagnostics",
+        "src",
+        "main.py",
+    ])
+
+    assert ignored == {"runtime-diagnostics", "src"}
+
+
+def test_overlay_files_exclude_python_environment_and_caches(tmp_path: Path) -> None:
+    stage = tmp_path / "cuda"
+    _write(stage / "src" / "desktop2stereo" / "main.py")
+    _write(stage / "src" / "desktop2stereo" / "viewer" / "shaders" / "d2s.spv")
+    _write(stage / "src" / "desktop2stereo" / "streaming" / "moonlight_server" / "sunshine.exe")
+    _write(stage / "dependencies" / "requirements-resolved.txt")
+    _write(stage / "PORTABLE_MANIFEST.json", "{}")
+    _write(stage / "src" / "python3" / "python.exe")
+    _write(stage / "src" / "python3" / "Lib" / "site-packages" / "torch" / "__init__.py")
+    _write(stage / "native" / "wc_rocm" / "target" / "debug" / "artifact.dll")
+    _write(stage / "runtime-cache" / "inductor" / "cache.json")
+    _write(stage / "logs" / "run.log")
+    _write(stage / "src" / "desktop2stereo" / "__pycache__" / "main.pyc")
+
+    files = overlay.overlay_files(stage)
+
+    assert "src/desktop2stereo/main.py" in files
+    assert "src/desktop2stereo/viewer/shaders/d2s.spv" in files
+    assert "src/desktop2stereo/streaming/moonlight_server/sunshine.exe" in files
+    assert "dependencies/requirements-resolved.txt" in files
+    assert "PORTABLE_MANIFEST.json" in files
+    assert not any(path.startswith("src/python3/") for path in files)
+    assert not any("/target/" in path or path.startswith("target/") for path in files)
+    assert not any(path.startswith("runtime-cache/") for path in files)
+    assert not any(path.startswith("logs/") for path in files)
+    assert not any("__pycache__" in path or path.endswith(".pyc") for path in files)
+
+
+def test_overlay_scripts_reference_variant_archive_and_official_indexes() -> None:
+    archive = "Desktop2Stereo-v3.0beta3-cuda-no-python.7z"
+    wrapper = overlay.apply_wrapper_text("v3.0beta3", "cuda", archive)
+
+    assert "powershell.exe" in wrapper
+    assert archive in wrapper
+    assert '-Variant "cuda"' in wrapper
+    assert '-Version "v3.0beta3"' in wrapper
+
+    script = overlay.apply_script_text()
+    assert "Get-FileHash" in script
+    assert "pip freeze" in script
+    assert "New-Item -ItemType Directory -Force -Path $backupRoot" in script
+    assert "tools\\7z\\7z.exe" in script
+    assert "update-dependencies-$Variant.bat" in script
+
+    cuda_deps = overlay.dependency_wrapper_text("v3.0beta3", "cuda")
+    assert "--index-url https://pypi.org/simple" in cuda_deps
+    assert "https://download.pytorch.org/whl/cu128" in cuda_deps
+    assert "https://pypi.nvidia.com" in cuda_deps
+    assert "requirements-cuda.txt" in cuda_deps
+    assert "--no-build-isolation" in cuda_deps
+
+    rocm_deps = overlay.dependency_wrapper_text("v3.0beta3", "rocm-rdna1-3")
+    assert "https://rocm.nightlies.amd.com/whl-multi-arch/" in rocm_deps
+    assert "requirements-rocm7.txt" in rocm_deps
+    assert "--no-build-isolation" not in rocm_deps

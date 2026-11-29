@@ -4,7 +4,6 @@ import argparse
 import ctypes
 import datetime as dt
 import hashlib
-import importlib.metadata
 import json
 import os
 import re
@@ -13,7 +12,6 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
-
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_SOURCE = ROOT / "src" / "desktop2stereo"
@@ -32,6 +30,12 @@ PATCH_SCRIPTS = (
     "apply-wc-rocm-patches.py",
     "apply-wc-cuda-patches.py",
     "apply-triton-portable-patches.py",
+    "wc_capture_build.py",
+)
+NATIVE_PATCH_CRATES = (
+    "wc_cuda",
+    "wc_rocm",
+    "windows_capture_exclusion",
 )
 MOONLIGHT_SUNSHINE_VERSION = "2026.914.233613"
 MOONLIGHT_REQUIRED_FILES = (
@@ -354,9 +358,12 @@ def app_ignore(source: str, names: list[str]) -> set[str]:
     source_path = Path(source).resolve()
     models_path = (APP_SOURCE / "models").resolve()
     base_cache_path = (models_path / BASE_MODEL_CACHE).resolve()
+    app_path = APP_SOURCE.resolve()
     ignored: set[str] = set()
     for name in names:
         path = source_path / name
+        if source_path == app_path and name in {"runtime-diagnostics", "src"}:
+            ignored.add(name)
         if (
             name in {
                 "__pycache__",
@@ -440,6 +447,19 @@ def copy_application(stage: Path) -> None:
         if not source.is_file():
             raise FileNotFoundError(source)
         shutil.copy2(source, patch_dir / filename)
+    native_root = stage / "native"
+    native_root.mkdir(parents=True, exist_ok=True)
+    for crate_name in NATIVE_PATCH_CRATES:
+        source = ROOT / "native" / crate_name
+        if not source.is_dir():
+            raise FileNotFoundError(source)
+        destination = native_root / crate_name
+        if not destination.exists():
+            shutil.copytree(
+                source,
+                destination,
+                ignore=shutil.ignore_patterns("target", "__pycache__", "*.pyc"),
+            )
     for filename in ("LICENSE", "NOTICE"):
         source = ROOT / filename
         if source.is_file():
@@ -538,12 +558,12 @@ def make_official_requirements(
         if not line or line.startswith("#"):
             rows.append(original)
             continue
-        if re.match(r"^(?:-r\s|--requirement\b|--index-url\b|--extra-index-url\b|--find-links\b)", line, re.I):
+        if re.match(r"^(?:-r\s|--requirement\b|--index-url\b|--extra-index-url\b|--find-links\b)", line, re.IGNORECASE):
             continue
         if architecture_extras:
             line = re.sub(r"\bdevice-all\b", architecture_extras, line)
         line = line.replace("https://ghfast.top/github.com/", "https://github.com/")
-        if re.search(r"(?:ghfast\.top|huaweicloud\.com|mirrors\.aliyun\.com)", line, re.I):
+        if re.search(r"(?:ghfast\.top|huaweicloud\.com|mirrors\.aliyun\.com)", line, re.IGNORECASE):
             raise ValueError(f"Non-official package source in requirements: {line}")
         requirement = re.match(
             r"^(?P<name>[A-Za-z0-9_.-]+)(?P<extras>\[[^\]]+\])?",
@@ -1333,7 +1353,7 @@ def build_variant(
             "mirror_indexes_disabled": True,
             "direct_migraphx_wheel_source": "https://github.com/lc700x/MIGraphX-Windows/releases/",
         },
-        "created_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "created_utc": dt.datetime.now(dt.UTC).isoformat(),
     }
     (stage / "PORTABLE_MANIFEST.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     english, chinese = readme_text(slug, variant, model, vc_files)

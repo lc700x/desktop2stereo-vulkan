@@ -445,7 +445,7 @@ def patched_source(source: str) -> str:
             f"                if native_iteration > self._required_configuration_iteration:{newline}"
             f"                    self._required_configuration_iteration = native_iteration{newline}"
         )
-        if "native_iteration = int(getattr(self._inner" not in source:
+        if "native_value = getattr(self._inner" not in source:
             if source.count(iteration_anchor) != 1:
                 raise ValueError(
                     "Unsupported wc-rocm source layout; no file was changed. "

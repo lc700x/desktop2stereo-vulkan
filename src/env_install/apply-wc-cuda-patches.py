@@ -258,7 +258,7 @@ def patched_source(source: str) -> str:
             "                    if native_iteration > self._required_configuration_iteration:\n"
             "                        self._required_configuration_iteration = native_iteration\n"
         )
-        if "native_iteration = int(getattr(self._inner" not in source:
+        if "native_value = getattr(self._inner" not in source:
             if source.count(iteration_anchor) != 1:
                 raise ValueError(
                     "Unsupported wc-cuda source layout; no file was changed. "

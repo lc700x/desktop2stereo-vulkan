@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ def _bash_usable() -> bool:
 
 
 _BASH_USABLE = _bash_usable()
+_POSIX_PATHS = sys.platform != "win32"
 
 
 @pytest.mark.skipif(not _BASH_USABLE, reason="bash is not runnable in this environment")
@@ -64,7 +66,10 @@ def _write_executable(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-@pytest.mark.skipif(not _BASH_USABLE, reason="bash is not runnable in this environment")
+@pytest.mark.skipif(
+    not _BASH_USABLE or not _POSIX_PATHS,
+    reason="macOS launcher path tests require POSIX path semantics",
+)
 def test_run_mac_does_not_invoke_global_pkill(tmp_path: Path) -> None:
     package = tmp_path / "package"
     python_dir = package / "python3" / "bin"
@@ -95,7 +100,10 @@ touch "$(dirname "$0")/../../desktop2stereo/logs/gui_ready.flag"
     assert not marker.exists()
 
 
-@pytest.mark.skipif(not _BASH_USABLE, reason="bash is not runnable in this environment")
+@pytest.mark.skipif(
+    not _BASH_USABLE or not _POSIX_PATHS,
+    reason="macOS launcher path tests require POSIX path semantics",
+)
 def test_run_mac_refuses_a_second_gui_from_the_same_package(tmp_path: Path) -> None:
     package = tmp_path / "package"
     real_python_root = tmp_path / "real-python"
@@ -163,7 +171,10 @@ touch "$root/logs/gui_ready.flag"
             old_gui.wait(timeout=5)
 
 
-@pytest.mark.skipif(not _BASH_USABLE, reason="bash is not runnable in this environment")
+@pytest.mark.skipif(
+    not _BASH_USABLE or not _POSIX_PATHS,
+    reason="macOS installer path tests require POSIX path semantics",
+)
 def test_install_mps_installs_missing_python312_before_building_environment(tmp_path: Path) -> None:
     package = tmp_path / "install-package"
     env_dir = package / "env_install"
@@ -216,7 +227,10 @@ exit 0
     assert (package / "python3" / "bin" / "python").is_file()
 
 
-@pytest.mark.skipif(not _BASH_USABLE, reason="bash is not runnable in this environment")
+@pytest.mark.skipif(
+    not _BASH_USABLE or not _POSIX_PATHS,
+    reason="macOS launcher path tests require POSIX path semantics",
+)
 def test_install_mps_treats_duplicate_gui_exit_code_as_success(tmp_path: Path) -> None:
     package = tmp_path / "package"
     python_dir = package / "python3" / "bin"

@@ -51,6 +51,7 @@ src\python3\python.exe src\tools\openxr_vulkan_smoke.py `
 ## 文档
 
 - [项目日志](changelog.md)
+- [v3.0beta3 发布公告](docs/release-notes-v3.0beta3.md)
 - [实时系统规格](docs/01-Realtime-2d-to-3d-specification.md)
 - [工程设计规范](docs/02-desktop2stereo-engineering-design-specification.md)
 - [Vulkan迁移技术报告](docs/03-d2s_vulkan_migration_technical_report.md)

@@ -1,5 +1,15 @@
 # Desktop2Stereo Vulkan 项目日志
 
+## 2026-11-29 · v3.0beta3（对比 2026-11-01 打包版本）
+
+- 本地 Viewer 新增缓冲式 HDR 3D 播放器、媒体浏览器、绝对进度/音量控制与音画同步；补齐 40/120 FPS 节奏策略、精确深度复用与端到端 cadence 观测，减少卡顿和撕裂。
+- 新增独占捕获与立体光标支持，光标已烘焙进 SBS 输出；修复跨显示器日志面板滚动条与媒体选择窗口前台行为。
+- OpenXR 完成单 SBS Projection：左右眼共用一张 `2×eye_width` swapchain，配套空间菜单、媒体控制、FPS 状态面板和宽高比修正；SteamVR AMD 启动与姿态抖动下的投影采样一并稳定。
+- 深度模型扩展到 46 个条目：新增 DepthPro2-S/B/L/H、MoGe3-L/G 与 FlashDepth-S/L/Full；GUI 可直接下载所选模型，DepthPro2 使用公开 HF 镜像且无需 token；深度输出在 DIBR 前统一规范化。
+- Moonlight 串流随包提供 Sunshine 主机和 D2S GPU 编码器，AMD AMF 卡顿/停滞修复，macOS 直通媒体与 Metal viewer 全屏层级修复。
+- Windows 便携版继续提供 CUDA 12.8、ROCm RDNA1–3 与 ROCm gfx1200/gfx1201 三个变体；新增不含 Python 环境的覆盖升级补丁，脚本自动备份、校验并安装变化后的依赖。
+- 已知限制：Moonlight XR 客户端连接与画面仍需头显端复核；OpenXR Screen Quad 保持禁用，推荐单 SBS Projection。公告版本为 `v3.0beta3`，应用内版本仍显示 `3.0beta`。
+
 ## 2026-11-01（对比 2026-10-17 打包版本）
 
 - 新增 Moonlight Streamer：Windows/macOS 随包启动 Sunshine 主机，通过 4 位 PIN 配对并以 SBS 输出串流，不创建虚拟显示器；Windows 使用 NVENC/AMF，macOS 使用 VideoToolbox。

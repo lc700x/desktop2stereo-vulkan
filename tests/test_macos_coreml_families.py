@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -106,6 +107,7 @@ def test_gui_resolution_lists_follow_model_patch_alignment():
         assert ModelRegistry.default().get(name).default_resolution == 518
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="CoreML MPS routing is macOS-only")
 def test_macos_mps_family_route_selects_strict_coreml_provider(monkeypatch, tmp_path):
     calls = {}
 
