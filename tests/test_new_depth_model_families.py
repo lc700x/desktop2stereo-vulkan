@@ -1,7 +1,12 @@
 from pathlib import Path
 
 import torch
-from gui.config import FAMILY_SIZE_TO_MODEL, parse_model_name
+from gui.config import (
+    FAMILY_SIZE_TO_MODEL,
+    FAMILY_TO_SIZES,
+    MODEL_SIZE_WORDS,
+    parse_model_name,
+)
 from stereo_runtime.depth_provider import AutoDepthProvider, DepthProfileResult, DepthProviderConfig
 from stereo_runtime.model_artifacts import _model_cache_is_complete, artifact_paths_for_model
 from stereo_runtime.model_impl.custom_models import _flashdepth_config, _moge_point_map_to_depth
@@ -9,13 +14,24 @@ from stereo_runtime.model_registry import ModelRegistry
 from stereo_runtime.new_model_providers import create_family_provider
 
 
-def test_gui_parser_keeps_new_family_variants_distinct():
-    assert parse_model_name("DepthPro2-S") == ("DepthPro2", "S")
-    assert parse_model_name("DepthPro2-H") == ("DepthPro2", "H")
-    assert parse_model_name("MoGe3-G") == ("MoGe3", "G")
-    assert parse_model_name("FlashDepth-Full") == ("FlashDepth", "Full")
-    assert FAMILY_SIZE_TO_MODEL[("DepthPro2", "S")] == "DepthPro2-S"
-    assert FAMILY_SIZE_TO_MODEL[("FlashDepth", "Full")] == "FlashDepth-Full"
+def test_gui_parser_uses_canonical_model_size_words():
+    assert parse_model_name("DepthPro2-S") == ("DepthPro2", "Small")
+    assert parse_model_name("DepthPro2-H") == ("DepthPro2", "Huge")
+    assert parse_model_name("MoGe3-G") == ("MoGe3", "Giant")
+    assert parse_model_name("FlashDepth-Full") == ("FlashDepth", "Giant")
+    assert parse_model_name("DA3NESTED-GIANT-LARGE") == ("DA3NESTED", "Giant Large")
+    assert parse_model_name("InfiniDepth-SmallPlus") == ("InfiniDepth", "Small Plus")
+    assert FAMILY_SIZE_TO_MODEL[("DepthPro2", "Small")] == "DepthPro2-S"
+    assert FAMILY_SIZE_TO_MODEL[("DepthPro2", "Huge")] == "DepthPro2-H"
+    assert FAMILY_SIZE_TO_MODEL[("FlashDepth", "Giant")] == "FlashDepth-Full"
+    assert FAMILY_SIZE_TO_MODEL[("InfiniDepth", "Small")] == "InfiniDepth-Small"
+    assert FAMILY_SIZE_TO_MODEL[("InfiniDepth", "Small Plus")] == "InfiniDepth-SmallPlus"
+    assert FAMILY_SIZE_TO_MODEL[("DA3NESTED", "Giant Large")] == "DA3NESTED-GIANT-LARGE"
+
+    allowed = set(MODEL_SIZE_WORDS)
+    assert set(FAMILY_TO_SIZES) and all(
+        set(sizes) <= allowed for sizes in FAMILY_TO_SIZES.values()
+    )
 
 
 def test_native_family_registry_variants_and_licenses():

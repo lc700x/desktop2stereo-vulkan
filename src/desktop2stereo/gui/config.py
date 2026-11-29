@@ -10,8 +10,49 @@ from .model_catalog import GUI_MODEL_CATALOG
 from .paths import BASE_DIR
 
 
-_MODEL_SIZES = ["S", "Small", "SmallPlus", "B", "Base", "L", "Large", "H", "Giant", "G", "Full"]
+# GUI-facing vocabulary. Internal model names are unchanged; aliases below
+# map raw suffixes from the model catalog onto these display words.
+MODEL_SIZE_WORDS = (
+    "Small", "Small Plus", "Base", "Large", "Huge", "Giant", "Giant Large",
+)
+_MODEL_SIZES = list(MODEL_SIZE_WORDS)
 _SIZE_ORDER = {s: i for i, s in enumerate(_MODEL_SIZES)}
+_MODEL_SIZE_TOKENS = (
+    "S", "Small", "SmallPlus", "B", "Base", "L", "Large",
+    "H", "Huge", "G", "Giant", "Full",
+)
+_SIZE_ALIASES = {
+    "s": "Small",
+    "small": "Small",
+    "smallplus": "Small Plus",
+    "small plus": "Small Plus",
+    "b": "Base",
+    "base": "Base",
+    "l": "Large",
+    "large": "Large",
+    "h": "Huge",
+    "huge": "Huge",
+    "g": "Giant",
+    "giant": "Giant",
+    "full": "Giant",
+    "giant-large": "Giant Large",
+    "giant large": "Giant Large",
+}
+_CANONICAL_SIZE_TOKENS = {word.casefold() for word in MODEL_SIZE_WORDS}
+
+
+def _canonical_model_size(raw_size: str) -> str:
+    """Return the GUI display word for a raw model-size suffix."""
+    text = str(raw_size or "").strip()
+    return _SIZE_ALIASES.get(text.casefold(), text)
+
+
+def _model_size_variant_rank(name: str, size: str) -> int:
+    """Prefer exact canonical suffixes when aliases collapse to one word."""
+    suffix = str(name or "").rsplit("-", 1)[-1].strip().casefold()
+    if suffix in _CANONICAL_SIZE_TOKENS and _SIZE_ALIASES.get(suffix) == size:
+        return 0
+    return 1
 _ENV_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".hdr")
 _ENV_IMAGE_NAMES = ("background", "panorama", "equirectangular", "360", "sky", "skybox")
 
@@ -38,7 +79,7 @@ def parse_model_name(name):
     i = len(parts) - 1
     while i >= 0:
         matched = None
-        for sz in _MODEL_SIZES:
+        for sz in _MODEL_SIZE_TOKENS:
             if parts[i].upper() == sz.upper():
                 matched = sz
                 break
@@ -49,7 +90,7 @@ def parse_model_name(name):
             break
     if size_parts:
         family = "-".join(parts[:i + 1])
-        size = "-".join(size_parts)
+        size = _canonical_model_size("-".join(size_parts))
         return (family, size)
     return (name, "")
 
@@ -75,7 +116,13 @@ DEFAULT_FAMILIES, FAMILY_TO_SIZES = build_family_size_map(DEFAULT_MODEL_LIST)
 FAMILY_SIZE_TO_MODEL = {}
 for name in DEFAULT_MODEL_LIST:
     f, s = parse_model_name(name)
-    FAMILY_SIZE_TO_MODEL[(f, s)] = name
+    key = (f, s)
+    existing = FAMILY_SIZE_TO_MODEL.get(key)
+    if (
+        existing is None
+        or _model_size_variant_rank(name, s) < _model_size_variant_rank(existing, s)
+    ):
+        FAMILY_SIZE_TO_MODEL[key] = name
 
 
 def default_base_depth_model():
