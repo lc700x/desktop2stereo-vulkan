@@ -9539,6 +9539,9 @@ class OpenXrVulkanPresenter(
             "60": 60.0,
             "60hz": 60.0,
             "60 hz": 60.0,
+            "72": 72.0,
+            "72hz": 72.0,
+            "72 hz": 72.0,
             "90": 90.0,
             "90hz": 90.0,
             "90 hz": 90.0,
@@ -11789,6 +11792,7 @@ class OpenXrVulkanPresenter(
         rotation = euler_to_mat4(
             0.0, math.radians(self._controller_calibration_rotation_deg), 0.0
         ).astype(np.float32)
+        any_controller_visible = False
         for hand, (grip_matrix, aim_matrix) in enumerate(
             zip((self._grip_mat_l, self._grip_mat_r), (self._aim_mat_l, self._aim_mat_r))
         ):
@@ -11802,6 +11806,7 @@ class OpenXrVulkanPresenter(
             )
             if getattr(bridge, "controller_visibility_abi_available", False):
                 bridge.set_controller_visible(hand, active)
+            any_controller_visible |= active
             if not active:
                 self._reset_smoothed_ray(hand)
                 if getattr(bridge, "laser_abi_available", False):
@@ -11863,8 +11868,7 @@ class OpenXrVulkanPresenter(
                     laser_matrix[:3, 3] = beam_origin.astype(np.float32)
                     bridge.set_controller_laser(hand, laser_matrix, visible=True)
         self._filament_controller_overlay_empty = bool(
-            self._grip_mat_l is None
-            and self._grip_mat_r is None
+            not any_controller_visible
             and getattr(bridge, "controller_visibility_abi_available", False)
             and getattr(bridge, "laser_abi_available", False)
             and (

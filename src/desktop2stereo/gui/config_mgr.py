@@ -177,6 +177,9 @@ class GUIConfigMixin:
             "auto": "Auto",
             "90": "90 Hz",
             "90hz": "90 Hz",
+            "72": "72 Hz",
+            "72hz": "72 Hz",
+            "72 hz": "72 Hz",
             "60": "60 Hz",
             "60hz": "60 Hz",
         }.get(xr_refresh, "Auto")
@@ -498,6 +501,7 @@ class GUIConfigMixin:
             "XR Display Refresh": {
                 "Auto": "auto",
                 "90 Hz": "90",
+                "72 Hz": "72",
                 "60 Hz": "60",
             }.get(self.xr_refresh_dd.value, "auto"),
             "VSync": self.local_vsync_cb.value,
@@ -721,6 +725,7 @@ class GUIConfigMixin:
             "XR Display Refresh": {
                 "Auto": "auto",
                 "90 Hz": "90",
+                "72 Hz": "72",
                 "60 Hz": "60",
             }.get(self.xr_refresh_dd.value, "auto"),
             "Cross Eyed": bool(self.cross_eyed_cb.value),

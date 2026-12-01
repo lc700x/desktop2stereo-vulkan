@@ -810,7 +810,7 @@ class GUIBuilderMixin:
             "XR Refresh:", size=FONT_SIZE, width=S(130), visible=False
         )
         self.xr_refresh_dd = CompactDropdown(
-            options=["Auto", "90 Hz", "60 Hz"],
+            options=["Auto", "90 Hz", "72 Hz", "60 Hz"],
             value="Auto",
             width=S(130),
             on_select=self.on_stereo_hot_param_change,

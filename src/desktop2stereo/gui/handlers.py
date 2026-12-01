@@ -2486,7 +2486,7 @@ class GUIHandlerMixin:
             else self._openxr_render_resolution_to_display(openxr_resolution)
         )
         self.xr_refresh_label.value = t.get("XR Refresh:", "XR Refresh:")
-        self.xr_refresh_dd.options = ["Auto", "90 Hz", "60 Hz"]
+        self.xr_refresh_dd.options = ["Auto", "90 Hz", "72 Hz", "60 Hz"]
         self.render_fixed_label.value = t["Render Fixed Size:"]
         self.render_max_pixels_label.value = t["Render Pixel Cap:"]
         self.render_min_dimension_label.value = t["Render Min Side:"]
