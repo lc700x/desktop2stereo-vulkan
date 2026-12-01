@@ -2453,6 +2453,11 @@ class GUIProcessMixin:
     async def _async_stop(self):
         self._user_stop_requested = True
         self._refresh_stop_button_label()
+        graceful_pcvr_stop = (
+            OS_NAME == "Windows"
+            and getattr(self, "run_mode_key", "") == "OpenXR Link"
+            and not self._closed
+        )
         if self._stopping:
             if self._closed and self.process and self.process.returncode is None:
                 proc = self.process
@@ -2501,6 +2506,14 @@ class GUIProcessMixin:
                                 os.killpg(os.getpgid(saved_pid), signal.SIGINT)
                         except Exception:
                             self._diag(f"graceful stop failed:\n{traceback.format_exc()}", error=True)
+                            if graceful_pcvr_stop:
+                                # Keep the live child attached so Stop can be retried.
+                                self._stopping = False
+                                self._esc_stopped = False
+                                self._user_stop_requested = False
+                                self._refresh_stop_button_label()
+                                self.set_status(UI_MESSAGES[self.locale]["Running"], key="Running")
+                                return
                             try:
                                 proc.terminate()
                             except Exception:
@@ -2518,7 +2531,15 @@ class GUIProcessMixin:
                         )
                         exited_cleanly = True
                     except asyncio.TimeoutError:
-                        exited_cleanly = False
+                        if graceful_pcvr_stop:
+                            # A Stop request leaves the child in charge of XR
+                            # teardown. Killing a busy graphics client here can
+                            # wedge the driver and prevent the next session.
+                            self._diag("OpenXR stop waiting for runtime cleanup")
+                            await proc.wait()
+                            exited_cleanly = True
+                        else:
+                            exited_cleanly = False
                     except Exception:
                         self._diag(f"proc.wait() exception:\n{traceback.format_exc()}", error=True)
                         exited_cleanly = True

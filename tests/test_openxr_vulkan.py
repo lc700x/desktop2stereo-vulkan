@@ -6690,12 +6690,19 @@ def test_presenter_latches_fatal_device_loss_from_output_conversion() -> None:
 def test_presenter_close_stops_worker_output_before_teardown(monkeypatch) -> None:
     presenter = OpenXrVulkanPresenter()
     presenter._accept_output = True
+    presenter._initialized = True
     presenter.session_running = True
     action_spaces = [object() for _ in range(4)]
     instance = object()
     xr_events = []
 
     class FakeXr:
+        SessionState = SimpleNamespace(STOPPING="STOPPING", EXITING="EXITING", LOSS_PENDING="LOSS_PENDING")
+
+        def request_exit_session(self, session):
+            assert presenter._accept_output is False
+            xr_events.append(("request_exit_session", session))
+
         def destroy_space(self, space):
             xr_events.append(("destroy_space", space))
 
@@ -6732,13 +6739,18 @@ def test_presenter_close_stops_worker_output_before_teardown(monkeypatch) -> Non
     presenter._visual_regression_projection_host_images[0] = FakeHostImage()
     session = presenter.session
     monkeypatch.setattr(presenter, "_persist_screen_state", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        presenter, "poll_events",
+        lambda *, allow_begin: setattr(presenter, "session_state", FakeXr.SessionState.STOPPING),
+    )
 
     presenter.close()
 
     assert presenter._accept_output is False
     assert xr_events == [
-        *(('destroy_space', space) for space in action_spaces),
+        ("request_exit_session", session),
         ("end_session", session),
+        *(('destroy_space', space) for space in action_spaces),
         ("destroy_session", session),
         ("destroy_instance", instance),
         ("close_host_image", None),

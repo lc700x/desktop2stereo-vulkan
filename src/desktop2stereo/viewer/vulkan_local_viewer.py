@@ -3485,13 +3485,13 @@ class VulkanLocalViewer:
         target_width = max(320, int(self.config.window_width))
         target_height = max(180, int(round(target_width * aspect_height / aspect_width)))
         monitor = self.glfw.get_window_monitor(self.window)
-        if monitor is None:
+        if not monitor:
             get_monitors = getattr(self.glfw, "get_monitors", None)
             monitors = get_monitors() if callable(get_monitors) else ()
-            monitor = monitors[0] if monitors else None
+            monitor = next((candidate for candidate in (monitors or ()) if candidate), None)
 
         work_area = None
-        if monitor is not None:
+        if monitor:
             get_work_area = getattr(self.glfw, "get_monitor_workarea", None)
             if callable(get_work_area):
                 try:

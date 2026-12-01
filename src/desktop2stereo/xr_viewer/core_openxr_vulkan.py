@@ -2241,7 +2241,7 @@ class OpenXrVulkanPresenter(
             self.close()
             raise
 
-    def poll_events(self) -> None:
+    def poll_events(self, *, allow_begin: bool = True) -> None:
         self._ensure_initialized()
         xr = self.xr
         while True:
@@ -2256,7 +2256,7 @@ class OpenXrVulkanPresenter(
                     ctypes.POINTER(xr.EventDataSessionStateChanged),
                 ).contents
                 self.session_state = changed.state
-                if changed.state == xr.SessionState.READY and not self.session_running:
+                if changed.state == xr.SessionState.READY and not self.session_running and allow_begin:
                     xr.begin_session(
                         self.session,
                         xr.SessionBeginInfo(
@@ -2272,7 +2272,7 @@ class OpenXrVulkanPresenter(
                     xr.SessionState.LOSS_PENDING,
                 ):
                     self.exit_requested = True
-            elif event.type == xr.StructureType.EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
+            elif allow_begin and event.type == xr.StructureType.EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
                 self._recreate_reference_space_after_runtime_change()
             elif event.type == xr.StructureType.EVENT_DATA_INSTANCE_LOSS_PENDING:
                 self.exit_requested = True
@@ -7898,6 +7898,31 @@ class OpenXrVulkanPresenter(
         self._notify_headset_state("active")
         print("[OpenXRViewer] Headset detected; source inference resumed", flush=True)
 
+    def _stop_session_for_close(self) -> None:
+        """Give the runtime a chance to enter STOPPING before destroying it."""
+        if not self._initialized or not self.session_running or self.session is None:
+            return
+        xr = self.xr
+        try:
+            if self.session_state in (xr.SessionState.EXITING, xr.SessionState.LOSS_PENDING):
+                return
+            if self.session_state != xr.SessionState.STOPPING:
+                xr.request_exit_session(self.session)
+            deadline = time.monotonic() + 0.75
+            while self.session_running and time.monotonic() < deadline:
+                if self.session_state == xr.SessionState.STOPPING:
+                    xr.end_session(self.session)
+                    self.session_running = False
+                    break
+                self.poll_events(allow_begin=False)
+                if not self.session_running or self.session_state in (
+                    xr.SessionState.EXITING, xr.SessionState.LOSS_PENDING
+                ):
+                    break
+                time.sleep(0.01)
+        except Exception as exc:
+            print(f"[OpenXRViewer] Session exit request failed: {type(exc).__name__}: {exc}", flush=True)
+
     def close(self) -> None:
         # This must be the first operation.  Output conversion runs on a
         # worker thread and can otherwise enqueue another Vulkan submission
@@ -7942,6 +7967,9 @@ class OpenXrVulkanPresenter(
             # loss. Re-read the state before destroying Filament, swapchains,
             # and OpenXR objects; the pre-wait snapshot is stale in that case.
             vulkan_device_lost = bool(getattr(self.vulkan, "device_lost", False))
+
+        if not vulkan_device_lost:
+            self._stop_session_for_close()
 
         self._close_sbs_sequence_capture()
         self._close_gpu_preview_target()
@@ -8103,11 +8131,6 @@ class OpenXrVulkanPresenter(
                 self.reference_space = None
 
             if self.session is not None:
-                if self.session_running:
-                    try:
-                        xr.end_session(self.session)
-                    except Exception:
-                        pass
                 try:
                     xr.destroy_session(self.session)
                 except Exception:
