@@ -56,16 +56,18 @@ def _defer_capture_gap_log(line: str) -> bool:
     return True
 
 
-def _fps_to_minimum_update_interval_ms(fps):
+def _fps_to_minimum_update_interval_ms(fps, *, software_paced=False):
     try:
         fps_value = int(fps)
     except (TypeError, ValueError):
         return None
     if fps_value <= 0:
         return None
-    # The software gate enforces the exact rate. Rounding 60 Hz up to 17 ms
-    # caps capture below 60 Hz and can skip alternating 60 Hz source updates.
-    return max(1, int(1000.0 / fps_value))
+    # WGC and the GPU wrapper both pace before delivery. Give them half a
+    # period of headroom when D2S owns the output cap, so scheduler jitter
+    # near a display tick cannot make two independent gates discard it.
+    period_ms = 500 if software_paced else 1000
+    return max(1, period_ms // fps_value)
 
 
 def _software_throttle_enabled(capture_tool):
@@ -83,7 +85,9 @@ def _windows_capture_kwargs(config, capture_tool, *, include_window_exclusion=Tr
     kwargs["cursor_capture"] = bool(getattr(config, "cursor_capture", True))
     if capture_tool in {"WindowsCaptureCUDA", "WindowsCaptureROCm"}:
         optional = {
-            "minimum_update_interval": _fps_to_minimum_update_interval_ms(getattr(config, "fps", None)),
+            "minimum_update_interval": _fps_to_minimum_update_interval_ms(
+                config.fps, software_paced=_software_throttle_enabled(capture_tool)
+            ),
         }
         handles_provider = getattr(config, "excluded_window_handles_provider", None)
         if include_window_exclusion and callable(handles_provider):
@@ -398,10 +402,9 @@ class WindowsCaptureEventRunner:
             self._software_frame_due = now + interval
             return True
 
-        # Accept callbacks that land slightly before the ideal grid point. This
-        # keeps a nominal 120 Hz source at 60 Hz instead of occasionally
-        # rejecting both neighboring callbacks because of timer jitter.
-        tolerance = min(0.001, interval * 0.1)
+        # Callback arrival includes GPU interop and thread scheduling jitter.
+        # Accept a small early arrival without advancing the long-term rate.
+        tolerance = min(0.003, interval * 0.2)
         if now < self._software_frame_due - tolerance:
             self._software_limited_frames += 1
             return False

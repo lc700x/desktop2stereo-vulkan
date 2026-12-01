@@ -396,6 +396,17 @@ def test_windows_capture_cuda_software_limiter_maps_120hz_callbacks_to_60fps(mon
     assert runner._software_limited_frames == 2
 
 
+def test_windows_capture_cuda_keeps_60hz_callbacks_with_delivery_jitter(monkeypatch):
+    monkeypatch.delenv("D2S_WGC_SOFTWARE_THROTTLE", raising=False)
+    runner = windows_capture_event.WindowsCaptureEventRunner(
+        CaptureConfig(capture_tool="WindowsCaptureCUDA", fps=60)
+    )
+
+    callback_times = [10.0 + index / 60 - (0.002 if index % 2 else 0) for index in range(120)]
+
+    assert all(runner._accept_software_paced_frame(now) for now in callback_times)
+
+
 def test_windows_capture_cuda_software_limiter_reads_runtime_fps_provider(monkeypatch):
     monkeypatch.delenv("D2S_WGC_SOFTWARE_THROTTLE", raising=False)
     target = {"fps": 60}
@@ -813,12 +824,13 @@ def test_windows_capture_runner_uses_window_name_for_window_capture(monkeypatch)
 
 
 def test_windows_capture_cuda_accepts_env_capture_options(monkeypatch):
+    monkeypatch.delenv("D2S_WGC_SOFTWARE_THROTTLE", raising=False)
     config = CaptureConfig(capture_tool="WindowsCaptureCUDA", capture_mode="Monitor", monitor_index=1)
 
     assert windows_capture_event._windows_capture_kwargs(config, "WindowsCaptureCUDA") == {
         "monitor_index": 1,
         "cursor_capture": True,
-        "minimum_update_interval": 16,
+        "minimum_update_interval": 8,
         "reuse_output_buffer": True,
         "output_buffer_count": 6,
     }
@@ -829,7 +841,7 @@ def test_windows_capture_cuda_accepts_env_capture_options(monkeypatch):
     assert windows_capture_event._windows_capture_kwargs(config, "WindowsCaptureCUDA") == {
         "monitor_index": 1,
         "cursor_capture": True,
-        "minimum_update_interval": 16,
+        "minimum_update_interval": 8,
         "reuse_output_buffer": False,
         "output_buffer_count": 8,
     }
