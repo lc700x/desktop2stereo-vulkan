@@ -597,12 +597,15 @@ def export_depth_model_onnx(
             "permutation(s) for MIGraphX compatibility."
         )
     model_key = f"{model_id} {model_name or ''}".casefold()
-    if "depthpro2" in model_key:
+    attention_risk = "depthpro2" in model_key or any(
+        token in model_key for token in ("moge3-g", "moge-3-g", "moge-3-vitg")
+    )
+    if attention_risk:
         stabilized_blocks = stabilize_onnx_attention_for_migraphx(output_path)
         if stabilized_blocks:
             status_write(
                 f"Stabilized {stabilized_blocks} attention block(s) in FP32 "
-                "to avoid all-zero/NaN output from MIGraphX."
+                "to avoid all-zero/NaN output from accelerated backends."
             )
     status_write(f"ONNX export complete: {output_path.name}.")
 

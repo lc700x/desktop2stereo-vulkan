@@ -21,6 +21,7 @@ def _d2s_set_window_capture_affinity(hwnd, affinity):
 
 
 def patched_source(source: str) -> str:
+    newline = "\r\n" if "\r\n" in source else "\n"
     has_capture_binding = "class WindowsCapture:" in source and "_NativeWcCapture" in source
     changes = (
         (
@@ -219,6 +220,12 @@ def patched_source(source: str) -> str:
         if new in source:
             continue
         if source.count(old) != 1:
+            if (
+                old.startswith("        self.device_id = device_id\n")
+                and "self._inner = _NativeWcCapture(" in source
+                and "minimum_update_interval_ms=self._minimum_update_interval_ms" in source
+            ):
+                continue
             raise ValueError(
                 "Unsupported wc-cuda source layout; no file was changed. "
                 f"Missing unique source block {old!r}"
@@ -273,6 +280,42 @@ def patched_source(source: str) -> str:
         if not source.endswith(("\n", "\r")):
             source += "\n"
         source += "\n" + _WINDOW_EXCLUSION_HELPERS + "\n"
+    if has_capture_binding:
+        # Forward the requested interval to the native WGC session as well as
+        # applying Python-side pacing. Without this, WGC keeps its default
+        # 16.67 ms (about 60 FPS) minimum update interval.
+        if "self._minimum_update_interval_ms =" not in source:
+            inner_anchor = f"        self._inner = _NativeWcCapture({newline}"
+            if source.count(inner_anchor) != 1:
+                raise ValueError(
+                    "Unsupported wc-cuda source layout; missing native capture anchor"
+                )
+            source = source.replace(
+                inner_anchor,
+                f"        self._minimum_update_interval_ms = max(0, int(minimum_update_interval or 0)){newline}"
+                + inner_anchor,
+                1,
+            )
+        native_arg = f"            minimum_update_interval_ms=self._minimum_update_interval_ms,{newline}"
+        if native_arg not in source:
+            cursor_anchor = f"            cursor_capture=bool(cursor_capture),{newline}"
+            if source.count(cursor_anchor) != 1:
+                raise ValueError(
+                    "Unsupported wc-cuda source layout; missing native interval anchor"
+                )
+            source = source.replace(cursor_anchor, cursor_anchor + native_arg, 1)
+        old_interval = (
+            "self._minimum_update_interval_s = max(0.0, float(minimum_update_interval or 0) / 1000.0)"
+        )
+        new_interval = (
+            "self._minimum_update_interval_s = self._minimum_update_interval_ms / 1000.0"
+        )
+        if old_interval in source:
+            source = source.replace(old_interval, new_interval, 1)
+        elif new_interval not in source:
+            raise ValueError(
+                "Unsupported wc-cuda source layout; missing software pacing interval"
+            )
     compile(source, "wc_cuda/__init__.py", "exec")
     return source
 

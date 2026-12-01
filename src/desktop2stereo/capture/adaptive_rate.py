@@ -49,11 +49,19 @@ class AdaptiveCaptureRate:
             return int(self._target_fps)
 
     def begin_stream_probe(self, requested_fps: int, *, headroom: int = 5) -> int:
-        """Temporarily capture above the requested network output rate."""
+        """Temporarily capture above the requested network output rate.
+
+        Auto mode is capped by the detected display refresh that seeded
+        ``base_fps``. Explicit Capture FPS remains authoritative and may use
+        the small probe headroom above that display rate.
+        """
         with self._lock:
             requested = max(1, min(240, int(requested_fps)))
+            probe_fps = min(240, requested + max(0, int(headroom)))
+            if self.enabled:
+                probe_fps = min(self.base_fps, probe_fps)
             self._stream_probe_active = True
-            self._target_fps = min(240, requested + max(0, int(headroom)))
+            self._target_fps = probe_fps
             self._window_started = None
             self._window_samples.clear()
             return int(self._target_fps)

@@ -135,7 +135,8 @@ struct FrameSlot {
 
 struct InnerHandler {
     shared_slot: Arc<FrameSlot>,
-    shared_texture: Option<ID3D11Texture2D>,
+    shared_textures: [Option<ID3D11Texture2D>; 2],
+    write_idx: usize,
     current_aligned_width: u32,
     current_aligned_height: u32,
     thread_id: u32,
@@ -151,7 +152,8 @@ impl GraphicsCaptureApiHandler for InnerHandler {
             shared_slot: ctx.flags.0,
             thread_id: ctx.flags.1,
             track_configuration_iteration: ctx.flags.2,
-            shared_texture: None,
+            shared_textures: [None, None],
+            write_idx: 0,
             current_aligned_width: 0,
             current_aligned_height: 0,
         })
@@ -178,7 +180,7 @@ impl GraphicsCaptureApiHandler for InnerHandler {
         let aligned_width = (width + 63) & !63;
         let aligned_height = (height + 31) & !31;
 
-        let recreate = self.shared_texture.is_none()
+        let recreate = self.shared_textures[0].is_none()
             || self.current_aligned_width != aligned_width
             || self.current_aligned_height != aligned_height;
 
@@ -198,14 +200,17 @@ impl GraphicsCaptureApiHandler for InnerHandler {
                 CPUAccessFlags: 0,
                 MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32,
             };
-            let mut tex = None;
-            unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex))? };
-            self.shared_texture = Some(tex.unwrap());
+            for slot in &mut self.shared_textures {
+                let mut tex = None;
+                unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex))? };
+                *slot = Some(tex.unwrap());
+            }
             self.current_aligned_width = aligned_width;
             self.current_aligned_height = aligned_height;
+            self.write_idx = 0;
         }
 
-        if let Some(ref tex) = self.shared_texture {
+        if let Some(ref tex) = self.shared_textures[self.write_idx] {
             unsafe {
                 context.CopySubresourceRegion(tex, 0, 0, 0, 0, frame.as_raw_texture(), 0, None);
                 // Flush is a non-blocking submit: it pushes the copy into the GPU
@@ -227,6 +232,11 @@ impl GraphicsCaptureApiHandler for InnerHandler {
             data.0 = Some(gpu_frame);
             data.1 += 1;
             self.shared_slot.condvar.notify_one();
+
+            // Flip only after publishing. The next WGC frame can then
+            // target the other shared texture while CUDA maps the current
+            // one, avoiding a producer/consumer interop stall.
+            self.write_idx = 1 - self.write_idx;
         }
         Ok(())
     }
@@ -246,6 +256,7 @@ pub struct WcCapture {
     window_hwnd: Option<isize>,
     window_title: Option<String>,
     cursor_capture: bool,
+    minimum_update_interval_ms: Option<u64>,
     initial_excluded_window_handles: Option<Vec<u64>>,
     shared_slot: Arc<FrameSlot>,
     thread_handle: Mutex<Option<thread::JoinHandle<()>>>,
@@ -259,7 +270,7 @@ pub struct WcCapture {
 #[pymethods]
 impl WcCapture {
     #[new]
-    #[pyo3(signature = (luid=None, monitor_index=None, window_hwnd=None, window_title=None, cursor_capture=true, excluded_window_handles=None))]
+    #[pyo3(signature = (luid=None, monitor_index=None, window_hwnd=None, window_title=None, cursor_capture=true, excluded_window_handles=None, minimum_update_interval_ms=None))]
     fn new(
         luid: Option<(u32, i32)>,
         monitor_index: Option<usize>,
@@ -267,6 +278,7 @@ impl WcCapture {
         window_title: Option<String>,
         cursor_capture: bool,
         excluded_window_handles: Option<Vec<u64>>,
+        minimum_update_interval_ms: Option<u64>,
     ) -> Self {
         Self {
             luid,
@@ -274,6 +286,7 @@ impl WcCapture {
             window_hwnd,
             window_title,
             cursor_capture,
+            minimum_update_interval_ms,
             initial_excluded_window_handles: excluded_window_handles,
             shared_slot: Arc::new(FrameSlot {
                 data: Mutex::new((None, 0)),
@@ -305,6 +318,7 @@ impl WcCapture {
         let window_title = self.window_title.clone();
         let excluded_window_handles = self.initial_excluded_window_handles.clone();
                 let cursor_capture = self.cursor_capture;
+        let minimum_update_interval_ms = self.minimum_update_interval_ms;
         let thread_id_ptr = self.thread_id.clone();
         let should_stop = self.should_stop.clone();
         let last_error = self.last_error.clone();
@@ -360,6 +374,16 @@ impl WcCapture {
                     device_context: d3d_device_context.clone(),
                 };
                 let handler = InnerHandler::new(ctx)?;
+
+                let minimum_update_interval_settings =
+                    match minimum_update_interval_ms.filter(|ms| *ms > 0) {
+                        Some(ms)
+                            if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) =>
+                        {
+                            MinimumUpdateIntervalSettings::Custom(Duration::from_millis(ms))
+                        }
+                        _ => MinimumUpdateIntervalSettings::Default,
+                    };
                 let callback_arc = Arc::new(Mutex::new(handler));
 
                 let result = Arc::new(Mutex::new(None));
@@ -375,7 +399,7 @@ impl WcCapture {
                     },
                     DrawBorderSettings::Default,
                     SecondaryWindowSettings::Default,
-                    MinimumUpdateIntervalSettings::Default,
+                    minimum_update_interval_settings,
                     DirtyRegionSettings::Default,
                     ColorFormat::Bgra8,
                     tid,

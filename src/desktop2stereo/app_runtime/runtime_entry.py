@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import queue
 import threading
 import time
 from dataclasses import replace
@@ -58,9 +59,11 @@ from utils import (
     STEREO_DISPLAY_INDEX,
     STEREO_DISPLAY_SELECTION,
     WINDOW_TITLE,
+    XR_PREVIEW_WINDOW,
     _get_settings,
     shutdown_event,
 )
+from utils.display import get_fps
 from utils.display_info import enumerate_displays, resolve_windows_fullscreen_policy
 from utils.run_mode import (
     is_local_same_monitor_3d_mode,
@@ -82,13 +85,27 @@ from .runtime_context import (
 from .runtime_output import VulkanRuntimeOutputConsumer
 
 
+def _is_openxr_run_mode(run_mode: Any) -> bool:
+    """Accept both the legacy ``OpenXR`` key and the current ``OpenXR Link``."""
+    normalized = normalize_run_mode(str(run_mode or "")).strip().casefold()
+    return normalized in {"openxr", "openxr link"}
+
+
 def _openxr_auto_capture_floor(base_fps: int) -> int:
-    """Return an optional OpenXR Auto capture floor without changing defaults."""
+    """Prevent OpenXR adaptive capture from collapsing below its base rate."""
+    base = max(1, int(base_fps))
+    if str(os.environ.get("D2S_OPENXR_CAPTURE_FLOOR", "1")).strip().lower() in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        return 0
     try:
         requested = int(os.environ.get("D2S_OPENXR_MIN_CAPTURE_FPS", "0"))
     except (TypeError, ValueError):
         requested = 0
-    return min(max(0, requested), max(1, int(base_fps)))
+    return base if requested <= 0 else min(max(1, requested), base)
 
 
 def _validate_media_runtime_source(settings: dict[str, Any]) -> None:
@@ -312,6 +329,9 @@ def _openxr_projection_config(settings: dict) -> dict[str, object]:
             settings.get("XR Headset Model", DEFAULT_XR_HEADSET_MODEL)
         ),
         "monitor_index": max(1, int(settings.get("Monitor Index", 1) or 1)),
+        "display_refresh_mode": str(
+            settings.get("XR Display Refresh", "auto")
+        ).strip().lower(),
     }
 
 
@@ -917,11 +937,11 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             and not media_file_capture
         ),
         # A headset wake/focus handoff can produce a short low-SBS window.
-        # Keep the floor opt-in so Auto mode does not impose a default frame
-        # rate limit. D2S_OPENXR_MIN_CAPTURE_FPS enables an A/B floor only.
+        # OpenXR defaults to the base capture rate as the floor so adaptive
+        # downscaling cannot enter a self-reinforcing low-FPS loop.
         minimum_fps=(
             _openxr_auto_capture_floor(base_runtime_fps)
-            if configured_run_mode == "OpenXR"
+            if _is_openxr_run_mode(configured_run_mode)
             else 0
         ),
     )
@@ -1065,6 +1085,11 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                         configured_run_mode, configured_target_fps
                     )
                     and not media_file_capture
+                ),
+                minimum_fps=(
+                    _openxr_auto_capture_floor(base_runtime_fps)
+                    if _is_openxr_run_mode(configured_run_mode)
+                    else 0
                 ),
             )
             if is_network_stream_mode(configured_run_mode):
@@ -1243,6 +1268,14 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
     )
 
     presenter = None
+    preview_q = None
+    if (
+        str(RUN_MODE).strip().lower() == "openxr"
+        and bool(XR_PREVIEW_WINDOW)
+        and not bool(context.nvfruc_frame_generation)
+    ):
+        preview_q = queue.Queue(maxsize=1)
+
     pipeline_context = build_runtime_pipeline_context(
         shutdown_event=shutdown_event,
         app_context=context,
@@ -1365,6 +1398,13 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                 on_runtime_fps=callbacks.runtime_fps,
                 on_capture_fps=callbacks.capture_fps,
                 on_sbs_fps=observe_sbs_fps if adaptive_capture_rate.enabled else None,
+                source_refresh_hz_provider=(
+                    (lambda: float(get_fps(monitor_index=int(MONITOR_INDEX))))
+                    if str(settings.get("Capture Mode", "")).strip().casefold()
+                    in {"monitor", "window"}
+                    else None
+                ),
+                preview_queue=preview_q,
             )
             presenter_thread = threading.Thread(
                 target=presenter.run_until,
@@ -1385,6 +1425,36 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                 daemon=True,
             )
             output_thread.start()
+            if preview_q is not None:
+                from viewer.vulkan_local_viewer import (
+                    VulkanLocalViewerConfig,
+                    run_vulkan_local_viewer,
+                )
+
+                preview_config = VulkanLocalViewerConfig(
+                    title=f"{WINDOW_TITLE or 'Desktop2Stereo'} XR Preview",
+                    monitor_index=max(0, int(MONITOR_INDEX)),
+                    input_size=None,
+                    capture_mode="file",
+                    locale=str(os.environ.get("DESKTOP2STEREO_LOCALE", "EN")),
+                    vsync=False,
+                    show_fps=False,
+                    display_mode="Mono",
+                    window_width=960,
+                    window_height=540,
+                    match_frame_aspect=True,
+                )
+                local_viewer_thread = threading.Thread(
+                    target=run_vulkan_local_viewer,
+                    kwargs={
+                        "runtime_q": preview_q,
+                        "shutdown_event": shutdown_event,
+                        "config": preview_config,
+                    },
+                    name="XrDesktopPreview",
+                    daemon=True,
+                )
+                local_viewer_thread.start()
         elif configured_run_mode in {
             "RTMP Streamer",
             "Moonlight Streamer",

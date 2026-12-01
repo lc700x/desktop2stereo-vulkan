@@ -164,7 +164,11 @@ def create_capture_runner(config: CaptureConfig | None = None):
     config = normalize_config(config)
     if _is_media_mode(config):
         return PollingCaptureRunner(config, lambda: create_capture_source(config))
-    if config.gpu_required and config.os_name == "Windows":
+    if (
+        config.gpu_required
+        and config.os_name == "Windows"
+        and config.capture_tool != _WINDOWS_DESKTOP_DUPLICATION
+    ):
         try:
             import torch
         except Exception as exc:

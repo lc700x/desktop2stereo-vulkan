@@ -591,7 +591,7 @@ class VulkanHostImage:
             row_pitch = int(self._layout.rowPitch)
             row_bytes = self.width * 4
             start = int(self._layout.offset)
-            span = row_pitch * self.height
+            span = max(int(self._layout.size), row_pitch * self.height)
             rows = np.frombuffer(
                 bytes(mapped[start:start + span]), dtype=np.uint8
             ).reshape(self.height, row_pitch)
@@ -886,6 +886,7 @@ class VulkanExportableImage:
         format: int | None = None,
         tiling: int | None = None,
         memory_handle_type: int | None = None,
+        usage: int | None = None,
     ) -> None:
         if int(width) < 1 or int(height) < 1:
             raise ValueError("exportable image dimensions must be positive")
@@ -907,7 +908,9 @@ class VulkanExportableImage:
         # (no vkCmd path), so the image only needs SAMPLED (+ TRANSFER_SRC for
         # diagnostics/readback). Linear tiling is what lets the HIP mapped
         # buffer address the rows contiguously (zero-copy write).
-        if self.tiling == self.vk.VK_IMAGE_TILING_LINEAR:
+        if usage is not None:
+            self.usage = int(usage)
+        elif self.tiling == self.vk.VK_IMAGE_TILING_LINEAR:
             self.usage = (
                 self.vk.VK_IMAGE_USAGE_SAMPLED_BIT
                 | self.vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT

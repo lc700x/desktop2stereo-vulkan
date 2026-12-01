@@ -16,6 +16,7 @@ import traceback
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import numpy as np
@@ -35,6 +36,7 @@ from viewer.vulkan_context import (
 from viewer.vulkan_resources import (
     VulkanDepthAttachment,
     VulkanExportableImage,
+    VulkanExportableSemaphore,
     VulkanHostImage,
     VulkanHostReadbackBuffer,
     VulkanImageResource,
@@ -112,6 +114,7 @@ from .overlay_textures import (
     build_fps_overlay_rgba,
     build_help_rgba,
     build_keyboard_rgba,
+    build_laser_rgba,
     build_screen_adjust_osd_rgba,
     build_screen_preset_osd_rgba,
     build_settings_menu_rgba,
@@ -212,10 +215,11 @@ _TOOL_OVERLAY_UPDATE_INTERVAL = 1.0
 # transient source image and its upload staging allocation.
 _VULKAN_PANORAMA_MAX_SIDE = 2048
 
-# Virtual Desktop does not accept the stereo screen Quad swapchain used by the
-# reprojection experiment. Keep the implementation isolated for diagnosis, but
-# never allow it to take ownership of the primary screen presentation path.
-_SCREEN_QUAD_REPROJECTION_SUPPORTED = False
+# The production OpenXR path submits the stereo screen through two
+# `eyeVisibility=LEFT/RIGHT` composition layers, each backed by its own
+# array_size=1 swapchain. Curved screens use CylinderKHR and flat screens use
+# Quad. Runtime failures silently fall back to the validated Projection path.
+_SCREEN_QUAD_REPROJECTION_SUPPORTED = True
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -225,6 +229,10 @@ def _env_flag(name: str, default: bool = False) -> bool:
         "yes",
         "on",
     }
+
+
+_XR_SLOW_TRACE = _env_flag("D2S_XR_SLOW_TRACE", default=False)
+_XR_SLOW_THRESHOLD_S = 0.15
 
 
 def _env_number(name: str, default: float, *, minimum: float) -> float:
@@ -275,6 +283,87 @@ def _vulkan_rgba_to_rgb(
     if str(image_origin).strip().lower() == "bottom_left":
         rgb = np.ascontiguousarray(rgb[::-1])
     return rgb
+
+
+def _sixteen_by_nine_source_rect(
+    width: int,
+    height: int,
+) -> tuple[int, int, int, int]:
+    """Return the centered 16:9 crop of one rendered eye image."""
+    width = int(width)
+    height = int(height)
+    if width <= 0 or height <= 0:
+        raise ValueError("preview source dimensions must be positive")
+    aspect = 16.0 / 9.0
+    if width / height > aspect:
+        crop_height = height
+        crop_width = max(1, int(round(height * aspect)))
+    else:
+        crop_width = width
+        crop_height = max(1, int(round(width / aspect)))
+    left = max(0, (width - crop_width) // 2)
+    top = max(0, (height - crop_height) // 2)
+    return left, top, left + crop_width, top + crop_height
+
+
+def _quat_xyzw_to_mat4(quaternion: tuple[float, ...]) -> np.ndarray:
+    """Return a column-vector rotation matrix for an xyzw quaternion."""
+    if len(quaternion) != 4:
+        return np.eye(4, dtype=np.float64)
+    x, y, z, w = (float(value) for value in quaternion)
+    length = math.sqrt(x * x + y * y + z * z + w * w)
+    if not math.isfinite(length) or length <= 1e-12:
+        return np.eye(4, dtype=np.float64)
+    x, y, z, w = x / length, y / length, z / length, w / length
+    matrix = np.eye(4, dtype=np.float64)
+    matrix[:3, :3] = (
+        (1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)),
+        (2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)),
+        (2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)),
+    )
+    return matrix
+
+
+def _quad_perspective_coefficients(
+    source_size: tuple[int, int],
+    destination_corners: tuple[tuple[float, float], ...],
+) -> tuple[float, ...] | None:
+    """Return PIL inverse-homography coefficients for a screen quad."""
+    if len(destination_corners) != 4:
+        return None
+    source_width, source_height = (float(value) for value in source_size)
+    source = (
+        (0.0, 0.0),
+        (source_width, 0.0),
+        (source_width, source_height),
+        (0.0, source_height),
+    )
+    matrix = []
+    target = []
+    for (sx, sy), (dx, dy) in zip(source, destination_corners, strict=True):
+        matrix.append((sx, sy, 1.0, 0.0, 0.0, 0.0, -dx * sx, -dx * sy))
+        target.append(dx)
+        matrix.append((0.0, 0.0, 0.0, sx, sy, 1.0, -dy * sx, -dy * sy))
+        target.append(dy)
+    try:
+        coefficients = np.linalg.solve(
+            np.asarray(matrix, dtype=np.float64),
+            np.asarray(target, dtype=np.float64),
+        )
+        homography = np.asarray(
+            (
+                (coefficients[0], coefficients[1], coefficients[2]),
+                (coefficients[3], coefficients[4], coefficients[5]),
+                (coefficients[6], coefficients[7], 1.0),
+            ),
+            dtype=np.float64,
+        )
+        inverse = np.linalg.inv(homography)
+    except (np.linalg.LinAlgError, ValueError):
+        return None
+    if not np.all(np.isfinite(inverse)):
+        return None
+    return tuple(float(value) for value in inverse.reshape(-1)[:8])
 
 
 def _write_sbs_capture_png(
@@ -622,6 +711,10 @@ class OpenXrVulkanConfig:
     # MSS 1-based monitor whose desktop is captured and shown in VR. Used to
     # map the laser screen UV to the correct virtual-desktop cursor position.
     monitor_index: int = 1
+    # auto / 60 / 90. Auto maps desktop source refresh to the closest safe
+    # display mode; explicit values are requested only when the runtime lists
+    # that mode and never silently fall back to another tier.
+    display_refresh_mode: str = "auto"
     # A Quest controller is commonly 0.5-0.8 m from the headset while the
     # user is holding it naturally.  0.4 m clipped the B callout in normal
     # use; retain a finite guard for stale/outlier poses.
@@ -752,10 +845,14 @@ class OpenXrCompositionBuilder:
     def quad_layer(
         self, swapchain: _EyeSwapchain, position: tuple[float, float, float],
         width: float, height: float, rotation: tuple[float, float, float],
-        eye_index: int,
+        eye_index: int, *, layer_flags: Any | None = None,
     ) -> Any:
         qx, qy, qz, qw = _euler_degrees_to_quaternion(rotation)
+        layer_kwargs = (
+            {"layer_flags": layer_flags} if layer_flags is not None else {}
+        )
         return self.xr.CompositionLayerQuad(
+            **layer_kwargs,
             space=self.reference_space,
             eye_visibility=(self.xr.EyeVisibility.LEFT if eye_index == 0
                             else self.xr.EyeVisibility.RIGHT),
@@ -803,6 +900,8 @@ class OpenXrVulkanPresenter(
         on_runtime_fps: Callable[[], float] | None = None,
         on_capture_fps: Callable[[], float] | None = None,
         on_sbs_fps: Callable[[float], int] | None = None,
+        source_refresh_hz_provider: Callable[[], float] | None = None,
+        preview_queue: queue.Queue | None = None,
     ) -> None:
         self.config = config or OpenXrVulkanConfig()
         self._headset_preset = resolve_xr_headset_preset(self.config.headset_model)
@@ -814,6 +913,46 @@ class OpenXrVulkanPresenter(
         self._on_runtime_fps = on_runtime_fps
         self._on_capture_fps = on_capture_fps
         self._on_sbs_fps = on_sbs_fps
+        self._source_refresh_hz_provider = source_refresh_hz_provider
+        self._preview_queue = preview_queue
+        self._preview_last_submit = 0.0
+        self._preview_error_logged = False
+        try:
+            preview_fps = float(os.environ.get("D2S_OPENXR_PREVIEW_FPS", "5"))
+        except (TypeError, ValueError):
+            preview_fps = 5.0
+        self._preview_interval_s = (
+            1.0 / min(30.0, preview_fps) if math.isfinite(preview_fps) and preview_fps > 0 else 0.0
+        )
+        try:
+            preview_max_side = int(os.environ.get("D2S_OPENXR_PREVIEW_MAX_SIDE", "960"))
+        except (TypeError, ValueError):
+            preview_max_side = 960
+        self._preview_max_side = max(320, preview_max_side)
+        # Keep one exportable image per in-flight preview slot. Reusing a
+        # single Vulkan image while CUDA is still copying an older slot can
+        # tear the preview on a different queue, even though the host never
+        # blocks.
+        self._gpu_preview_images: list[VulkanExportableImage] = []
+        # Full-FOV scene targets used before the final 16:9 crop. Rendering
+        # overlays directly into a cropped target would shift their world-space
+        # projection relative to the already-composited background.
+        self._gpu_preview_scene_images: list[VulkanTransientImage] = []
+        self._gpu_preview_scene_size: tuple[int, int] | None = None
+        self._gpu_preview_semaphores: list[VulkanExportableSemaphore] = []
+        self._gpu_preview_importer: Any | None = None
+        self._gpu_preview_tensors: list[Any] = []
+        self._gpu_preview_ready_events: list[Any] = []
+        self._gpu_preview_release_events: list[Any] = []
+        self._gpu_preview_slot_used: list[bool] = []
+        self._gpu_preview_slot = 0
+        self._gpu_preview_timeline_values: list[int] = []
+        self._gpu_preview_slot_count = 3
+        self._gpu_preview_size: tuple[int, int] | None = None
+        self._gpu_preview_format: int | None = None
+        self._gpu_preview_unavailable_logged = False
+        self._gpu_preview_created_views: list[tuple[VulkanImageResource, Any]] = []
+        self._gpu_preview_view_resources: dict[int, VulkanImageResource] = {}
         self._adaptive_capture_target_fps = 0
         # The projection presenter does not submit an asynchronous effect
         # source. Mark that validation branch inactive instead of reporting a
@@ -838,6 +977,7 @@ class OpenXrVulkanPresenter(
         self.swapchains: list[_EyeSwapchain] = []
         self._controller_composition_swapchain: _EyeSwapchain | None = None
         self._controller_composition_layer_logged = False
+        self._controller_depth_composition_logged = False
         self._vulkan_controller_proxy_swapchains: list[_EyeSwapchain] = []
         self._vulkan_controller_proxy_layer_logged = False
         self._panorama_swapchain: _EyeSwapchain | None = None
@@ -850,6 +990,9 @@ class OpenXrVulkanPresenter(
         self._display_refresh_rate_requested = 0.0
         self._display_refresh_rate_actual = 0.0
         self._display_refresh_rate_error = ""
+        self._display_refresh_rates: tuple[float, ...] = ()
+        self._display_refresh_rates_at = 0.0
+        self._display_refresh_unsupported_logged: set[tuple[str, float]] = set()
         self._display_refresh_rate_last_probe: tuple[float, tuple[float, ...]] | None = None
         self._media_cadence_target_logged = 0.0
         self._performance_counter_time_supported = False
@@ -937,6 +1080,9 @@ class OpenXrVulkanPresenter(
         self._last_vulkan_projection_composer_status: tuple[Any, ...] | None = None
         self._last_vulkan_projection_composer_fallback: tuple[str, str] | None = None
         self._last_vulkan_projection_glow_error: tuple[str, str] | None = None
+        self._last_vulkan_glow_source: Any | None = None
+        self._openxr_runtime_name = ""
+        self._vdvr_glow_safe_logged = False
         self._last_vulkan_projection_laser_error: tuple[str, str] | None = None
         # The current Filament producer exposes color completion only.  Do not
         # draw a Vulkan laser without the producer depth attachment: that
@@ -951,24 +1097,28 @@ class OpenXrVulkanPresenter(
         self._single_sbs_projection_fallback_reason: str | None = None
         self._single_sbs_eye_extents: tuple[tuple[int, int], tuple[int, int]] | None = None
         screen_quad_reprojection_requested = _env_flag(
-            "D2S_OPENXR_SCREEN_QUAD_REPROJECTION"
+            "D2S_OPENXR_SCREEN_QUAD_REPROJECTION", default=True
+        )
+        screen_quad_full_source = _env_flag(
+            "D2S_OPENXR_SCREEN_QUAD_FULL_SOURCE", default=False
         )
         self._screen_quad_reprojection_requested = bool(
             screen_quad_reprojection_requested
             and _SCREEN_QUAD_REPROJECTION_SUPPORTED
         )
-        if (
-            screen_quad_reprojection_requested
-            and not _SCREEN_QUAD_REPROJECTION_SUPPORTED
-        ):
-            print(
-                "[OpenXRViewer] Screen Quad Reprojection disabled: "
-                "Virtual Desktop stereo Quad swapchain is unsupported; "
-                "using Projection swapchain",
-                flush=True,
-            )
+        self._screen_quad_full_source_requested = bool(screen_quad_full_source)
+        self._screen_quad_sampled_texture_requested = bool(
+            _env_flag("D2S_OPENXR_SCREEN_QUAD_SAMPLED_TEXTURE", default=True)
+            and not screen_quad_full_source
+        )
+        self._screen_quad_glow_requested = _env_flag(
+            "D2S_OPENXR_QUAD_GLOW", default=False
+        )
+        self._screen_quad_reprojection_unavailable = False
         self._screen_quad_reprojection_active = False
         self._screen_quad_reprojection_frame_id: int | None = None
+        self._screen_quad_texture_extent: tuple[int, int] | None = None
+        self._screen_quad_sampling_mode = "full_source"
         self._last_screen_quad_reprojection_status: tuple[Any, ...] | None = None
         if self._on_breakdown_set_latest is not None:
             self._on_breakdown_set_latest(
@@ -1003,10 +1153,15 @@ class OpenXrVulkanPresenter(
                 "openxr_projection_array_size", 1
             )
         self._quad_swapchains: list[_EyeSwapchain] = []
+        self._glow_quad_swapchains: list[_EyeSwapchain] = []
         self._quad_swapchain_format: int | None = None
+        self._glow_quad_swapchain_format: int | None = None
         self._tool_quad_swapchain_format: int | None = None
         self._tool_quads_dead = False
         self._quad_swapchain_extent: tuple[int, int] | None = None
+        self._glow_quad_swapchain_extent: tuple[int, int] | None = None
+        self._quad_glow_active = False
+        self._quad_glow_error_logged = False
         self.filament_bridge: Any | None = None
         self._filament_depth_attachments: list[VulkanDepthAttachment] = []
         self._filament_depth_attachments_bound = False
@@ -1308,6 +1463,8 @@ class OpenXrVulkanPresenter(
         self._has_presented_frame = False
         self._last_quad_layers: list[Any] = []
         self._last_screen_quad_layers: list[Any] = []
+        self._last_screen_quad_geometry: tuple[Any, ...] | None = None
+        self._last_screen_layer_mode: tuple[tuple[str, ...], int, int] | None = None
         self._xr_invalid_rect_recovery_logged = False
         # One-shot first-frame visual diagnostics. The readback is deliberately
         # delayed until the normal render has completed, so it observes the
@@ -1348,6 +1505,29 @@ class OpenXrVulkanPresenter(
         self._pending_openxr_settings_persist_at = 0.0
         self._settings_menu_last_media_poll = 0.0
         self._settings_menu_last_media_volume_dispatch = 0.0
+        self._environment_menu_cache_enabled = _env_flag(
+            "D2S_ENV_MENU_CACHE", default=True
+        )
+        self._environment_menu_cache: tuple[float, str, tuple[tuple[str, str], ...]] | None = None
+        self._openxr_controls_async = _env_flag(
+            "D2S_OPENXR_CONTROLS_ASYNC", default=True
+        )
+        self._openxr_controls_commands: deque[tuple[int, bool]] = deque(maxlen=32)
+        self._openxr_controls_lock = threading.Lock()
+        self._openxr_controls_stop = threading.Event()
+        self._openxr_controls_thread = None
+        self._openxr_controls_request_revision = 0
+        self._openxr_controls_request_poll_at = 0.0
+        self._media_state_async = _env_flag("D2S_MEDIA_STATE_ASYNC", default=True)
+        self._media_state_stop = threading.Event()
+        self._media_state_wakeup = threading.Event()
+        self._media_state_thread = None
+        self._media_state_lock = threading.Lock()
+        self._media_state_source: tuple[str, str] = ("", "")
+        self._media_state_cached: tuple[tuple[str, str], dict[str, Any]] = (
+            ("", ""),
+            {},
+        )
         self._settings_menu_reset_defaults: dict[str, Any] = {}
         self._media_overlay_state: dict[str, Any] = {}
         self._media_overlay_last_poll = 0.0
@@ -1398,6 +1578,7 @@ class OpenXrVulkanPresenter(
         # frame; only the layer pose is rebuilt per frame.
         self._tool_quad_texture_cache: dict[str, np.ndarray] = {}
         self._tool_quad_texture_keys: dict[str, tuple[Any, ...]] = {}
+        self._last_tool_quad_preview_specs: list[tuple[Any, ...]] = []
         self._tool_overlay_xr_fps = 0.0
         self._tool_overlay_pending_xr_fps = 0.0
         self._tool_overlay_sbs_fps = 0.0
@@ -1868,13 +2049,17 @@ class OpenXrVulkanPresenter(
             else float(self.config.render_scale)
         )
         self._headset_preset = detected
+        # Runtime identity may correct the HMD profile and controller brand,
+        # but it must not overwrite the user's authored/persisted screen
+        # geometry. Doing so changes Glow placement and screen scale between
+        # launches even though the scene itself did not change.
         self.config = replace(
             self.config,
             headset_model=detected.key,
             controller_model=controller_model,
             render_scale=render_scale,
-            filament_screen_width=float(detected.width_m),
-            filament_screen_distance=float(detected.distance_m),
+            filament_screen_width=float(self.config.filament_screen_width),
+            filament_screen_distance=float(self.config.filament_screen_distance),
         )
         brand = select_controller_brand(self._controller_brands, controller_model)
         self._controller_brand = brand
@@ -1889,8 +2074,9 @@ class OpenXrVulkanPresenter(
             "[OpenXRViewer] Headset runtime identity corrected: "
             f"{system_name} selected={detected.key} previous={configured_key} "
             f"render_scale={render_scale:.2f} "
-            f"screen={detected.width_m:.2f}x{detected.height_m:.2f}m "
-            f"distance={detected.distance_m:.2f}m controller={controller_model}",
+            f"screen={self.config.filament_screen_width:.2f}m "
+            f"distance={self.config.filament_screen_distance:.2f}m "
+            f"controller={controller_model}",
             flush=True,
         )
 
@@ -1994,6 +2180,7 @@ class OpenXrVulkanPresenter(
             runtime_name = runtime_properties.runtime_name
             if isinstance(runtime_name, bytes):
                 runtime_name = runtime_name.decode("utf-8", errors="replace")
+            self._openxr_runtime_name = str(runtime_name or "")
             print(
                 f"[OpenXRViewer] OpenXR runtime selected: {runtime_name} "
                 f"(XR_RUNTIME_JSON={os.environ.get('XR_RUNTIME_JSON', 'system default')})",
@@ -2083,8 +2270,18 @@ class OpenXrVulkanPresenter(
             elif event.type == xr.StructureType.EVENT_DATA_INSTANCE_LOSS_PENDING:
                 self.exit_requested = True
 
+    def _invalidate_cached_composition_layers(self) -> None:
+        """Drop layers that still carry a destroyed reference-space handle."""
+        self._last_quad_layers = []
+        self._last_screen_quad_layers = []
+        self._last_screen_quad_geometry = None
+        self._last_screen_layer_mode = None
+        self._screen_quad_reprojection_frame_id = None
+        self._screen_quad_reprojection_active = False
+
     def _recreate_reference_space_after_runtime_change(self) -> None:
         """Recreate the base XR space after a runtime relocation event."""
+        self._invalidate_cached_composition_layers()
         self._reset_settings_menu_grab()
         self._filament_screen_head_initialized = False
         if self.xr is None or self.session is None or self._reference_space_type is None:
@@ -2132,6 +2329,8 @@ class OpenXrVulkanPresenter(
 
     def run_frame(self) -> bool:
         frame_started = time.perf_counter()
+        pre_end = wait_end = input_end = render_end = frame_end = 0.0
+        end_duration = 0.0
         self._ensure_initialized()
         events_started = time.perf_counter()
         self.poll_events()
@@ -2145,6 +2344,7 @@ class OpenXrVulkanPresenter(
             self._request_fatal_device_loss()
             return False
         self._pump_main_gui_openxr_controls_request()
+        pre_end = time.perf_counter()
         if not self.session_running:
             self._notify_headset_waiting()
             time.sleep(0.01)
@@ -2158,6 +2358,7 @@ class OpenXrVulkanPresenter(
         self._publish_desktop_settings_snapshot()
         wait_started = time.perf_counter()
         frame_state = xr.wait_frame(self.session)
+        wait_end = time.perf_counter()
         if self._on_breakdown_add_time is not None:
             self._on_breakdown_add_time(
                 "openxr_wait_frame", time.perf_counter() - wait_started
@@ -2270,9 +2471,10 @@ class OpenXrVulkanPresenter(
                     flush=True,
                 )
         finally:
+            input_end = time.perf_counter()
             if self._on_breakdown_add_time is not None:
                 self._on_breakdown_add_time(
-                    "openxr_controls", time.perf_counter() - controls_started
+                    "openxr_controls", input_end - controls_started
                 )
         layer_structures: list[Any] = []
         layer_pointers: list[Any] = []
@@ -2379,7 +2581,7 @@ class OpenXrVulkanPresenter(
                                 "openxr_projection_layer",
                                 time.perf_counter() - projection_started,
                             )
-                    if layer is not None:
+                    if layer is not None or self._last_screen_quad_layers:
                         layer_assembly_started = time.perf_counter()
                         panorama_layer = self._prepare_panorama_layer()
                         if panorama_layer is not None:
@@ -2387,10 +2589,11 @@ class OpenXrVulkanPresenter(
                             panorama_pointer = ctypes.pointer(panorama_layer)
                             layer_pointers.insert(0, panorama_pointer)
                             primary_layer_pointers.insert(0, panorama_pointer)
-                        layer_structures.append(layer)
-                        projection_pointer = ctypes.pointer(layer)
-                        layer_pointers.append(projection_pointer)
-                        primary_layer_pointers.append(projection_pointer)
+                        if layer is not None:
+                            layer_structures.append(layer)
+                            projection_pointer = ctypes.pointer(layer)
+                            layer_pointers.append(projection_pointer)
+                            primary_layer_pointers.append(projection_pointer)
                         try:
                             quad_started = time.perf_counter()
                             self._last_quad_layers = self._render_quad_layers(output_frame)
@@ -2401,8 +2604,10 @@ class OpenXrVulkanPresenter(
                                 )
                             if (
                                 output_frame is not None
-                                and not self._screen_quad_reprojection_active
+                                and not output_frame.metadata.get("_vulkan_release_attempted")
                             ):
+                                # Projection still needs the GPU frame (including Glow)
+                                # on the next XR tick, even if the Quad can be reused.
                                 commit_started = time.perf_counter()
                                 self._commit_output_frame(output_frame)
                                 if self._on_breakdown_add_time is not None:
@@ -2447,6 +2652,7 @@ class OpenXrVulkanPresenter(
                         "openxr_locate_total", time.perf_counter() - locate_started
                     )
         finally:
+            render_end = time.perf_counter()
             if not bool(getattr(self.vulkan, "device_lost", False)):
                 end_started = time.perf_counter()
                 self._end_openxr_frame(
@@ -2454,6 +2660,7 @@ class OpenXrVulkanPresenter(
                     layer_pointers,
                     fallback_layer_pointers=primary_layer_pointers,
                 )
+                end_duration = time.perf_counter() - end_started
                 if layer_pointers:
                     if self._displayed_output is not None:
                         owner = getattr(self._on_controller_shortcut, "__self__", None)
@@ -2476,10 +2683,28 @@ class OpenXrVulkanPresenter(
                     self._on_breakdown_add_time(
                         "openxr_end_frame", time.perf_counter() - end_started
                     )
+        frame_end = time.perf_counter()
+        if (
+            _XR_SLOW_TRACE
+            and pre_end > 0.0
+            and wait_end > 0.0
+            and input_end > 0.0
+            and frame_end - frame_started >= _XR_SLOW_THRESHOLD_S
+        ):
+            print(
+                "[XrSlow] "
+                f"total={(frame_end - frame_started) * 1000.0:.1f}ms "
+                f"pre={(pre_end - frame_started) * 1000.0:.1f} "
+                f"wait={(wait_end - pre_end) * 1000.0:.1f} "
+                f"input={(input_end - wait_end) * 1000.0:.1f} "
+                f"render={(render_end - input_end) * 1000.0:.1f} "
+                f"end={end_duration * 1000.0:.1f}",
+                flush=True,
+            )
         self.frame_count += 1
         if self._on_breakdown_add_time is not None:
             self._on_breakdown_add_time(
-                "openxr_frame_total", time.perf_counter() - frame_started
+                "openxr_frame_total", frame_end - frame_started
             )
         return not self.exit_requested
 
@@ -5678,6 +5903,52 @@ class OpenXrVulkanPresenter(
                 self._settings_menu_grab_local_uv
             )
 
+    def _environment_menu_room_models(
+        self, locale: str
+    ) -> tuple[tuple[str, str], ...]:
+        now = time.monotonic()
+        if self._environment_menu_cache_enabled and self._environment_menu_cache:
+            expires_at, cached_locale, models = self._environment_menu_cache
+            if now < expires_at and cached_locale == locale:
+                return models
+        environment_keys = discover_environment_keys()
+        display_names = load_environment_display_names(environment_keys)
+        environments_root = Path(__file__).resolve().parent / "environments"
+        room_keys = []
+        for key in environment_keys:
+            try:
+                profile = json.loads(
+                    (environments_root / key / "profile.json").read_text(
+                        encoding="utf-8-sig"
+                    )
+                )
+            except (OSError, ValueError):
+                continue
+            background = profile.get("background") if isinstance(profile, dict) else None
+            has_panorama = (
+                isinstance(background, dict)
+                and background.get("image") not in (None, "", False)
+                and str(profile.get("environment_type", "")).strip().lower()
+                == "panorama"
+            )
+            if isinstance(profile, dict) and (
+                key.lower() == "default"
+                or profile.get("glb") not in (None, "", False)
+                or has_panorama
+            ):
+                room_keys.append(key)
+        models = tuple(
+            (key, environment_display_label(key, locale, display_names))
+            for key in room_keys
+        )
+        if self._environment_menu_cache_enabled:
+            self._environment_menu_cache = (
+                now + 10.0,
+                str(locale),
+                models,
+            )
+        return models
+
     def _refresh_settings_menu_values(self) -> None:
         snapshot = None
         callback = self._on_controller_shortcut
@@ -5717,36 +5988,7 @@ class OpenXrVulkanPresenter(
         else:
             self._settings_menu_values.setdefault("cross_eyed", False)
         locale = self._overlay_language()
-        environment_keys = discover_environment_keys()
-        display_names = load_environment_display_names(environment_keys)
-        environments_root = Path(__file__).resolve().parent / "environments"
-        room_keys = []
-        for key in environment_keys:
-            try:
-                profile = json.loads(
-                    (environments_root / key / "profile.json").read_text(
-                        encoding="utf-8-sig"
-                    )
-                )
-            except (OSError, ValueError):
-                continue
-            background = profile.get("background") if isinstance(profile, dict) else None
-            has_panorama = (
-                isinstance(background, dict)
-                and background.get("image") not in (None, "", False)
-                and str(profile.get("environment_type", "")).strip().lower()
-                == "panorama"
-            )
-            if isinstance(profile, dict) and (
-                key.lower() == "default"
-                or
-                profile.get("glb") not in (None, "", False) or has_panorama
-            ):
-                room_keys.append(key)
-        self._settings_menu.room_models = tuple(
-            (key, environment_display_label(key, locale, display_names))
-            for key in room_keys
-        )
+        self._settings_menu.room_models = self._environment_menu_room_models(locale)
         selected_room = (
             Path(self.config.filament_profile_path).parent.name
             if self.config.filament_profile_path else "Default"
@@ -5820,6 +6062,45 @@ class OpenXrVulkanPresenter(
         if self._settings_menu.tab == "glow" and not show_glow:
             self._settings_menu.set_tab("picture")
 
+    def _read_openxr_media_state(self, state_path: str, session_id: str) -> dict[str, Any]:
+        try:
+            with open(state_path, "r", encoding="utf-8") as stream:
+                candidate = json.load(stream)
+        except (OSError, UnicodeError, ValueError):
+            return {}
+        if isinstance(candidate, dict) and candidate.get("session") == session_id:
+            return candidate
+        return {}
+
+    def _media_state_worker(self) -> None:
+        while not self._media_state_stop.is_set():
+            with self._media_state_lock:
+                source = self._media_state_source
+            state_path, session_id = source
+            state = (
+                self._read_openxr_media_state(state_path, session_id)
+                if state_path and session_id
+                else {}
+            )
+            with self._media_state_lock:
+                self._media_state_cached = (source, dict(state))
+            self._media_state_wakeup.wait(
+                _OPENXR_MEDIA_STATE_POLL_INTERVAL_SECONDS
+            )
+            self._media_state_wakeup.clear()
+
+    def _start_media_state_worker(self) -> None:
+        thread = self._media_state_thread
+        if thread is not None and thread.is_alive():
+            return
+        self._media_state_stop.clear()
+        self._media_state_thread = threading.Thread(
+            target=self._media_state_worker,
+            name="media-state",
+            daemon=True,
+        )
+        self._media_state_thread.start()
+
     def _refresh_openxr_media_state(self, *, force: bool = False) -> None:
         now = time.monotonic()
         last_poll = float(getattr(self, "_settings_menu_last_media_poll", 0.0))
@@ -5839,15 +6120,27 @@ class OpenXrVulkanPresenter(
         ).strip()
         if not state_path or not session_id:
             return
-        state = {}
-        if state_path and session_id:
-            try:
-                with open(state_path, "r", encoding="utf-8") as stream:
-                    candidate = json.load(stream)
-            except (OSError, UnicodeError, ValueError):
-                candidate = None
-            if isinstance(candidate, dict) and candidate.get("session") == session_id:
-                state = candidate
+        source = (state_path, session_id)
+        if self._media_state_async:
+            with self._media_state_lock:
+                source_changed = self._media_state_source != source
+                self._media_state_source = source
+                if source_changed:
+                    self._media_state_cached = (source, {})
+                cached_source, state = self._media_state_cached
+            self._start_media_state_worker()
+            if force:
+                # Menu-open is an explicit user action, not the per-frame hot
+                # path; one synchronous refresh avoids showing stale controls.
+                state = self._read_openxr_media_state(state_path, session_id)
+                with self._media_state_lock:
+                    self._media_state_cached = (source, dict(state))
+            else:
+                if source_changed:
+                    self._media_state_wakeup.set()
+                state = dict(state) if cached_source == source else {}
+        else:
+            state = self._read_openxr_media_state(state_path, session_id)
 
         mode = str(state.get("mode", "")).strip().title()
         media_path = str(state.get("path", "") or "").strip()
@@ -5959,7 +6252,101 @@ class OpenXrVulkanPresenter(
         if window is not None:
             window.toggle_icon_visibility()
 
+    def _parse_openxr_controls_request(
+        self, text: str
+    ) -> tuple[int, bool] | None:
+        request = str(text or "").split()
+        if len(request) not in (2, 3):
+            return None
+        try:
+            requested_pid = int(request[0])
+            if len(request) == 3:
+                revision = int(request[1])
+                visible_value = int(request[2])
+            else:
+                revision = time.monotonic_ns()
+                visible_value = int(request[1])
+        except ValueError:
+            return None
+        if requested_pid != os.getpid() or visible_value not in (0, 1):
+            return None
+        return revision, bool(visible_value)
+
+    def _openxr_controls_worker(self) -> None:
+        while not self._openxr_controls_stop.is_set():
+            request_path = str(
+                os.environ.get("D2S_OPENXR_CONTROLS_REQUEST_FILE", "") or ""
+            ).strip()
+            if not request_path:
+                self._openxr_controls_stop.wait(0.1)
+                continue
+            request_file = Path(request_path)
+            claimed_path = request_file.with_name(
+                f"{request_file.name}.{os.getpid()}.{time.monotonic_ns()}.processing"
+            )
+            try:
+                os.replace(request_file, claimed_path)
+            except OSError:
+                self._openxr_controls_stop.wait(0.1)
+                continue
+            try:
+                text = claimed_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                text = ""
+            finally:
+                try:
+                    claimed_path.unlink()
+                except OSError:
+                    pass
+            parsed = self._parse_openxr_controls_request(text)
+            if parsed is not None:
+                with self._openxr_controls_lock:
+                    self._openxr_controls_commands.append(parsed)
+            self._openxr_controls_stop.wait(0.1)
+
+    def _start_openxr_controls_worker(self) -> None:
+        thread = self._openxr_controls_thread
+        if thread is not None and thread.is_alive():
+            return
+        self._openxr_controls_stop.clear()
+        self._openxr_controls_thread = threading.Thread(
+            target=self._openxr_controls_worker,
+            name="openxr-controls",
+            daemon=True,
+        )
+        self._openxr_controls_thread.start()
+
+    def _apply_openxr_controls_request(self, revision: int, visible: bool) -> None:
+        last_revision = int(getattr(self, "_openxr_controls_request_revision", 0))
+        if revision <= last_revision:
+            return
+        self._openxr_controls_request_revision = revision
+        if visible and self._desktop_settings_window is None:
+            self._ensure_desktop_settings_window()
+        window = self._desktop_settings_window
+        if window is None:
+            print(
+                f"[D2S_OPENXR_CONTROLS] visible=0 revision={revision}",
+                flush=True,
+            )
+            return
+        if visible:
+            self._publish_desktop_settings_snapshot(force=True)
+        if not window.set_panel_visible(visible, revision=revision):
+            print(
+                f"[D2S_OPENXR_CONTROLS] visible=0 revision={revision}",
+                flush=True,
+            )
+
     def _pump_main_gui_openxr_controls_request(self) -> None:
+        if self._openxr_controls_async:
+            self._start_openxr_controls_worker()
+            with self._openxr_controls_lock:
+                commands = tuple(self._openxr_controls_commands)
+                self._openxr_controls_commands.clear()
+            for revision, visible in commands:
+                self._apply_openxr_controls_request(revision, visible)
+            return
         request_path = str(
             os.environ.get("D2S_OPENXR_CONTROLS_REQUEST_FILE", "") or ""
         ).strip()
@@ -5978,50 +6365,17 @@ class OpenXrVulkanPresenter(
         except OSError:
             return
         try:
-            request = claimed_path.read_text(encoding="utf-8").split()
+            text = claimed_path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
-            return
+            text = ""
         finally:
             try:
                 claimed_path.unlink()
             except OSError:
                 pass
-        if len(request) not in (2, 3):
-            return
-        try:
-            requested_pid = int(request[0])
-            if len(request) == 3:
-                revision = int(request[1])
-                visible_value = int(request[2])
-            else:
-                revision = time.monotonic_ns()
-                visible_value = int(request[1])
-        except ValueError:
-            return
-        if requested_pid != os.getpid() or visible_value not in (0, 1):
-            return
-        last_revision = int(getattr(self, "_openxr_controls_request_revision", 0))
-        if revision <= last_revision:
-            return
-        self._openxr_controls_request_revision = revision
-
-        visible = bool(visible_value)
-        if visible and self._desktop_settings_window is None:
-            self._ensure_desktop_settings_window()
-        window = self._desktop_settings_window
-        if window is None:
-            print(
-                f"[D2S_OPENXR_CONTROLS] visible=0 revision={revision}",
-                flush=True,
-            )
-            return
-        if visible:
-            self._publish_desktop_settings_snapshot(force=True)
-        if not window.set_panel_visible(visible, revision=revision):
-            print(
-                f"[D2S_OPENXR_CONTROLS] visible=0 revision={revision}",
-                flush=True,
-            )
+        parsed = self._parse_openxr_controls_request(text)
+        if parsed is not None:
+            self._apply_openxr_controls_request(*parsed)
 
     def _desktop_settings_snapshot(self) -> dict[str, Any]:
         self._refresh_settings_menu_values()
@@ -6618,6 +6972,54 @@ class OpenXrVulkanPresenter(
                 self._media_overlay_scroll_next_at = 0.0
         self._media_overlay_hover = hover_key
         return consumed
+
+    def _laser_beam_texture(self):
+        phase = int(((self._frame_now * 0.4) % 1.0) * 24.0) / 24.0
+        key = ("legacy_laser_beam", 64, 512, phase)
+        rgba = self._tool_quad_texture_cache.get("laser_beam")
+        if rgba is None or self._tool_quad_texture_keys.get("laser_beam") != key:
+            rgba = build_laser_rgba(64, 512, phase=phase)
+            self._tool_quad_texture_cache["laser_beam"] = rgba
+            self._tool_quad_texture_keys["laser_beam"] = key
+        return rgba
+
+    def _laser_beam_overlay_specs(self, rgba):
+        """Return controller beams as quads above screen and menu layers."""
+        if self._controller_input_disabled:
+            return []
+        specs = []
+        for hand in (0, 1):
+            model = self._projection_laser_model(hand)
+            if model is None:
+                continue
+            right = np.asarray(model[:3, 0], dtype=np.float64)
+            forward = np.asarray(model[:3, 1], dtype=np.float64)
+            normal = np.asarray(model[:3, 2], dtype=np.float64)
+            width_half = float(np.linalg.norm(right))
+            length = float(np.linalg.norm(forward))
+            normal_len = float(np.linalg.norm(normal))
+            if min(width_half, length, normal_len) <= 1e-8:
+                continue
+            right /= width_half
+            forward /= length
+            normal /= normal_len
+            matrix = np.eye(4, dtype=np.float64)
+            matrix[:3, 0] = right
+            matrix[:3, 1] = forward
+            matrix[:3, 2] = normal
+            matrix[:3, 3] = (
+                np.asarray(model[:3, 3], dtype=np.float64)
+                + forward * (length * 0.5)
+            )
+            position, rotation = self._overlay_pose_from_matrix(matrix)
+            specs.append((
+                f"laser_beam_{hand}",
+                rgba,
+                position,
+                (width_half * 2.0, length),
+                rotation,
+            ))
+        return specs
 
     def _settings_menu_cursor_overlay_specs(self, rgba, head):
         """Place the standard screen cursor rings on the settings panel."""
@@ -7494,6 +7896,16 @@ class OpenXrVulkanPresenter(
         # worker thread and can otherwise enqueue another Vulkan submission
         # while teardown is destroying the adapter/device.
         self._accept_output = False
+        for stop_event, thread in (
+            (self._openxr_controls_stop, self._openxr_controls_thread),
+            (self._media_state_stop, self._media_state_thread),
+        ):
+            stop_event.set()
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=1.0)
+        self._openxr_controls_thread = None
+        self._media_state_thread = None
+        self._media_state_wakeup.set()
         thumbnail_cache = getattr(self, "_media_browser_thumbnail_cache", None)
         if thumbnail_cache is not None:
             thumbnail_cache.close()
@@ -7525,6 +7937,7 @@ class OpenXrVulkanPresenter(
             vulkan_device_lost = bool(getattr(self.vulkan, "device_lost", False))
 
         self._close_sbs_sequence_capture()
+        self._close_gpu_preview_target()
 
         # Release output-frame leases while their adapters and synchronization
         # objects are still alive.
@@ -7758,6 +8171,10 @@ class OpenXrVulkanPresenter(
         self._has_presented_frame = False
         self._last_quad_layers = []
         self._last_screen_quad_layers = []
+        self._screen_quad_reprojection_active = False
+        self._screen_quad_reprojection_frame_id = None
+        self._screen_quad_reprojection_unavailable = False
+        self._filament_semaphore_mismatch_logged = False
         self._source_frame_wait_logged = False
         self._accept_output = False
         self._filament_animation_origin = None
@@ -8397,10 +8814,7 @@ class OpenXrVulkanPresenter(
         # Cached composition layers retain raw OpenXR swapchain handles. A
         # render-scale rebuild destroys those handles, so invalidate the
         # cached layers before the next frame can submit them.
-        self._last_quad_layers = []
-        self._last_screen_quad_layers = []
-        self._screen_quad_reprojection_frame_id = None
-        self._screen_quad_reprojection_active = False
+        self._invalidate_cached_composition_layers()
         self._single_sbs_projection_active = False
         self._destroy_quad_swapchains()
         if self.filament_bridge is not None:
@@ -9068,22 +9482,22 @@ class OpenXrVulkanPresenter(
         raw = getattr(value, "value", value)
         return float(raw)
 
-    def _request_media_display_refresh_rate(self, source_period_s: float) -> None:
-        """Match high-rate media to a supported headset refresh mode."""
+    def _enumerate_display_refresh_rates(self) -> tuple[float, ...]:
         if (
             not self._display_refresh_rate_supported
             or self.session is None
-            or source_period_s <= 0.0
+            or self.xr is None
         ):
-            return
-        source_fps = 1.0 / source_period_s
-        if source_fps < 100.0:
-            return
-        xr = self.xr
+            return ()
+        now = time.monotonic()
+        if self._display_refresh_rates and now - self._display_refresh_rates_at < 5.0:
+            return self._display_refresh_rates
         try:
             rates = tuple(
                 self._openxr_float(rate)
-                for rate in xr.enumerate_display_refresh_rates_fb(self.session)
+                for rate in self.xr.enumerate_display_refresh_rates_fb(
+                    self.session
+                )
                 if self._openxr_float(rate) > 0.0
             )
         except Exception as exc:
@@ -9096,14 +9510,73 @@ class OpenXrVulkanPresenter(
                     f"{self._display_refresh_rate_error}",
                     flush=True,
                 )
+            return ()
+        self._display_refresh_rates = rates
+        self._display_refresh_rates_at = now
+        return rates
+
+    @staticmethod
+    def _display_rate_near(
+        rates: tuple[float, ...], target: float, *, tolerance: float = 0.5
+    ) -> float | None:
+        return next(
+            (rate for rate in rates if abs(rate - target) <= tolerance),
+            None,
+        )
+
+    def _select_display_refresh_rate(
+        self, source_fps: float, rates: tuple[float, ...]
+    ) -> float | None:
+        mode = str(self.config.display_refresh_mode or "auto").strip().lower()
+        explicit = {
+            "60": 60.0,
+            "60hz": 60.0,
+            "60 hz": 60.0,
+            "90": 90.0,
+            "90hz": 90.0,
+            "90 hz": 90.0,
+        }
+        if mode in explicit:
+            return self._display_rate_near(rates, explicit[mode])
+        if mode not in {"", "auto", "automatic"} or not math.isfinite(source_fps):
+            return None
+        if source_fps >= 100.0:
+            exact = self._display_rate_near(rates, 120.0)
+            if exact is not None:
+                return exact
+            candidates = [rate for rate in rates if rate <= 120.0]
+            return max(candidates) if candidates else None
+        if source_fps >= 60.0:
+            return self._display_rate_near(rates, 90.0)
+        return None
+
+    def _request_display_refresh_rate_for_source(self, source_fps: float) -> None:
+        """Select a supported panel mode without requesting a literal enum value."""
+        if (
+            not self._display_refresh_rate_supported
+            or self.session is None
+            or not math.isfinite(source_fps)
+            or source_fps <= 0.0
+        ):
             return
+        rates = self._enumerate_display_refresh_rates()
         if not rates:
             return
-        desired = 120.0 if any(abs(rate - 120.0) < 0.01 for rate in rates) else max(
-            rate for rate in rates if rate <= 120.0
-        )
+        desired = self._select_display_refresh_rate(source_fps, rates)
+        if desired is None:
+            mode = str(self.config.display_refresh_mode or "auto").strip().lower()
+            key = (mode, float(source_fps))
+            if mode not in {"", "auto", "automatic"} and key not in self._display_refresh_unsupported_logged:
+                self._display_refresh_unsupported_logged.add(key)
+                print(
+                    "[OpenXRViewer] Requested display refresh mode is not "
+                    f"supported: mode={mode} rates={rates}",
+                    flush=True,
+                )
+            return
         if abs(self._display_refresh_rate_requested - desired) < 0.01:
             return
+        xr = self.xr
         try:
             previous = self._openxr_float(xr.get_display_refresh_rate_fb(self.session))
         except Exception:
@@ -9126,11 +9599,17 @@ class OpenXrVulkanPresenter(
             self._display_period_s = 1.0 / float(actual)
         self._display_refresh_rate_error = ""
         print(
-            "[OpenXRViewer] Media display refresh rate: "
-            f"source={source_fps:.2f}fps previous={previous:.1f} "
-            f"requested={desired:.1f} actual={actual:.1f} supported={rates}",
+            "[OpenXRViewer] Display refresh rate: "
+            f"mode={self.config.display_refresh_mode} source={source_fps:.2f}fps "
+            f"previous={previous:.1f} requested={desired:.1f} "
+            f"actual={actual:.1f} supported={rates}",
             flush=True,
         )
+
+    def _request_media_display_refresh_rate(self, source_period_s: float) -> None:
+        if source_period_s <= 0.0:
+            return
+        self._request_display_refresh_rate_for_source(1.0 / source_period_s)
 
     def _accept_output_source_order(self, frame: VulkanStereoOutputFrame) -> bool:
         """Discard duplicate or out-of-order media results before presentation."""
@@ -10253,6 +10732,7 @@ class OpenXrVulkanPresenter(
         filament_wait_semaphores: list[Any] | tuple[Any, ...] = (),
         filament_hdr_sources: list[Any] | tuple[Any, ...] = (),
         controller_underlay: bool = False,
+        skip_screen: bool = False,
     ) -> int:
         if self.vulkan is None or len(acquired_images) not in {1, 2}:
             raise RuntimeError("Vulkan Projection Composer has no valid targets")
@@ -10375,21 +10855,36 @@ class OpenXrVulkanPresenter(
             self._vulkan_projection_quality_chain_requested
             and self._rocm_projection_quality_chain_enabled
             and plan is not None
+            and not skip_screen
             and not bool((frame.metadata or {}).get("output_quality_applied", 0))
         )
         projection_draws = []
         source_crop_uv = self._screen_crop_uv()
         glow_source = (frame.metadata or {}).get("glow_vulkan_image")
-        glow_state = self._projection_glow_state()
+        glow_state = (
+            None if self._quad_glow_active else self._projection_glow_state()
+        )
+        if glow_source is not None:
+            self._last_vulkan_glow_source = glow_source
+        elif self._last_vulkan_glow_source is not None:
+            # A cached frame can be resubmitted without metadata from the
+            # producer. The current Glow slot is still valid until the next
+            # compute publish; reuse it instead of dropping Glow for one frame.
+            glow_source = self._last_vulkan_glow_source
+            if self._on_breakdown_inc is not None:
+                self._on_breakdown_inc(
+                    "openxr_vulkan_composer_glow_source_fallback", 1
+                )
+        if self._on_breakdown_inc is not None:
+            if glow_source is None:
+                self._on_breakdown_inc("openxr_vulkan_composer_glow_source_missing", 1)
+            if glow_state is None:
+                self._on_breakdown_inc("openxr_vulkan_composer_glow_state_missing", 1)
         controller_proxy_params = self._projection_controller_proxy_params()
         for eye_index, source in enumerate(source_inputs):
-            source_prepare_started = time.perf_counter()
-            wait_semaphore = prepare_source(frame.frame_id, eye_index)
-            if self._on_breakdown_add_time is not None:
-                self._on_breakdown_add_time(
-                    "openxr_vulkan_composer_source_prepare",
-                    time.perf_counter() - source_prepare_started,
-                )
+            # The screen Quad copy already owns the source image. Re-preparing
+            # it here would signal the same external semaphore twice.
+            wait_semaphore = None if skip_screen else prepare_source(frame.frame_id, eye_index)
             draw_prepare_started = time.perf_counter()
             target_eye, image_index, array_layer, target_rect = (
                 self._projection_target_for_eye(
@@ -10535,6 +11030,7 @@ class OpenXrVulkanPresenter(
                 self._last_vulkan_projection_glow_error = None
                 if self._on_breakdown_inc is not None:
                     self._on_breakdown_inc("openxr_vulkan_composer_glow", 1)
+                    self._on_breakdown_inc("openxr_vulkan_composer_glow_draw", 1)
                 if os.environ.get("D2S_GLOW_DIAGNOSTIC"):
                     print(
                         "[OpenXRViewer] Glow draw: surround pass executed "
@@ -10543,6 +11039,8 @@ class OpenXrVulkanPresenter(
                     )
             except Exception as exc:
                 glow_error = (type(exc).__name__, str(exc))
+                if self._on_breakdown_inc is not None:
+                    self._on_breakdown_inc("openxr_vulkan_composer_glow_skip", 1)
                 if glow_error != self._last_vulkan_projection_glow_error:
                     self._last_vulkan_projection_glow_error = glow_error
                     print(
@@ -10567,6 +11065,7 @@ class OpenXrVulkanPresenter(
                 self._last_vulkan_projection_glow_error = None
                 if self._on_breakdown_inc is not None:
                     self._on_breakdown_inc("openxr_vulkan_composer_glow", 1)
+                    self._on_breakdown_inc("openxr_vulkan_composer_glow_draw", 1)
                 if os.environ.get("D2S_GLOW_DIAGNOSTIC"):
                     print(
                         "[OpenXRViewer] Glow draw: glow/veil pass executed "
@@ -10575,6 +11074,8 @@ class OpenXrVulkanPresenter(
                     )
             except Exception as exc:
                 glow_error = (type(exc).__name__, str(exc))
+                if self._on_breakdown_inc is not None:
+                    self._on_breakdown_inc("openxr_vulkan_composer_glow_skip", 1)
                 if glow_error != self._last_vulkan_projection_glow_error:
                     self._last_vulkan_projection_glow_error = glow_error
                     print(
@@ -10620,6 +11121,7 @@ class OpenXrVulkanPresenter(
         if timeline is None:
             timeline = self._vulkan_projection_screen_pass.submit_stereo(
                 projection_draws,
+                skip_screen=skip_screen,
                 load_target=bool(
                     surround_active
                     or filament_hdr_timeline
@@ -10764,6 +11266,8 @@ class OpenXrVulkanPresenter(
                     source_access_mask=int(state.access_mask),
                     source_stage_mask=int(state.stage_mask),
                 )
+        if isinstance(frame, VulkanStereoOutputFrame):
+            frame.metadata["_vulkan_projection_completion_timeline"] = int(timeline)
         return int(timeline)
 
     def _try_enable_filament_multiview(self, bridge: Any) -> bool:
@@ -12163,6 +12667,10 @@ class OpenXrVulkanPresenter(
             self._profile_space_calibration_pass += 1
             self._profile_space_applied = self._profile_space_calibration_pass >= 2
         self._profile_initial_head = raw_head
+        # Cached composition layers capture the old XrSpace. Invalidate them
+        # before destroying it so recenter/seat calibration cannot submit a
+        # stale handle on the next xrEndFrame call.
+        self._invalidate_cached_composition_layers()
         if old_space is not None:
             try:
                 self.xr.destroy_space(old_space)
@@ -12401,6 +12909,600 @@ class OpenXrVulkanPresenter(
             if host is not None:
                 host.close()
         return wait_for_timeline
+
+    def _gpu_preview_image_view(self, resource: VulkanImageResource) -> VulkanImageResource:
+        view = getattr(resource, "view", None)
+        if view is not None:
+            return resource
+        key = id(resource)
+        existing = self._gpu_preview_view_resources.get(key)
+        if existing is not None and existing.image is resource.image:
+            return existing
+        vk = self.vulkan.vk
+        view = vk.vkCreateImageView(
+            self.vulkan.device,
+            vk.VkImageViewCreateInfo(
+                sType=vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                image=resource.image,
+                viewType=vk.VK_IMAGE_VIEW_TYPE_2D,
+                format=resource.format,
+                subresourceRange=vk.VkImageSubresourceRange(
+                    aspectMask=vk.VK_IMAGE_ASPECT_COLOR_BIT,
+                    baseMipLevel=0,
+                    levelCount=1,
+                    baseArrayLayer=0,
+                    layerCount=1,
+                ),
+            ),
+            None,
+        )
+        proxy = replace(resource, view=view)
+        self._gpu_preview_view_resources[key] = proxy
+        self._gpu_preview_created_views.append((proxy, view))
+        return proxy
+
+    def _close_gpu_preview_target(self) -> None:
+        # Image views created for the overlay pass are owned here and must be
+        # destroyed before their backing images.
+        if (
+            self.vulkan is not None
+            and getattr(self.vulkan, "device", None) is not None
+            and self._gpu_preview_created_views
+        ):
+            for _resource, view in self._gpu_preview_created_views:
+                try:
+                    self.vulkan.vk.vkDestroyImageView(
+                        self.vulkan.device, view, None
+                    )
+                except Exception:
+                    pass
+        self._gpu_preview_created_views.clear()
+        self._gpu_preview_view_resources.clear()
+
+        importer = self._gpu_preview_importer
+        if importer is not None:
+            try:
+                importer.close()
+            except Exception:
+                pass
+        self._gpu_preview_importer = None
+
+        for semaphore in self._gpu_preview_semaphores:
+            try:
+                semaphore.close()
+            except Exception:
+                pass
+        self._gpu_preview_semaphores.clear()
+        for image in self._gpu_preview_images:
+            try:
+                image.close()
+            except Exception:
+                pass
+        self._gpu_preview_images.clear()
+        for image in self._gpu_preview_scene_images:
+            try:
+                image.close()
+            except Exception:
+                pass
+        self._gpu_preview_scene_images.clear()
+        self._gpu_preview_scene_size = None
+
+        self._gpu_preview_tensors.clear()
+        self._gpu_preview_ready_events.clear()
+        self._gpu_preview_release_events.clear()
+        self._gpu_preview_slot_used.clear()
+        self._gpu_preview_slot = 0
+        self._gpu_preview_timeline_values.clear()
+        self._gpu_preview_size = None
+        self._gpu_preview_format = None
+
+    def _ensure_gpu_preview_target(
+        self,
+        width: int,
+        height: int,
+        format_value: int,
+        scene_width: int,
+        scene_height: int,
+    ) -> bool:
+        width, height, format_value = int(width), int(height), int(format_value)
+        scene_size = (int(scene_width), int(scene_height))
+        if (
+            len(self._gpu_preview_images) == self._gpu_preview_slot_count
+            and len(self._gpu_preview_scene_images) == self._gpu_preview_slot_count
+            and self._gpu_preview_size == (width, height)
+            and self._gpu_preview_scene_size == scene_size
+            and self._gpu_preview_format == format_value
+        ):
+            return True
+        self._close_gpu_preview_target()
+        if self.vulkan is None:
+            return False
+        self._gpu_preview_images = []
+        self._gpu_preview_scene_images = []
+        self._gpu_preview_semaphores = []
+        self._gpu_preview_timeline_values = []
+        self._gpu_preview_scene_size = scene_size
+        try:
+            import torch
+            from viewer.cuda_vulkan_interop import (
+                CudaVulkanImageImporter,
+                bind_cuda_device_for_luid,
+            )
+
+            adapter_luid = int(
+                getattr(getattr(self.vulkan, "device_info", None), "adapter_luid", 0)
+                or 0
+            )
+            bind_cuda_device_for_luid(adapter_luid)
+            usage = (
+                self.vulkan.vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                | self.vulkan.vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                | self.vulkan.vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                | self.vulkan.vk.VK_IMAGE_USAGE_SAMPLED_BIT
+            )
+            importer = CudaVulkanImageImporter()
+            self._gpu_preview_importer = importer
+            for slot in range(self._gpu_preview_slot_count):
+                scene_image = VulkanTransientImage(
+                    self.vulkan,
+                    scene_size[0],
+                    scene_size[1],
+                    format=format_value,
+                    label=f"openxr-gpu-preview-scene-{slot}",
+                )
+                self._gpu_preview_scene_images.append(scene_image)
+                image = VulkanExportableImage(
+                    self.vulkan,
+                    width,
+                    height,
+                    label=f"openxr-gpu-preview-{slot}",
+                    format=format_value,
+                    usage=usage,
+                )
+                self._gpu_preview_images.append(image)
+                semaphore = VulkanExportableSemaphore(
+                    self.vulkan,
+                    label=f"openxr-gpu-preview-ready-{slot}",
+                    timeline=True,
+                )
+                self._gpu_preview_semaphores.append(semaphore)
+                self._gpu_preview_timeline_values.append(0)
+                importer.register_slot(image)
+                importer.register_semaphore(semaphore)
+
+            self._gpu_preview_tensors = [
+                torch.empty(
+                    (height, width, 4), dtype=torch.uint8, device="cuda"
+                )
+                for _ in range(self._gpu_preview_slot_count)
+            ]
+            self._gpu_preview_ready_events = [
+                torch.cuda.Event() for _ in range(self._gpu_preview_slot_count)
+            ]
+            self._gpu_preview_release_events = [
+                torch.cuda.Event() for _ in range(self._gpu_preview_slot_count)
+            ]
+            self._gpu_preview_slot_used = [False] * self._gpu_preview_slot_count
+            self._gpu_preview_size = (width, height)
+            self._gpu_preview_format = format_value
+            return True
+        except Exception as exc:
+            self._close_gpu_preview_target()
+            if not self._gpu_preview_unavailable_logged:
+                self._gpu_preview_unavailable_logged = True
+                print(
+                    "[OpenXRViewer] GPU preview unavailable; preview disabled: "
+                    f"{type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+            return False
+
+    def _preview_world_quad_push_constants(
+        self,
+        view: Any,
+        position: tuple[float, float, float],
+        size: tuple[float, float],
+        rotation: tuple[float, ...],
+    ) -> bytes:
+        view_projection = (
+            _fov_to_proj_mat4_d3d(
+                view.fov,
+                near=self._profile_near_plane,
+                far=self._profile_far_plane,
+            )
+            @ _pose_to_view_mat4(view.pose)
+        ).astype(np.float32)
+        view_projection[1, :] *= -1.0
+        model = _quat_xyzw_to_mat4(rotation).astype(np.float32)
+        values = np.concatenate(
+            (
+                view_projection.reshape(-1, order="F"),
+                np.asarray((*position, 0.0), dtype=np.float32),
+                np.asarray((*model[:3, 0], 0.0), dtype=np.float32),
+                np.asarray((*model[:3, 1], 0.0), dtype=np.float32),
+                np.asarray(
+                    (
+                        float(size[0]) * 0.5,
+                        float(size[1]) * 0.5,
+                        0.0,
+                        0.0,
+                    ),
+                    dtype=np.float32,
+                ),
+            )
+        ).astype("<f4", copy=False)
+        if values.size != 32 or not np.all(np.isfinite(values)):
+            raise ValueError("preview Quad transform is invalid")
+        return values.tobytes()
+
+    def _preview_curved_fps_segments(
+        self,
+        position: tuple[float, float, float],
+        size: tuple[float, float],
+        rotation: tuple[float, ...],
+        texture_width: int,
+    ) -> list[tuple[tuple[float, float, float], tuple[float, float], tuple[float, ...], tuple[float, float, float, float]]]:
+        """Mirror the headset's tangent-segment FPS panel on a cylinder."""
+        if not self._screen_curved or texture_width <= 0:
+            return []
+        screen = self._effective_filament_screen()
+        if screen is None:
+            return []
+        screen_position, screen_width, _screen_height, _screen_rotation = screen
+        half_angle = self._effective_screen_curve_half_angle()
+        panel_width, panel_height = (float(value) for value in size)
+        if (
+            half_angle <= 1e-6
+            or screen_width <= 0.0
+            or panel_width <= 0.0
+            or panel_height <= 0.0
+        ):
+            return []
+        radius = float(screen_width) / (2.0 * half_angle)
+        total_angle = min(panel_width / radius, 2.0 * half_angle)
+        if not math.isfinite(radius) or not math.isfinite(total_angle) or total_angle <= 1e-6:
+            return []
+        segment_count = max(4, min(8, int(math.ceil(total_angle / 0.08))))
+        screen_pose = self._filament_screen_pose_mat4()
+        local_position = screen_pose[:3, :3].T @ (
+            np.asarray(position, dtype=np.float64) - screen_pose[:3, 3]
+        )
+        theta_center = float(local_position[0]) / radius
+        theta_start = max(
+            -half_angle,
+            min(half_angle - total_angle, theta_center - total_angle / 2.0),
+        )
+        segments = []
+        for index in range(segment_count):
+            x0 = index * texture_width // segment_count
+            x1 = (index + 1) * texture_width // segment_count
+            if x1 <= x0:
+                continue
+            theta0 = theta_start + total_angle * (x0 / texture_width)
+            theta1 = theta_start + total_angle * (x1 / texture_width)
+            delta = theta1 - theta0
+            theta = (theta0 + theta1) / 2.0
+            tangent = np.asarray(
+                (math.cos(theta), 0.0, math.sin(theta)), dtype=np.float64
+            )
+            up = np.asarray((0.0, 1.0, 0.0), dtype=np.float64)
+            normal = np.cross(tangent, up)
+            sagitta = radius * (1.0 - math.cos(delta / 2.0))
+            local_midpoint = np.asarray(
+                (
+                    radius * math.sin(theta),
+                    float(local_position[1]),
+                    radius * (1.0 - math.cos(theta)),
+                ),
+                dtype=np.float64,
+            ) + normal * (sagitta + 0.003)
+            pose_matrix = np.eye(4, dtype=np.float64)
+            pose_matrix[:3, :3] = screen_pose[:3, :3] @ np.column_stack(
+                (tangent, up, normal)
+            )
+            pose_matrix[:3, 3] = (
+                np.asarray(screen_position, dtype=np.float64)
+                + screen_pose[:3, :3] @ local_midpoint
+            )
+            segment_position, segment_rotation = self._overlay_pose_from_matrix(
+                pose_matrix
+            )
+            segment_width = 2.0 * radius * math.sin(delta / 2.0)
+            segments.append(
+                (
+                    segment_position,
+                    (segment_width, panel_height),
+                    segment_rotation,
+                    (x0 / texture_width, 0.0, (x1 - x0) / texture_width, 1.0),
+                )
+            )
+        return segments
+
+    def _release_gpu_preview_item(self, item: Any) -> None:
+        """Retire a preview item that will never reach the desktop consumer."""
+        event = getattr(item, "viewer_release_event", None)
+        if event is None:
+            return
+        try:
+            import torch
+
+            tensor = getattr(item, "viewer_frame_cuda", None)
+            stream = torch.cuda.current_stream(
+                device=getattr(tensor, "device", None)
+            )
+            event.record(stream)
+        except Exception:
+            pass
+
+    def _submit_gpu_left_eye_preview(
+        self,
+        frame: VulkanStereoOutputFrame,
+        projection_resource: VulkanImageResource,
+        views: list[Any],
+        completion_timeline: int,
+        *,
+        screen_in_projection: bool,
+    ) -> None:
+        preview_queue = self._preview_queue
+        if (
+            preview_queue is None
+            or self._preview_interval_s <= 0.0
+            or not views
+            or self.vulkan is None
+            or self._vulkan_projection_screen_pass is None
+            or self._gpu_preview_unavailable_logged
+        ):
+            return
+        now = time.perf_counter()
+        if now - self._preview_last_submit < self._preview_interval_s:
+            return
+        projection_width = int(projection_resource.width)
+        projection_height = int(projection_resource.height)
+        projection_crop = _sixteen_by_nine_source_rect(
+            projection_width, projection_height
+        )
+        crop_width = projection_crop[2] - projection_crop[0]
+        preview_width = max(2, min(int(self._preview_max_side), int(crop_width)))
+        preview_height = max(2, int(round(preview_width * 9.0 / 16.0)))
+        scene_width = preview_width
+        scene_height = max(
+            2, int(round(preview_width * projection_height / max(projection_width, 1)))
+        )
+        format_value = int(self.swapchain_format or projection_resource.format)
+        if not self._ensure_gpu_preview_target(
+            preview_width,
+            preview_height,
+            format_value,
+            scene_width,
+            scene_height,
+        ):
+            return
+        if (
+            len(self._gpu_preview_images) != self._gpu_preview_slot_count
+            or len(self._gpu_preview_scene_images) != self._gpu_preview_slot_count
+            or len(self._gpu_preview_semaphores) != self._gpu_preview_slot_count
+            or self._gpu_preview_importer is None
+        ):
+            return
+        slot = -1
+        for offset in range(len(self._gpu_preview_tensors)):
+            candidate = (self._gpu_preview_slot + offset) % len(
+                self._gpu_preview_tensors
+            )
+            if not self._gpu_preview_slot_used[candidate] or bool(
+                self._gpu_preview_release_events[candidate].query()
+            ):
+                slot = candidate
+                break
+        if slot < 0:
+            return
+        self._gpu_preview_slot = (slot + 1) % len(self._gpu_preview_tensors)
+        preview_image = self._gpu_preview_images[slot]
+        scene_image = self._gpu_preview_scene_images[slot]
+        preview_semaphore = self._gpu_preview_semaphores[slot]
+        if preview_image.resource is None or scene_image.resource is None:
+            return
+        scene_copy_timeline = int(
+            self.vulkan.copy_image(
+                projection_resource,
+                scene_image.resource,
+                wait_for_timeline=int(completion_timeline) or None,
+                resize=True,
+                filter_mode=self.vulkan.vk.VK_FILTER_LINEAR,
+            )
+        )
+        overlay_draws: list[dict[str, Any]] = []
+        if not screen_in_projection and isinstance(frame.left_eye, VulkanImageResource):
+            screen_source = self._gpu_preview_image_view(frame.left_eye)
+            overlay_draws.append(
+                {
+                    "source": screen_source,
+                    "push_constants": self._projection_screen_push_constants(views[0]),
+                    "source_crop_uv": (0.0, 0.0, 1.0, 1.0),
+                }
+            )
+        for spec in self._last_tool_quad_preview_specs:
+            if len(spec) < 7:
+                continue
+            source = spec[5]
+            content_size = spec[6]
+            if source is None or content_size is None:
+                continue
+            content_width = int(content_size[0])
+            content_height = int(content_size[1])
+            source_width = int(getattr(source, "width", 0))
+            source_height = int(getattr(source, "height", 0))
+            if min(content_width, content_height, source_width, source_height) <= 0:
+                continue
+            preview_source = self._gpu_preview_image_view(source)
+            if str(spec[0]) == "screen_fps":
+                segments = self._preview_curved_fps_segments(
+                    tuple(float(value) for value in spec[2]),
+                    (float(spec[3][0]), float(spec[3][1])),
+                    tuple(float(value) for value in spec[4]),
+                    content_width,
+                )
+                if segments:
+                    for segment_position, segment_size, segment_rotation, crop_uv in segments:
+                        overlay_draws.append(
+                            {
+                                "source": preview_source,
+                                "push_constants": self._preview_world_quad_push_constants(
+                                    views[0],
+                                    segment_position,
+                                    segment_size,
+                                    segment_rotation,
+                                ),
+                                "source_crop_uv": (
+                                    crop_uv[0] * content_width / source_width,
+                                    crop_uv[1] * content_height / source_height,
+                                    crop_uv[2] * content_width / source_width,
+                                    crop_uv[3] * content_height / source_height,
+                                ),
+                            }
+                        )
+                    continue
+            overlay_draws.append(
+                {
+                    "source": preview_source,
+                    "push_constants": self._preview_world_quad_push_constants(
+                        views[0],
+                        tuple(float(value) for value in spec[2]),
+                        (float(spec[3][0]), float(spec[3][1])),
+                        tuple(float(value) for value in spec[4]),
+                    ),
+                    "source_crop_uv": (
+                        0.0,
+                        0.0,
+                        content_width / source_width,
+                        content_height / source_height,
+                    ),
+                }
+            )
+        if _env_flag("D2S_OPENXR_PREVIEW_DEBUG", default=False):
+            print(
+                "[OpenXRViewer] GPU preview overlay diagnostics: "
+                f"screen_in_projection={screen_in_projection} "
+                f"draws={len(overlay_draws)} "
+                f"specs={[(str(spec[0]), tuple(spec[3])) for spec in self._last_tool_quad_preview_specs]}",
+                flush=True,
+            )
+        self._gpu_preview_timeline_values[slot] += 1
+        signal_value = int(self._gpu_preview_timeline_values[slot])
+        if overlay_draws:
+            overlay_timeline = int(
+                self._vulkan_projection_screen_pass.submit_overlay_quads(
+                    scene_image.resource,
+                    overlay_draws,
+                    wait_for_timeline=scene_copy_timeline,
+                )
+            )
+        else:
+            overlay_timeline = scene_copy_timeline
+
+        # The desktop window is 16:9, but the OpenXR eye target is taller.
+        # Render the world-space overlays in the eye's full aspect first, then
+        # crop/scale the finished scene. Cropping the background first made
+        # the screen layer appear displaced relative to its true pose.
+        final_crop = _sixteen_by_nine_source_rect(scene_width, scene_height)
+        timeline = int(
+            self.vulkan.copy_image(
+                scene_image.resource,
+                preview_image.resource,
+                wait_for_timeline=overlay_timeline,
+                resize=True,
+                filter_mode=self.vulkan.vk.VK_FILTER_LINEAR,
+                source_rect=final_crop,
+                destination_rect=(0, 0, preview_width, preview_height),
+                signal_semaphore=preview_semaphore.semaphore,
+                signal_semaphore_value=signal_value,
+            )
+        )
+        try:
+            import torch
+
+            stream = torch.cuda.current_stream(
+                device=self._gpu_preview_tensors[slot].device
+            )
+            self._gpu_preview_importer.wait_semaphore(
+                preview_semaphore,
+                value=signal_value,
+                stream=int(stream.cuda_stream),
+            )
+            self._gpu_preview_importer.copy_tensor_from_vulkan(
+                preview_image,
+                self._gpu_preview_tensors[slot],
+                stream=int(stream.cuda_stream),
+            )
+            self._gpu_preview_ready_events[slot].record(stream)
+            self._gpu_preview_slot_used[slot] = True
+            item = (
+                SimpleNamespace(
+                    viewer_frame_cuda=self._gpu_preview_tensors[slot],
+                    viewer_ready_event=self._gpu_preview_ready_events[slot],
+                    viewer_release_event=self._gpu_preview_release_events[slot],
+                    viewer_gpu_slot=slot,
+                    debug_info={
+                        "preview_source": "openxr_gpu_left_eye",
+                        "preview_size": (preview_width, preview_height),
+                        "preview_gpu_timeline": int(timeline),
+                        "preview_gpu_slot": int(slot),
+                    },
+                ),
+                now,
+            )
+            try:
+                preview_queue.put_nowait(item)
+            except queue.Full:
+                # Never release a slot merely because its queue entry was
+                # dropped. The release event is the sole ownership proof that
+                # the consumer is done with that CUDA image.
+                try:
+                    previous, _started = preview_queue.get_nowait()
+                    self._release_gpu_preview_item(previous)
+                except queue.Empty:
+                    pass
+                try:
+                    preview_queue.put_nowait(item)
+                except queue.Full:
+                    self._release_gpu_preview_item(item)
+            self._preview_last_submit = now
+        except Exception as exc:
+            # Keep the slot marked used until its event has actually retired;
+            # recording the event here also covers a failed queue handoff.
+            try:
+                self._gpu_preview_release_events[slot].record(
+                    torch.cuda.current_stream(
+                        device=self._gpu_preview_tensors[slot].device
+                    )
+                )
+            except Exception:
+                pass
+            if not self._preview_error_logged:
+                self._preview_error_logged = True
+                print(
+                    "[OpenXRViewer] GPU preview submission failed: "
+                    f"{type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+
+    def _submit_xr_left_eye_preview(
+        self,
+        frame: VulkanStereoOutputFrame,
+        projection_resource: VulkanImageResource,
+        views: list[Any],
+        completion_timeline: int,
+        *,
+        screen_in_projection: bool,
+    ) -> None:
+        """Submit the final XR left eye through the GPU-only preview path."""
+        self._submit_gpu_left_eye_preview(
+            frame,
+            projection_resource,
+            views,
+            completion_timeline,
+            screen_in_projection=screen_in_projection,
+        )
 
     def _advance_filament_multiview_layer_readback(self) -> bool:
         """Delay diagnostic capture until Filament has compiled and rendered materials."""
@@ -12641,7 +13743,23 @@ class OpenXrVulkanPresenter(
         return completion_timeline
 
     def _can_skip_filament_background(self) -> bool:
-        """Composer can clear an empty dark room before the controller-only pass."""
+        """Return whether the stable empty dark-room path is safe.
+
+        The Quad screen owns the picture. When the selected profile has no
+        environment geometry, panorama or passthrough, the Projection layer
+        still needs a stable clear for controllers, laser, Glow and tool quads,
+        but it does not need a full Filament environment pass. The decision is
+        only made after the Quad has an active layer set, so a failed Quad
+        session keeps the full fallback instead of alternating composition
+        paths from frame to frame.
+        """
+        if self._screen_quad_reprojection_requested and not (
+            self._screen_quad_reprojection_active
+            or self._last_screen_quad_layers
+        ):
+            # The first Quad frames keep the validated full background until
+            # the screen has successfully published its eye layers.
+            return False
         profile_allows_skip = (
             not self.config.filament_profile_path
             or bool(self._filament_profile_data.get("dark_room_background", False))
@@ -12871,6 +13989,7 @@ class OpenXrVulkanPresenter(
         filament_composer_wait_semaphores: list[Any] = []
         filament_composer_rendered = False
         render_succeeded = False
+        screen_quad_rendered_early = False
         self._vulkan_projection_composer_active = False
         self._screen_quad_reprojection_active = False
         composer_frame = (
@@ -12887,15 +14006,23 @@ class OpenXrVulkanPresenter(
             self._vulkan_projection_composer_requested
             and isinstance(composer_frame, VulkanStereoOutputFrame)
         )
+        controller_depth_overlay = self._controller_overlay_requires_projection_screen()
         use_screen_quad_reprojection = bool(
             self._screen_quad_reprojection_requested
+            and not controller_depth_overlay
             and (
                 self._can_use_screen_quad_reprojection(composer_frame)
                 or bool(self._last_screen_quad_layers)
             )
         )
-        if use_screen_quad_reprojection:
-            use_vulkan_projection_composer = False
+        if controller_depth_overlay and not self._controller_depth_composition_logged:
+            self._controller_depth_composition_logged = True
+            print(
+                "[OpenXRViewer] Controller depth composition active: "
+                "screen=projection controllers=projection-screen-depth",
+                flush=True,
+            )
+        skip_projection_screen = False
         filament_queue_lock = getattr(self.vulkan, "_lock", None)
         filament_queue_locked = False
         filament_state_prepared = False
@@ -12946,6 +14073,66 @@ class OpenXrVulkanPresenter(
             )
             filament_state_prepared = True
 
+        # Render the Quad before acquiring a Projection image. For a flat
+        # dark-room scene with no tracked controllers, the Quad plus its
+        # dedicated Glow Quad are the complete visible scene. Avoiding the
+        # otherwise-empty Projection swapchain removes its compositor-induced
+        # release stall from the XR hot path.
+        if use_screen_quad_reprojection:
+            try:
+                if isinstance(composer_frame, VulkanStereoOutputFrame):
+                    self._apply_screen_sampling_policy(composer_frame, composition_views)
+                    self._report_screen_resolution(composition_views, composer_frame)
+                    self._render_screen_quad_reprojection(
+                        composer_frame,
+                        composition_views,
+                    )
+                else:
+                    self._reuse_screen_quad_layers()
+                screen_quad_rendered_early = True
+                if self._can_skip_projection_layer_for_quad():
+                    if self._on_breakdown_inc is not None:
+                        self._on_breakdown_inc("openxr_screen_quad_projection_skip", 1)
+                    if self._on_breakdown_inc is not None:
+                        if isinstance(composer_frame, VulkanStereoOutputFrame):
+                            replayed_static_frame = bool(
+                                composer_frame.metadata.get(
+                                    "replayed_static_frame", False
+                                )
+                            )
+                            screen_event = (
+                                "openxr_replayed_screen_frame"
+                                if replayed_static_frame
+                                else "openxr_new_screen_frame"
+                            )
+                        else:
+                            screen_event = "openxr_reused_screen_frame"
+                        self._on_breakdown_inc(screen_event, 1)
+                    if self._on_breakdown_set_latest is not None:
+                        self._on_breakdown_set_latest(
+                            "openxr_screen_quad_reprojection_requested",
+                            self._screen_quad_reprojection_requested,
+                        )
+                        self._on_breakdown_set_latest(
+                            "openxr_screen_quad_reprojection_active",
+                            self._screen_quad_reprojection_active,
+                        )
+                        self._on_breakdown_set_latest(
+                            "openxr_projection_path",
+                            "screen_quad_reprojection",
+                        )
+                    return None
+            except Exception as exc:
+                use_screen_quad_reprojection = False
+                self._screen_quad_reprojection_active = False
+                self._screen_quad_reprojection_unavailable = True
+                self._last_screen_quad_layers = []
+                if self._on_breakdown_inc is not None:
+                    self._on_breakdown_inc("openxr_screen_quad_fallback", 1)
+                self._report_screen_quad_reprojection_status(
+                    "fallback", type(exc).__name__, str(exc)
+                )
+
         try:
             # Acquire the complete stereo pair before entering either blocking
             # wait. This gives the runtime both requests up front and avoids
@@ -12980,35 +14167,40 @@ class OpenXrVulkanPresenter(
             shared_prepare_started = time.perf_counter()
             if use_vulkan_projection_composer and presentation_frame is not None:
                 sampling_frame = presentation_frame
-            self._apply_screen_sampling_policy(
-                presentation_frame,
-                views,
-            )
-            self._report_screen_resolution(views, presentation_frame)
-            if (
-                self.filament_bridge is not None
-                and not use_screen_quad_reprojection
-            ):
+            if not screen_quad_rendered_early:
+                self._apply_screen_sampling_policy(
+                    presentation_frame,
+                    views,
+                )
+                self._report_screen_resolution(views, presentation_frame)
+            if self.filament_bridge is not None:
                 prepare_filament_rendering()
             record_time("openxr_projection_shared_prepare", shared_prepare_started)
 
             if use_screen_quad_reprojection:
                 try:
-                    if isinstance(composer_frame, VulkanStereoOutputFrame):
-                        self._render_screen_quad_reprojection(composer_frame)
-                    elif not self._last_screen_quad_layers:
-                        raise RuntimeError("screen Quad cache is empty")
-                    else:
-                        self._screen_quad_reprojection_active = True
+                    if not screen_quad_rendered_early:
+                        if isinstance(composer_frame, VulkanStereoOutputFrame):
+                            self._render_screen_quad_reprojection(
+                                composer_frame,
+                                composition_views,
+                            )
+                        else:
+                            self._reuse_screen_quad_layers()
                     self._clear_projection_targets(acquired_images)
-                    render_succeeded = True
+                    skip_projection_screen = True
+                    if not use_vulkan_projection_composer and self.filament_bridge is None:
+                        render_succeeded = True
                 except Exception as exc:
                     use_screen_quad_reprojection = False
+                    skip_projection_screen = False
                     self._screen_quad_reprojection_active = False
+                    self._screen_quad_reprojection_unavailable = True
+                    self._last_screen_quad_layers = []
                     if self._on_breakdown_inc is not None:
                         self._on_breakdown_inc("openxr_screen_quad_fallback", 1)
                     self._report_screen_quad_reprojection_status(
-                        "fallback", type(exc).__name__
+                        "fallback", type(exc).__name__, str(exc)
                     )
                     use_vulkan_projection_composer = bool(
                         self._vulkan_projection_composer_requested
@@ -13113,10 +14305,14 @@ class OpenXrVulkanPresenter(
                             filament_wait_semaphores=filament_composer_wait_semaphores,
                             filament_hdr_sources=filament_hdr_sources,
                             controller_underlay=controller_underlay,
+                            skip_screen=skip_projection_screen,
                         )
                     else:
                         composer_timeline = self._render_vulkan_projection_composer(
-                            composer_frame, acquired_images, composition_views
+                            composer_frame,
+                            acquired_images,
+                            composition_views,
+                            skip_screen=skip_projection_screen,
                         )
                     # The screen submission consumes the Filament completion
                     # semaphores as a single stereo pair. Do not wait them again
@@ -13140,7 +14336,10 @@ class OpenXrVulkanPresenter(
                                 )
                             self._clear_projection_targets(acquired_images)
                             composer_timeline = self._render_vulkan_projection_composer(
-                                composer_frame, acquired_images, composition_views
+                                composer_frame,
+                                acquired_images,
+                                composition_views,
+                                skip_screen=skip_projection_screen,
                             )
                             self._vulkan_projection_composer_frame_id = int(
                                 composer_frame.frame_id
@@ -13162,6 +14361,15 @@ class OpenXrVulkanPresenter(
                     elif self._on_breakdown_inc is not None:
                         self._on_breakdown_inc("openxr_controllers_precomposed", 1)
                     composer_timeline = max(int(composer_timeline), int(overlay_timeline or 0))
+                    if acquired_images:
+                        preview_eye, preview_index = acquired_images[0]
+                        self._submit_xr_left_eye_preview(
+                            composer_frame,
+                            preview_eye.resources[preview_index],
+                            composition_views,
+                            composer_timeline,
+                            screen_in_projection=not skip_projection_screen,
+                        )
                     if skip_filament_background and self._on_breakdown_inc is not None:
                         self._on_breakdown_inc("openxr_filament_background_skipped", 1)
                     composer_frame.metadata["_vulkan_consumer_release_timeline"] = max(
@@ -13294,10 +14502,26 @@ class OpenXrVulkanPresenter(
                 or self._filament_multiview_finished_consumed
             ):
                 expected_semaphores = 0
-            if finished_semaphore_available and len(published_semaphores) != expected_semaphores:
-                raise RuntimeError(
-                    "Filament did not publish the expected render-finished semaphores"
-                )
+            if (
+                finished_semaphore_available
+                and len(published_semaphores) != expected_semaphores
+            ):
+                if not getattr(self, "_filament_semaphore_mismatch_logged", False):
+                    self._filament_semaphore_mismatch_logged = True
+                    print(
+                        "[OpenXRViewer] Filament completion semaphore mismatch: "
+                        f"published={len(published_semaphores)} expected={expected_semaphores}; "
+                        "continuing without re-waiting consumed signals",
+                        flush=True,
+                    )
+                if self._on_breakdown_inc is not None:
+                    self._on_breakdown_inc(
+                        "openxr_filament_semaphore_mismatch", 1
+                    )
+                if expected_semaphores == 0:
+                    # The Projection Composer has already consumed these
+                    # render-finished signals as wait semaphores.
+                    published_semaphores = ()
             readback_ready = self._advance_filament_multiview_layer_readback()
             readback_consumed_filament_semaphore = False
             if (
@@ -13406,7 +14630,9 @@ class OpenXrVulkanPresenter(
                         )
                     ),
                 )
+            sbs_capture_started = time.perf_counter()
             self._maybe_capture_sbs_sequence(presentation_frame)
+            record_time("openxr_sbs_capture", sbs_capture_started)
         finally:
             if (
                 not render_succeeded
@@ -13459,6 +14685,24 @@ class OpenXrVulkanPresenter(
                 filament_queue_lock.release()
                 filament_queue_locked = False
             release_started = time.perf_counter()
+            wait_before_release = os.environ.get(
+                "D2S_OPENXR_WAIT_BEFORE_SWAPCHAIN_RELEASE", "1"
+            ).strip().lower() not in {"0", "false", "off", "no"}
+            completion_timeline = 0
+            if wait_before_release and isinstance(composer_frame, VulkanStereoOutputFrame):
+                metadata = composer_frame.metadata or {}
+                completion_timeline = max(
+                    int(metadata.get("_vulkan_projection_completion_timeline", 0)),
+                    int(metadata.get("_vulkan_consumer_release_timeline", 0)),
+                )
+            wait_for_timeline = getattr(self.vulkan, "wait_for_timeline", None)
+            if completion_timeline > 0 and callable(wait_for_timeline):
+                wait_started = time.perf_counter()
+                wait_for_timeline(completion_timeline)
+                record_time(
+                    "openxr_wait_before_swapchain_release",
+                    wait_started,
+                )
             self._wait_for_media_swapchain_release(output_frame, record_time)
             for eye, _image_index in waited_images:
                 with getattr(self.vulkan, "_lock", nullcontext()):
@@ -14015,8 +15259,14 @@ class OpenXrVulkanPresenter(
         if not self._initialized:
             raise RuntimeError("OpenXrVulkanPresenter is not initialized")
 
-    def _ensure_quad_swapchains(self, width: int, height: int) -> None:
-        if self._quad_swapchain_extent == (width, height) and len(self._quad_swapchains) == 1:
+    def _ensure_quad_swapchains(
+        self,
+        width: int,
+        height: int,
+        *,
+        format_hint: int | None = None,
+    ) -> None:
+        if self._quad_swapchain_extent == (width, height) and len(self._quad_swapchains) == 2:
             return
         if self.xr is None or self.session is None or self.vulkan is None:
             return
@@ -14025,36 +15275,128 @@ class OpenXrVulkanPresenter(
         formats = list(self.xr.enumerate_swapchain_formats(self.session))
         # The runtime output contract is display-referred sRGB. Match the
         # validated legacy Quad Layer path and prefer an sRGB target.
-        quad_format = _select_swapchain_format(vk, formats, "srgb")
-        handle = self.xr.create_swapchain(
-            self.session,
-            self.xr.SwapchainCreateInfo(
-                # SAMPLED_BIT required for compositor-sampled quad layers
-                # (VDXR/AMD rejects the swapchain without it).
-                usage_flags=(self.xr.SwapchainUsageFlags.COLOR_ATTACHMENT_BIT
-                             | self.xr.SwapchainUsageFlags.SAMPLED_BIT
-                             | self.xr.SwapchainUsageFlags.TRANSFER_DST_BIT),
-                format=quad_format, sample_count=1, width=width, height=height,
-                face_count=1, array_size=2, mip_count=1,
-            ),
+        supported_formats = {int(value) for value in formats}
+        quad_format = (
+            int(format_hint)
+            if format_hint is not None and int(format_hint) in supported_formats
+            else _select_swapchain_format(vk, formats, "srgb")
         )
-        images = list(self.xr.enumerate_swapchain_images(
-            handle, self.xr.SwapchainImageVulkan2KHR
-        ))
-        self._quad_swapchains.append(_EyeSwapchain(
-            handle, images, width, height,
-            self._register_swapchain_images(images, width, height, quad_format),
-            array_size=2,
-        ))
+        for eye_index in (0, 1):
+            handle = self.xr.create_swapchain(
+                self.session,
+                self.xr.SwapchainCreateInfo(
+                    # SAMPLED_BIT required for compositor-sampled quad layers
+                    # (VDXR/AMD rejects the swapchain without it).
+                    usage_flags=(self.xr.SwapchainUsageFlags.COLOR_ATTACHMENT_BIT
+                                 | self.xr.SwapchainUsageFlags.SAMPLED_BIT
+                                 | self.xr.SwapchainUsageFlags.TRANSFER_DST_BIT),
+                    format=quad_format, sample_count=1, width=width, height=height,
+                    face_count=1, array_size=1, mip_count=1,
+                ),
+            )
+            images = list(self.xr.enumerate_swapchain_images(
+                handle, self.xr.SwapchainImageVulkan2KHR
+            ))
+            self._quad_swapchains.append(_EyeSwapchain(
+                handle, images, width, height,
+                self._register_swapchain_images(images, width, height, quad_format),
+                array_size=1,
+            ))
         self._quad_swapchain_format = int(quad_format)
         self._quad_swapchain_extent = (width, height)
         print(
             f"[OpenXRViewer] Quad layer swapchains created: "
-            f"format={_vulkan_format_name(vk, quad_format)} extent={width}x{height} array_size=2",
+            f"format={_vulkan_format_name(vk, quad_format)} extent={width}x{height} "
+            "count=2 array_size=1 per-eye",
             flush=True,
         )
 
+    def _ensure_glow_quad_swapchains(self, width: int, height: int) -> None:
+        if (
+            self._glow_quad_swapchain_extent == (width, height)
+            and len(self._glow_quad_swapchains) == 2
+        ):
+            return
+        if self.xr is None or self.session is None or self.vulkan is None:
+            return
+        self._destroy_glow_quad_swapchains()
+        vk = self.vulkan.vk
+        formats = list(self.xr.enumerate_swapchain_formats(self.session))
+        glow_format = _select_swapchain_format(vk, formats, "srgb")
+        for _eye_index in (0, 1):
+            handle = self.xr.create_swapchain(
+                self.session,
+                self.xr.SwapchainCreateInfo(
+                    usage_flags=(
+                        self.xr.SwapchainUsageFlags.COLOR_ATTACHMENT_BIT
+                        | self.xr.SwapchainUsageFlags.SAMPLED_BIT
+                        | self.xr.SwapchainUsageFlags.TRANSFER_DST_BIT
+                    ),
+                    format=glow_format,
+                    sample_count=1,
+                    width=width,
+                    height=height,
+                    face_count=1,
+                    array_size=1,
+                    mip_count=1,
+                ),
+            )
+            images = list(
+                self.xr.enumerate_swapchain_images(
+                    handle, self.xr.SwapchainImageVulkan2KHR
+                )
+            )
+            self._glow_quad_swapchains.append(
+                _EyeSwapchain(
+                    handle,
+                    images,
+                    width,
+                    height,
+                    self._register_swapchain_images(
+                        images, width, height, glow_format
+                    ),
+                    array_size=1,
+                )
+            )
+        self._glow_quad_swapchain_format = int(glow_format)
+        self._glow_quad_swapchain_extent = (width, height)
+        print(
+            "[OpenXRViewer] Glow Quad layer swapchains created: "
+            f"format={_vulkan_format_name(vk, glow_format)} "
+            f"extent={width}x{height} count=2 array_size=1 per-eye",
+            flush=True,
+        )
+
+    def _destroy_glow_quad_swapchains(self) -> None:
+        self._quad_glow_active = False
+        if self.xr is None:
+            self._glow_quad_swapchains.clear()
+            self._glow_quad_swapchain_format = None
+            self._glow_quad_swapchain_extent = None
+            return
+        for eye in reversed(self._glow_quad_swapchains):
+            for resource in reversed(eye.resources):
+                try:
+                    if self.vulkan is not None:
+                        self.vulkan.unregister_external_image(resource)
+                except Exception:
+                    pass
+            try:
+                self.xr.destroy_swapchain(eye.handle)
+            except Exception:
+                pass
+        self._glow_quad_swapchains.clear()
+        self._glow_quad_swapchain_format = None
+        self._glow_quad_swapchain_extent = None
+
     def _destroy_quad_swapchains(self) -> None:
+        self._screen_quad_texture_extent = None
+        self._screen_quad_sampling_mode = "full_source"
+        self._last_screen_quad_layers = []
+        self._screen_quad_reprojection_frame_id = None
+        self._screen_quad_reprojection_active = False
+        self._quad_glow_active = False
+        self._destroy_glow_quad_swapchains()
         if self.xr is None:
             self._quad_swapchains.clear()
             return
@@ -14154,6 +15496,7 @@ class OpenXrVulkanPresenter(
             # snapshot. Rebuilding the PIL texture from per-frame latency
             # defeats the legacy overlay cache and stalls the presenter.
             self._tool_overlay_latency_ms = self._tool_overlay_pending_latency_ms
+            capture_fps = 0.0
             if self._on_capture_fps is not None:
                 try:
                     capture_fps = float(self._on_capture_fps())
@@ -14163,6 +15506,20 @@ class OpenXrVulkanPresenter(
                     capture_fps if math.isfinite(capture_fps) and capture_fps > 0.0
                     else 0.0
                 )
+            source_refresh_hz = 0.0
+            if self._source_refresh_hz_provider is not None:
+                try:
+                    source_refresh_hz = float(self._source_refresh_hz_provider())
+                except Exception:
+                    source_refresh_hz = 0.0
+            if (
+                (not math.isfinite(source_refresh_hz) or source_refresh_hz <= 0.0)
+                and self._media_source_period_s > 0.0
+            ):
+                source_refresh_hz = 1.0 / self._media_source_period_s
+            if not math.isfinite(source_refresh_hz) or source_refresh_hz <= 0.0:
+                source_refresh_hz = capture_fps
+            self._request_display_refresh_rate_for_source(source_refresh_hz)
             self._tool_overlay_xr_window_started = now
             self._tool_overlay_xr_window_frames = 0
 
@@ -14322,11 +15679,17 @@ class OpenXrVulkanPresenter(
         return vr_res, sbs_res
 
     def _render_quad_layers(self, output_frame: VulkanStereoOutputFrame | None) -> list[Any]:
-        # The main SBS screen is Projection Composer-only. Quad layers carry
-        # controller tools and 2D overlays; they never replace the screen.
-        # A panel/guide render error must not take down the XR session.
+        # The stereo screen is submitted as two eye-specific Quad layers. Keep
+        # those ahead of the tool quads so menus and OSDs remain on top.
+        screen_layers = (
+            list(self._last_screen_quad_layers)
+            if self._screen_quad_reprojection_active and self._last_screen_quad_layers
+            else []
+        )
+        # A panel/guide render error must not take down the XR session or hide
+        # the screen, so tool quads are isolated from the screen layers.
         try:
-            return self._render_tool_quad_layers(output_frame)
+            tool_layers = self._render_tool_quad_layers(output_frame)
         except Exception:
             import traceback
 
@@ -14335,7 +15698,8 @@ class OpenXrVulkanPresenter(
                 + traceback.format_exc().rstrip(),
                 flush=True,
             )
-            return []
+            tool_layers = []
+        return screen_layers + tool_layers
 
     def _tool_quads_disabled(self) -> bool:
         """Return whether optional OpenXR tool quads must stay out of VDXR."""
@@ -14356,11 +15720,48 @@ class OpenXrVulkanPresenter(
             return [spec for spec in specs if spec[0] in allowed]
         return []
 
+    def _controller_overlay_requires_projection_screen(self) -> bool:
+        """Keep visible world overlays in the same depth-tested screen pass.
+
+        A Quad screen is a separate OpenXR composition layer. If it is submitted
+        after the Projection layer, it hides the Filament controller model while
+        the laser/cursor tool quads still render above it. When a controller,
+        laser or guide is actually visible, draw the screen and those world-space
+        effects into one Projection target instead. Idle media playback keeps the
+        faster Quad path.
+        """
+        if self._controller_input_disabled or self._vulkan_controller_proxy_enabled:
+            return False
+        bridge = self.filament_bridge
+        if bridge is None or not bool(
+            getattr(bridge, "controller_overlay_abi_available", False)
+        ):
+            return False
+        now = float(self._frame_now or 0.0)
+        for hand, grip_matrix in enumerate((self._grip_mat_l, self._grip_mat_r)):
+            if grip_matrix is None:
+                continue
+            last_move = (
+                self._laser_last_move_l if hand == 0 else self._laser_last_move_r
+            )
+            if self._physical_input_override or (
+                now - float(last_move) <= self._LASER_HIDE_AFTER
+            ):
+                return True
+        guide_state = self._controller_guide_diagnostics.get("submit")
+        return str(guide_state or "").strip().lower() not in {
+            "hidden",
+            "disabled",
+            "unavailable",
+        }
+
     def _can_use_screen_quad_reprojection(
         self, frame: VulkanStereoOutputFrame | None
     ) -> bool:
         if (
             not isinstance(frame, VulkanStereoOutputFrame)
+            or not self._screen_quad_reprojection_requested
+            or self._screen_quad_reprojection_unavailable
             or self._filament_screen is None
             or self.vulkan is None
             or self.xr is None
@@ -14376,6 +15777,43 @@ class OpenXrVulkanPresenter(
             and getattr(source, "image", None) is not None
             for source in (frame.left_eye, frame.right_eye)
         )
+
+    def _can_skip_projection_layer_for_quad(self) -> bool:
+        """Return whether the Quad layers are the complete visible XR scene.
+
+        A flat dark-room screen with no tracked controllers has no Projection
+        content. Keeping an empty per-eye Projection swapchain alive in that
+        case serializes ``xrReleaseSwapchainImage`` behind the display
+        compositor and dominates the presenter frame time. Glow is carried by
+        the dedicated Quad Glow layer in this path; any controller, panorama,
+        GLB, passthrough, curved screen or unsupported Glow request keeps the
+        existing Projection path.
+        """
+        if not (
+            self._screen_quad_reprojection_requested
+            and self._screen_quad_reprojection_active
+            and self._last_screen_quad_layers
+        ):
+            return False
+        if (
+            self._screen_curved
+            or self._passthrough_backdrop
+            or self.config.filament_glb_path
+            or self.config.filament_panorama_path
+            or self._multiview_active
+            or self._vulkan_controller_proxy_enabled
+            or self._single_sbs_projection_active
+            or self._filament_projection_only
+        ):
+            return False
+        if self._grip_mat_l is not None or self._grip_mat_r is not None:
+            return False
+        if not bool(getattr(self, "_filament_controller_overlay_empty", False)):
+            return False
+        mode = self._normalize_filament_glow_mode(self._filament_glow_mode)
+        if mode != "off" and not self._quad_glow_active:
+            return False
+        return True
 
     def _report_screen_quad_reprojection_status(self, *status: Any) -> None:
         current = tuple(status)
@@ -14401,89 +15839,406 @@ class OpenXrVulkanPresenter(
                     base_array_layer=array_layer,
                 )
 
+    def _render_screen_quad_glow(
+        self,
+        frame: VulkanStereoOutputFrame,
+        views: list[Any],
+        width: int,
+        height: int,
+    ) -> list[Any]:
+        """Render Glow into a separate transparent Quad layer.
+
+        The legacy projection-layer Glow shares its target with Filament
+        controllers. On VDXR a stale/reused projection slot can therefore make
+        both the Glow and controller model flash together. The screen Quad is
+        already stable; render the same Glow state into its own per-eye Quad
+        and place it behind the opaque screen Quad.
+        """
+        self._quad_glow_active = False
+        if self._screen_curved or len(views) < 2 or self.vulkan is None:
+            return []
+        glow_source = (frame.metadata or {}).get("glow_vulkan_image")
+        glow_state = self._projection_glow_state()
+        if glow_source is None or glow_state is None:
+            return []
+        try:
+            self._ensure_glow_quad_swapchains(width, height)
+            if len(self._glow_quad_swapchains) != 2:
+                return []
+            params = np.frombuffer(glow_state[1], dtype="<f4")
+            if params.size < 10:
+                return []
+            glow_world_width = float(params[8])
+            glow_world_height = float(params[9])
+            if not math.isfinite(glow_world_width) or not math.isfinite(glow_world_height):
+                return []
+            screen = self._effective_filament_screen()
+            if screen is None:
+                return []
+            position, _screen_width, _screen_height, rotation = screen
+            draws = []
+            with _acquired_swapchain_image(
+                self.xr, self._glow_quad_swapchains[0]
+            ) as left_index:
+                with _acquired_swapchain_image(
+                    self.xr, self._glow_quad_swapchains[1]
+                ) as right_index:
+                    for eye_index, image_index in enumerate(
+                        (left_index, right_index)
+                    ):
+                        target = (
+                            self._glow_quad_swapchains[eye_index]
+                            .resources[image_index]
+                        )
+                        source = frame.left_eye if eye_index == 0 else frame.right_eye
+                        sampling = self._projection_screen_sampling_constants(
+                            source, target, use_lanczos=False
+                        )
+                        push_constants = self._projection_screen_push_constants(
+                            views[eye_index], sampling
+                        )
+                        draws.append(
+                            {
+                                "source": glow_source,
+                                "glow_source": glow_source,
+                                "target": target,
+                                "array_layer": 0,
+                                "target_rect": (0, 0, width, height),
+                                "eye_index": eye_index,
+                                "frame_slot": int(self.frame_count) % 3,
+                                "glow_push_constants": push_constants,
+                                "push_constants": push_constants,
+                                "glow_params": glow_state[1],
+                                "glow_mode": glow_state[0],
+                                "glow_curved": False,
+                                "clear_color": (0.0, 0.0, 0.0, 0.0),
+                                "wait_semaphore": None,
+                            }
+                        )
+                    timeline = self._vulkan_projection_screen_pass.submit_stereo_glow(
+                        draws,
+                        wait_for_timeline=0,
+                        clear_target=True,
+                    )
+            if int(timeline) <= 0:
+                return []
+            for eye, image_index in zip(
+                self._glow_quad_swapchains, (left_index, right_index), strict=False
+            ):
+                self.vulkan.register_image_state(
+                    eye.resources[image_index].image,
+                    ImageState(
+                        layout=self.vulkan.vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        access_mask=self.vulkan.vk.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        stage_mask=self.vulkan.vk.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        queue_family_index=self.vulkan.queue_family_index,
+                    ),
+                )
+            builder = OpenXrCompositionBuilder(self.xr, self.reference_space)
+            layers = [
+                builder.quad_layer(
+                    self._glow_quad_swapchains[eye_index],
+                    position,
+                    glow_world_width,
+                    glow_world_height,
+                    rotation,
+                    eye_index,
+                    layer_flags=(
+                        self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
+                    ),
+                )
+                for eye_index in (0, 1)
+            ]
+            self._quad_glow_active = True
+            if not getattr(self, "_quad_glow_logged", False):
+                self._quad_glow_logged = True
+                print(
+                    "[OpenXRViewer] Quad Glow layer active: "
+                    f"extent={width}x{height} "
+                    f"world={glow_world_width:.2f}x{glow_world_height:.2f}m "
+                    f"mode={glow_state[0]}",
+                    flush=True,
+                )
+            return layers
+        except Exception as exc:
+            self._quad_glow_active = False
+            if not self._quad_glow_error_logged:
+                self._quad_glow_error_logged = True
+                print(
+                    "[OpenXRViewer] Quad Glow layer skipped: "
+                    f"{type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+            return []
+
+    def _build_screen_quad_layers(self) -> tuple[list[Any], list[str]]:
+        position, screen_width, screen_height, rotation = self._filament_screen
+        builder = OpenXrCompositionBuilder(self.xr, self.reference_space)
+        layers, layer_types = [], []
+        for eye_index, swapchain in enumerate(self._quad_swapchains):
+            cylinder_layer = self._screen_fps_cylinder_layer(
+                {"swapchain": swapchain.handle},
+                swapchain.width,
+                swapchain.height,
+                position,
+                (screen_width, screen_height),
+                eye_index=eye_index,
+            )
+            if cylinder_layer is not None:
+                layers.append(cylinder_layer)
+                layer_types.append("CylinderKHR")
+            else:
+                layers.append(builder.quad_layer(
+                    swapchain, position, screen_width, screen_height, rotation, eye_index,
+                ))
+                layer_types.append("Quad")
+        return layers, layer_types
+
+    def _reuse_screen_quad_layers(self) -> None:
+        if not self._last_screen_quad_layers:
+            raise RuntimeError("screen Quad cache is empty")
+        geometry = self._screen_state_signature()
+        if geometry != self._last_screen_quad_geometry:
+            # Reuse the last released eye images, not their old poses or curve.
+            # Experimental standalone Glow baked with the old geometry must
+            # not be reused; Projection Glow remains available.
+            self._last_screen_quad_layers, _ = self._build_screen_quad_layers()
+            self._last_screen_quad_geometry = geometry
+            self._quad_glow_active = False
+        self._screen_quad_reprojection_active = True
+        if self._on_breakdown_inc is not None:
+            self._on_breakdown_inc("openxr_screen_quad_reuse", 1)
+
     def _render_screen_quad_reprojection(
-        self, frame: VulkanStereoOutputFrame
+        self, frame: VulkanStereoOutputFrame, views: list[Any] | None = None
     ) -> None:
         if not self._can_use_screen_quad_reprojection(frame):
             raise RuntimeError("screen Quad prerequisites are unavailable")
         if self._screen_quad_reprojection_frame_id == int(frame.frame_id):
-            self._screen_quad_reprojection_active = bool(self._last_screen_quad_layers)
-            if self._screen_quad_reprojection_active and self._on_breakdown_inc is not None:
-                self._on_breakdown_inc("openxr_screen_quad_reuse", 1)
+            self._reuse_screen_quad_layers()
             return
-        width = int(frame.left_eye.width)
-        height = int(frame.left_eye.height)
-        if (int(frame.right_eye.width), int(frame.right_eye.height)) != (width, height):
+        source_width = int(frame.left_eye.width)
+        source_height = int(frame.left_eye.height)
+        if (int(frame.right_eye.width), int(frame.right_eye.height)) != (
+            source_width,
+            source_height,
+        ):
             raise RuntimeError("stereo screen Quad source extents differ")
+
+        sampling_plan = self._active_screen_sampling_plan
+        quality_size = (
+            sampling_plan.quality_size
+            if sampling_plan is not None
+            else None
+        )
+        projection_pass = self._vulkan_projection_screen_pass
+        pass_format = (
+            int(getattr(projection_pass, "target_format", self.swapchain_format))
+            if projection_pass is not None
+            else None
+        )
+        sampled_texture = bool(
+            self._screen_quad_sampled_texture_requested
+            and not self._screen_quad_full_source_requested
+            and quality_size is not None
+            and projection_pass is not None
+            and projection_pass.supports_stereo_quality_image(
+                sampling_plan.mode,
+                target_format=pass_format,
+            )
+        )
+        if sampled_texture:
+            if self._screen_quad_texture_extent is not None:
+                # The projected footprint is head-pose dependent and can
+                # jitter by several percent. Recreating OpenXR swapchains
+                # while layers are live makes VDXR fail and can device-lose
+                # the session. Keep the first quality extent for the session;
+                # render-scale changes destroy the Quad resources and reset it.
+                width, height = self._screen_quad_texture_extent
+            else:
+                width = max(16, int(quality_size[0]) & ~1)
+                height = max(16, int(quality_size[1]) & ~1)
+            sampling_mode = str(sampling_plan.mode)
+        else:
+            width = source_width
+            height = source_height
+            sampling_mode = "full_source"
+
+        previous_texture_extent = self._screen_quad_texture_extent
         upload_started = time.perf_counter()
-        self._ensure_quad_swapchains(width, height)
-        if len(self._quad_swapchains) != 1:
+        self._ensure_quad_swapchains(
+            width,
+            height,
+            format_hint=pass_format,
+        )
+        if len(self._quad_swapchains) != 2:
             raise RuntimeError("stereo screen Quad swapchains are unavailable")
+        self._screen_quad_texture_extent = (width, height)
+        self._screen_quad_sampling_mode = sampling_mode
         prepare_source = frame.metadata["_vulkan_source_prepare_for_sampling"]
-        position, screen_width, screen_height, rotation = self._filament_screen
         diagnostic = _env_flag("D2S_OPENXR_SCREEN_QUAD_EYE_DIAGNOSTIC")
-        screen_layers = []
         copy_timeline = 0
-        quad_swapchain = self._quad_swapchains[0]
-        with _acquired_swapchain_image(self.xr, quad_swapchain) as image_index:
-            for eye_index, source in enumerate((frame.left_eye, frame.right_eye)):
-                if diagnostic:
-                    color = ((1.0, 0.0, 0.0, 1.0), (0.0, 1.0, 0.0, 1.0))[eye_index]
-                    copy_timeline = max(
-                        copy_timeline,
-                        int(self.vulkan.clear_color_image(
-                            quad_swapchain.resources[image_index].image,
-                            color,
-                            base_array_layer=eye_index,
-                        )),
-                    )
-                else:
-                    visible_semaphore = prepare_source(frame.frame_id, eye_index)
+
+        with _acquired_swapchain_pair(
+            self.xr,
+            (self._quad_swapchains[0], self._quad_swapchains[1]),
+        ) as image_indices:
+            if diagnostic:
+                for eye_index, image_index in enumerate(image_indices):
+                    quad_swapchain = self._quad_swapchains[eye_index]
+                    color = (
+                        (1.0, 0.0, 0.0, 1.0),
+                        (0.0, 1.0, 0.0, 1.0),
+                    )[eye_index]
                     copy_timeline = max(
                         copy_timeline,
                         int(
-                            self.vulkan.copy_image(
-                                source,
-                                quad_swapchain.resources[image_index],
-                                wait_for_timeline=(
-                                    int(getattr(frame, "ready_timeline"))
-                                    if getattr(frame, "ready_timeline", None)
-                                    else None
-                                ),
-                                wait_semaphore=visible_semaphore,
-                                destination_array_layer=eye_index,
-                                flip_y=False,
+                            self.vulkan.clear_color_image(
+                                quad_swapchain.resources[image_index].image,
+                                color,
+                                base_array_layer=0,
                             )
                         ),
                     )
-                screen_layers.append(
-                    OpenXrCompositionBuilder(self.xr, self.reference_space).quad_layer(
-                        quad_swapchain, position, screen_width, screen_height, rotation, eye_index
-                    )
+            elif sampled_texture:
+                ready_timeline = (
+                    int(getattr(frame, "ready_timeline"))
+                    if getattr(frame, "ready_timeline", None)
+                    else 0
                 )
+                draws = []
+                for eye_index, (source, image_index) in enumerate(
+                    zip(
+                        (frame.left_eye, frame.right_eye),
+                        image_indices,
+                        strict=True,
+                    )
+                ):
+                    draws.append(
+                        {
+                            "source": source,
+                            "target": self._quad_swapchains[eye_index]
+                            .resources[image_index],
+                            "target_rect": (0, 0, width, height),
+                            "eye_index": eye_index,
+                            "frame_slot": int(self.frame_count) % 3,
+                            "wait_semaphore": prepare_source(
+                                frame.frame_id,
+                                eye_index,
+                            ),
+                        }
+                    )
+                submitted_timeline = projection_pass.try_submit_stereo_quality_image(
+                    draws,
+                    mode=sampling_mode,
+                    filter_scale=float(sampling_plan.filter_scale),
+                    upscale_scale=float(sampling_plan.upscale_scale),
+                    quality_width=width,
+                    quality_height=height,
+                    wait_for_timeline=ready_timeline,
+                )
+                if submitted_timeline is None:
+                    # Never substitute a lower-quality scale here.  Keep the
+                    # last released Quad layers when the bounded quality slots
+                    # are still in flight; retry on the next source frame.
+                    if (
+                        self._last_screen_quad_layers
+                        and previous_texture_extent == (width, height)
+                    ):
+                        self._screen_quad_reprojection_active = True
+                        if self._on_breakdown_inc is not None:
+                            self._on_breakdown_inc(
+                                "openxr_screen_quad_quality_skip", 1
+                            )
+                        return
+                    raise RuntimeError(
+                        "screen Quad quality submission is unavailable"
+                    )
+                copy_timeline = int(submitted_timeline)
+            else:
+                for eye_index, (source, image_index) in enumerate(
+                    zip(
+                        (frame.left_eye, frame.right_eye),
+                        image_indices,
+                        strict=True,
+                    )
+                ):
+                    quad_swapchain = self._quad_swapchains[eye_index]
+                    visible_semaphore = prepare_source(frame.frame_id, eye_index)
+                    eye_copy_timeline = int(
+                        self.vulkan.copy_image(
+                            source,
+                            quad_swapchain.resources[image_index],
+                            wait_for_timeline=(
+                                int(getattr(frame, "ready_timeline"))
+                                if getattr(frame, "ready_timeline", None)
+                                else None
+                            ),
+                            wait_semaphore=visible_semaphore,
+                            destination_array_layer=0,
+                            flip_y=False,
+                        )
+                    )
+                    copy_timeline = max(copy_timeline, eye_copy_timeline)
+                    wait_for_quad_copy = os.environ.get(
+                        "D2S_OPENXR_WAIT_SCREEN_QUAD_COPY", "0"
+                    ).strip().lower() not in {"0", "false", "off", "no"}
+                    if wait_for_quad_copy:
+                        wait_started = time.perf_counter()
+                        wait_for_timeline = getattr(
+                            self.vulkan, "wait_for_timeline", None
+                        )
+                        if callable(wait_for_timeline) and int(eye_copy_timeline) > 0:
+                            wait_for_timeline(int(eye_copy_timeline))
+                        if self._on_breakdown_add_time is not None:
+                            self._on_breakdown_add_time(
+                                "openxr_screen_quad_copy_wait",
+                                time.perf_counter() - wait_started,
+                            )
         frame.metadata["_vulkan_consumer_release_timeline"] = max(
             int(frame.metadata.get("_vulkan_consumer_release_timeline", 0)),
             copy_timeline,
         )
-        # Quad swapchain images now own the submitted content. Return the
-        # producer-owned source immediately instead of holding a runtime slot
-        # until a later head-pose-only Quad reuse.
-        self._release_output_frame(frame)
-        with self._output_lock:
-            previous = self._displayed_output
-            if self._rendering_output is frame:
-                self._rendering_output = None
-            self._displayed_output = None
-            if self._pending_output is frame:
-                self._pending_output = None
-        if previous is not None and previous is not frame:
-            self._release_output_frame(previous)
+        screen_layers, screen_layer_types = self._build_screen_quad_layers()
+        if views is not None and self._screen_quad_glow_requested:
+            glow_layers = self._render_screen_quad_glow(
+                frame, views, width, height
+            )
+            if glow_layers:
+                screen_layers = glow_layers + screen_layers
+                screen_layer_types = ["GlowQuad"] * len(glow_layers) + screen_layer_types
         self._last_screen_quad_layers = screen_layers
+        self._last_screen_quad_geometry = self._screen_state_signature()
         self._screen_quad_reprojection_frame_id = int(frame.frame_id)
         self._screen_quad_reprojection_active = True
+        layer_mode = (
+            tuple(screen_layer_types),
+            source_width,
+            source_height,
+            width,
+            height,
+            sampling_mode,
+        )
+        if layer_mode != self._last_screen_layer_mode:
+            self._last_screen_layer_mode = layer_mode
+            half_angle = (
+                self._effective_screen_curve_half_angle()
+                if self._screen_curved
+                else 0.0
+            )
+            print(
+                "[OpenXRViewer] Screen composition layers active: "
+                f"types={'+'.join(screen_layer_types)} curved={self._screen_curved} "
+                f"half_angle={half_angle:.3f}rad eyes=2 "
+                f"swapchains=2 array_size=1 source={source_width}x{source_height} "
+                f"extent={width}x{height} sampling={sampling_mode}",
+                flush=True,
+            )
         self._report_screen_quad_reprojection_status(
             "eye_diagnostic=left_red_right_green" if diagnostic else "active",
-            f"source={width}x{height}",
+            f"source={source_width}x{source_height}",
+            f"texture={width}x{height}",
+            f"sampling={sampling_mode}",
         )
         if self._on_breakdown_inc is not None:
             self._on_breakdown_inc("openxr_screen_quad_new", 1)
@@ -14716,6 +16471,7 @@ class OpenXrVulkanPresenter(
         language = self._overlay_language()
         environment_mode = self._operation_guide_environment_mode()
         specs = []
+        self._last_tool_quad_preview_specs = []
 
         if self._keyboard_visible:
             keyboard_width = float(self._keyboard_width)
@@ -15435,6 +17191,8 @@ class OpenXrVulkanPresenter(
                 SETTINGS_MENU_WORLD_SIZE, menu_rotation
             ))
 
+            specs.extend(self._laser_beam_overlay_specs(self._laser_beam_texture()))
+
             cursor_rgba = self._tool_quad_texture_cache.get("laser_cursor")
             if cursor_rgba is None:
                 cursor_rgba = build_cursor_rgba(64)
@@ -15464,6 +17222,7 @@ class OpenXrVulkanPresenter(
         if not specs:
             return []
         layers = []
+        accepted_specs = []
         for spec in specs:
             try:
                 layer = self._upload_tool_quad(*spec)
@@ -15480,10 +17239,23 @@ class OpenXrVulkanPresenter(
                 )
                 break
             if layer is not None:
+                entry = self._overlay_quad_entries.get(spec[0])
+                source = None
+                content_size = None
+                if entry is not None and entry.get("image_index") is not None:
+                    image_index = int(entry["image_index"])
+                    resources = entry.get("resources") or ()
+                    if 0 <= image_index < len(resources):
+                        source = resources[image_index]
+                        content_size = tuple(
+                            entry.get("content_size") or entry.get("size") or (0, 0)
+                        )
+                accepted_specs.append((*spec, source, content_size))
                 if isinstance(layer, list):
                     layers.extend(item for item in layer if item is not None)
                 else:
                     layers.append(layer)
+        self._last_tool_quad_preview_specs = accepted_specs
         if self._on_breakdown_add_time is not None:
             self._on_breakdown_add_time(
                 "openxr_quad_upload", time.perf_counter() - specs_ready
@@ -15770,6 +17542,8 @@ class OpenXrVulkanPresenter(
         height: int,
         position,
         size,
+        *,
+        eye_index: int | None = None,
     ):
         if not self._openxr_cylinder_supported or not self._screen_curved:
             return None
@@ -15794,42 +17568,39 @@ class OpenXrVulkanPresenter(
 
         screen_pose = self._filament_screen_pose_mat4()
         flat_position = np.asarray(position, dtype=np.float64)
-        local_position = screen_pose[:3, :3].T @ (
-            flat_position - screen_pose[:3, 3]
-        )
-        theta = float(local_position[0]) / radius
-        theta_limit = max(0.0, half_angle - central_angle / 2.0)
-        theta = max(-theta_limit, min(theta_limit, theta))
-        tangent = np.asarray(
-            (math.cos(theta), 0.0, math.sin(theta)), dtype=np.float64
-        )
-        up = np.asarray((0.0, 1.0, 0.0), dtype=np.float64)
-        normal = np.cross(tangent, up)
-        curved_basis = np.column_stack((tangent, up, normal))
-        local_surface = np.asarray(
-            (
-                radius * math.sin(theta),
-                float(local_position[1]),
-                radius * (1.0 - math.cos(theta)),
-            ),
-            dtype=np.float64,
-        )
+        # XrCompositionLayerCylinderKHR::pose is the cylinder's view center,
+        # not a point on the curved surface. Moving the axis one radius along
+        # the flat screen normal keeps the visible arc center exactly aligned
+        # with the legacy Quad/projection screen at zero yaw. This matches the
+        # composition model used by Khronos implementations and preserves the
+        # existing seat/screen compensation.
+        surface_normal = screen_pose[:3, 2].astype(np.float64)
+        normal_norm = float(np.linalg.norm(surface_normal))
+        if normal_norm <= 1e-9:
+            return None
+        surface_normal /= normal_norm
         pose_matrix = np.eye(4, dtype=np.float64)
-        pose_matrix[:3, :3] = screen_pose[:3, :3] @ curved_basis
-        pose_matrix[:3, 3] = (
-            np.asarray(screen_position, dtype=np.float64)
-            + screen_pose[:3, :3] @ (local_surface + normal * 0.003)
-        )
+        pose_matrix[:3, :3] = screen_pose[:3, :3]
+        pose_matrix[:3, 3] = flat_position + surface_normal * (radius + 0.003)
         pose_position, pose_rotation = self._overlay_pose_from_matrix(pose_matrix)
         qx, qy, qz, qw = pose_rotation
         arc_width = radius * central_angle
+        eye_visibility = (
+            self.xr.EyeVisibility.BOTH
+            if eye_index is None
+            else (
+                self.xr.EyeVisibility.LEFT
+                if int(eye_index) == 0
+                else self.xr.EyeVisibility.RIGHT
+            )
+        )
         return self.xr.CompositionLayerCylinderKHR(
             layer_flags=(
                 self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
                 | self.xr.CompositionLayerFlags.UNPREMULTIPLIED_ALPHA_BIT
             ),
             space=self.reference_space,
-            eye_visibility=self.xr.EyeVisibility.BOTH,
+            eye_visibility=eye_visibility,
             sub_image=self.xr.SwapchainSubImage(
                 swapchain=entry["swapchain"],
                 image_rect=self.xr.Rect2Di(
@@ -16517,6 +18288,33 @@ def _acquired_swapchain_image(xr: Any, eye: _EyeSwapchain):
     finally:
         with queue_lock:
             xr.release_swapchain_image(eye.handle)
+
+
+@contextmanager
+def _acquired_swapchain_pair(xr: Any, eyes: tuple[_EyeSwapchain, _EyeSwapchain]):
+    """Acquire both eye images first, then release the pair after submission."""
+    context = (
+        getattr(eyes[0].resources[0], "context", None)
+        if eyes[0].resources
+        else None
+    )
+    queue_lock = getattr(context, "_lock", nullcontext())
+    acquired: list[tuple[_EyeSwapchain, int]] = []
+    try:
+        for eye in eyes:
+            with queue_lock:
+                image_index = xr.acquire_swapchain_image(eye.handle)
+            acquired.append((eye, image_index))
+        for eye, _image_index in acquired:
+            xr.wait_swapchain_image(
+                eye.handle,
+                xr.SwapchainImageWaitInfo(timeout=xr.INFINITE_DURATION),
+            )
+        yield tuple(image_index for _eye, image_index in acquired)
+    finally:
+        for eye, _image_index in reversed(acquired):
+            with queue_lock:
+                xr.release_swapchain_image(eye.handle)
 
 
 def _xr_view_pose_to_model_mat4(pose: Any) -> np.ndarray:

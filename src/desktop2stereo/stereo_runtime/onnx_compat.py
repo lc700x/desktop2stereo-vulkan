@@ -1,7 +1,21 @@
 from __future__ import annotations
 
 import os
+import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+
+
+@contextmanager
+def _onnx_working_directory(onnx_path: Path) -> Iterator[None]:
+    """Resolve relative external-data locations against the ONNX artifact."""
+    previous = Path.cwd()
+    try:
+        os.chdir(onnx_path.parent)
+        yield
+    finally:
+        os.chdir(previous)
 
 
 def _atomic_save_onnx(model, onnx_path: Path) -> None:
@@ -92,7 +106,8 @@ def stabilize_onnx_attention_for_migraphx(onnx_path: str | Path) -> int:
         return 0
 
     try:
-        model = onnx.load(str(onnx_path), load_external_data=False)
+        with _onnx_working_directory(onnx_path):
+            model = onnx.load(str(onnx_path), load_external_data=False)
     except Exception:  # noqa: BLE001 - the downstream parser reports malformed ONNX.
         return 0
 
@@ -114,7 +129,8 @@ def stabilize_onnx_attention_for_migraphx(onnx_path: str | Path) -> int:
         return 0
 
     try:
-        inferred = onnx.shape_inference.infer_shapes(model, strict_mode=False, data_prop=False)
+        with _onnx_working_directory(onnx_path):
+            inferred = onnx.shape_inference.infer_shapes(model, strict_mode=False, data_prop=False)
         inferred_types = {
             value_info.name: int(value_info.type.tensor_type.elem_type)
             for value_info in inferred.graph.value_info
@@ -183,8 +199,9 @@ def stabilize_onnx_attention_for_migraphx(onnx_path: str | Path) -> int:
 
     del model.graph.node[:]
     model.graph.node.extend(nodes)
-    onnx.checker.check_model(model)
-    _atomic_save_onnx(model, onnx_path)
+    with _onnx_working_directory(onnx_path):
+        onnx.checker.check_model(model)
+        _atomic_save_onnx(model, onnx_path)
     return stabilized
 
 
@@ -317,8 +334,35 @@ def stabilize_depthpro2_fp16_residual(onnx_path: str | Path) -> Path:
     return target_path
 
 
+def stabilize_onnx_attention_fp16(onnx_path: str | Path) -> Path:
+    """Create an FP16-safe ONNX copy with attention scores computed in FP32.
+
+    The copy stays in the source directory so external-data references remain
+    valid. When the source is already stabilized, the source is returned and no
+    duplicate artifact is left behind.
+    """
+    source_path = Path(onnx_path)
+    if not source_path.is_file():
+        return source_path
+    target_path = source_path.with_name(f"{source_path.stem}_attnfp32{source_path.suffix}")
+    if target_path.is_file() and target_path.stat().st_mtime_ns >= source_path.stat().st_mtime_ns:
+        return target_path
+
+    shutil.copy2(source_path, target_path)
+    try:
+        stabilized = stabilize_onnx_attention_for_migraphx(target_path)
+    except Exception:
+        target_path.unlink(missing_ok=True)
+        raise
+    if stabilized == 0:
+        target_path.unlink(missing_ok=True)
+        return source_path
+    return target_path
+
+
 __all__ = [
     "normalize_onnx_transpose_perms",
     "stabilize_depthpro2_fp16_residual",
     "stabilize_onnx_attention_for_migraphx",
+    "stabilize_onnx_attention_fp16",
 ]

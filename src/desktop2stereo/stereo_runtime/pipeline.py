@@ -6,6 +6,7 @@ import os
 import platform
 import queue
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, is_dataclass, replace
 from pathlib import Path
@@ -676,6 +677,13 @@ def _gpu_capture_input_requires_device_residency(ctx, captured_frame: CapturedFr
     if not bool(getattr(ctx, "gpu_required", False)):
         return False
     capture_mode = str(getattr(captured_frame, "capture_mode", "") or "").strip().casefold()
+    capture_tool = str(getattr(captured_frame, "capture_tool", "") or "").strip().casefold()
+    if capture_tool == "desktopduplication":
+        # Native DD returns a host BGRA frame by design. The normal pipeline
+        # uploads it once through capture_frame_to_rgb(device=cuda) before any
+        # GPU inference; rejecting it here prevents the only high-rate
+        # non-WGC capture path on Windows from running.
+        return False
     return capture_mode not in {"video", "image"}
 
 
@@ -3246,6 +3254,8 @@ class RuntimePipelineLoop:
                     ctx.breakdown_inc("native_io_busy")
                     ctx.source_stat_inc("native_io_busy")
                     continue
+                if os.environ.get("D2S_TRACEBACK") == "1":
+                    traceback.print_exc()
                 self._consecutive_runtime_errors += 1
                 fatal_error = isinstance(exc, GPURequiredError) or _is_fatal_runtime_preparation_error(exc)
                 ctx.source_stat_inc(

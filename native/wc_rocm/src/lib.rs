@@ -377,6 +377,7 @@ pub struct WcCapture {
     window_title: Option<String>,
     use_gpu_fence: bool,
     cursor_capture: bool,
+    minimum_update_interval_ms: Option<u64>,
     initial_excluded_window_handles: Option<Vec<u64>>,
     shared_slot: Arc<FrameSlot>,
     thread_handle: Mutex<Option<thread::JoinHandle<()>>>,
@@ -390,7 +391,7 @@ pub struct WcCapture {
 #[pymethods]
 impl WcCapture {
     #[new]
-    #[pyo3(signature = (luid=None, monitor_index=None, window_hwnd=None, window_title=None, use_gpu_fence=true, cursor_capture=true, excluded_window_handles=None))]
+    #[pyo3(signature = (luid=None, monitor_index=None, window_hwnd=None, window_title=None, use_gpu_fence=true, cursor_capture=true, excluded_window_handles=None, minimum_update_interval_ms=None))]
     fn new(
         luid: Option<(u32, i32)>,
         monitor_index: Option<usize>,
@@ -399,6 +400,7 @@ impl WcCapture {
         use_gpu_fence: bool,
         cursor_capture: bool,
         excluded_window_handles: Option<Vec<u64>>,
+        minimum_update_interval_ms: Option<u64>,
     ) -> Self {
         Self {
             luid,
@@ -407,6 +409,7 @@ impl WcCapture {
             window_title,
             use_gpu_fence,
             cursor_capture,
+            minimum_update_interval_ms,
             initial_excluded_window_handles: excluded_window_handles,
             shared_slot: Arc::new(FrameSlot {
                 data: Mutex::new((None, 0)),
@@ -439,6 +442,7 @@ impl WcCapture {
         let use_gpu_fence = self.use_gpu_fence;
         let excluded_window_handles = self.initial_excluded_window_handles.clone();
                 let cursor_capture = self.cursor_capture;
+        let minimum_update_interval_ms = self.minimum_update_interval_ms;
         let window_exclusion_control = self.window_exclusion_control.clone();
         let thread_id_ptr = self.thread_id.clone();
         let should_stop = self.should_stop.clone();
@@ -499,6 +503,16 @@ impl WcCapture {
                     device_context: d3d_device_context.clone(),
                 };
                 let handler = InnerHandler::new(ctx)?;
+
+                let minimum_update_interval_settings =
+                    match minimum_update_interval_ms.filter(|ms| *ms > 0) {
+                        Some(ms)
+                            if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) =>
+                        {
+                            MinimumUpdateIntervalSettings::Custom(Duration::from_millis(ms))
+                        }
+                        _ => MinimumUpdateIntervalSettings::Default,
+                    };
                 let callback_arc = Arc::new(Mutex::new(handler));
 
                 let result = Arc::new(Mutex::new(None));
@@ -514,7 +528,7 @@ impl WcCapture {
                     },
                     DrawBorderSettings::Default,
                     SecondaryWindowSettings::Default,
-                    MinimumUpdateIntervalSettings::Default,
+                    minimum_update_interval_settings,
                     DirtyRegionSettings::Default,
                     ColorFormat::Bgra8,
                     tid,

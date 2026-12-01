@@ -56,15 +56,19 @@ void screen_glow() {
     vec2 p = abs(centered) - screen_half;
     float signed_distance = max(p.x, p.y);
     float inner = min(screen_half.x, screen_half.y) * 0.075;
-    bool inside = signed_distance <= 0.0;
-    if (inside) {
-        if (inner <= 0.0 || signed_distance < -inner) discard;
+    bool inner_pass = effect_uv.x >= 0.5;
+    if (inner_pass) {
+        if (inner <= 0.0 || signed_distance > 0.0 || signed_distance < -inner) {
+            discard;
+        }
+    } else if (signed_distance <= 0.0) {
+        discard;
     }
-    float edge_position = inside ? signed_distance + inner : signed_distance;
+    float edge_position = inner_pass ? signed_distance + inner : signed_distance;
     float glow_inverse_range = max(glow_size.x, glow_size.y) / max(range, 0.0001);
     float edge_t = clamp(edge_position * glow_inverse_range, 0.0, 1.0);
     float amount = pow(max(1.0 - smoothstep(0.0, 1.0, edge_t), 0.0), 0.58);
-    if (inside) {
+    if (inner_pass) {
         float density = smoothstep(0.0, max(inner, 0.000001), signed_distance + inner);
         density = density * density * (3.0 - 2.0 * density);
         amount *= density;
@@ -73,19 +77,27 @@ void screen_glow() {
     if (amount <= 0.001) discard;
     vec2 raw = (texture_uv - (vec2(0.5) - screen_half)) /
         max(screen_half * 2.0, vec2(0.00001));
-    vec2 content_uv = raw;
+    vec2 content_uv = vec2(raw.x, 1.0 - raw.y);
     vec2 direction = normalize(content_uv - vec2(0.5) + vec2(0.00001, 0.0));
     vec2 denominator = max(abs(direction), vec2(0.00001));
     float edge_scale = min(0.5 / denominator.x, 0.5 / denominator.y);
     vec2 edge_uv = clamp(vec2(0.5) + direction * edge_scale, vec2(0.0), vec2(1.0));
     float blur = smoothstep(0.0, 1.0, edge_t);
     vec2 light_uv = edge_uv - direction * mix(0.015, 0.060, blur);
-    vec3 local_color = textureLod(
-        glow_texture, clamp(light_uv, vec2(0.0), vec2(1.0)), 0.0
-    ).rgb;
-    vec3 edge_color = textureLod(glow_texture, edge_uv, 0.0).rgb;
+    // The Glow source is a deliberately tiny 320x180 reduction. Sampling
+    // its sharp LOD 0 across the large outer glow quads turns high-contrast
+    // desktop edges into radial stripes. Match beta3's low-frequency blur by
+    // sampling the 8x6 region interpolation instead of individual texels.
+    vec3 local_color = sample_region_average(
+        clamp(light_uv, vec2(0.0), vec2(1.0))
+    );
+    vec3 edge_color = sample_region_average(edge_uv);
     vec3 color = mix(local_color, edge_color, blur * 0.5);
-    output_color = vec4(color * min(amount, 1.0), 1.0);
+    // Match beta3: the outer Glow pass must remain translucent. An opaque
+    // alpha here paints the band geometry as a dark overlay and creates the
+    // curved black silhouette that does not align with the Cylinder screen.
+    float alpha = min(amount, 1.0);
+    output_color = vec4(color * alpha, alpha);
 }
 
 void veil_glow() {

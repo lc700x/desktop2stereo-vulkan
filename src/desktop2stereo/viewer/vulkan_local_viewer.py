@@ -46,7 +46,7 @@ from utils.queue_utils import (
 )
 from utils.sys_load import format_load_fields
 
-from viewer.cuda_vulkan_interop import CudaVulkanImageImporter
+from viewer.cuda_vulkan_interop import CudaVulkanImageImporter, bind_cuda_device_for_luid
 from viewer.direct_sink import (
     DIRECT_SINK,
     direct_staging_enabled,
@@ -755,6 +755,7 @@ def _has_gpu_present_source(frame: Any, config: Any) -> bool:
     """Return whether a frame satisfies the local viewer's present contract."""
     if (
         getattr(frame, "viewer_frame_direct", None) is not None
+        or getattr(frame, "viewer_frame_cuda", None) is not None
         or getattr(frame, "viewer_native", None) is not None
         or bool(getattr(frame, "is_cuda", False))
     ):
@@ -921,6 +922,7 @@ class VulkanLocalViewerConfig:
     vsync: bool = True
     show_fps: bool = False
     show_fps_provider: Callable[[], bool] | None = None
+    fps_report_interval_seconds: float = FPS_REPORT_INTERVAL_SECONDS
     display_mode: str = "Half-SBS"
     display_fit_mode: str = "contain"
     display_fit_mode_provider: Callable[[], str] | None = None
@@ -936,6 +938,7 @@ class VulkanLocalViewerConfig:
     inference_gpu_luid: int | None = None
     window_width: int = 1280
     window_height: int = 720
+    match_frame_aspect: bool = False
     on_capture_windows_initialized: Callable[[], None] | None = None
     hide_cursor_overlay: bool = False
 
@@ -1013,6 +1016,7 @@ class VulkanLocalViewer:
         self.physical_device = self.device = self.queue = None
         self.queue_family = None
         self._gpu_interop_allowed = True
+        self._gpu_preview_strict_unavailable_logged = False
         self._adapter_luid = 0
         self.command_pool = self.command_buffer = None
         self.swapchain = None
@@ -1044,6 +1048,7 @@ class VulkanLocalViewer:
         self._capture_window_registered = False
         self._last_visibility_enforce = 0.0
         self._windowed_rect = (40, 40, config.window_width, config.window_height)
+        self._matched_frame_size: tuple[int, int] | None = None
         self._fps_frames = 0
         self._fps_started = time.perf_counter()
         self._output_refresh_hz = 0
@@ -3463,15 +3468,126 @@ class VulkanLocalViewer:
             metadata["media_display_fps"] = float(self._output_refresh_hz)
             metadata["media_display_vsync"] = bool(self.config.vsync)
 
+    def _match_window_to_frame_size(self, width: int, height: int) -> None:
+        """Set the resizable preview window to a 16:9 frame aspect."""
+        if (
+            not self.config.match_frame_aspect
+            or self.glfw is None
+            or self.window is None
+            or width <= 0
+            or height <= 0
+        ):
+            return
+        frame_size = (int(width), int(height))
+        if frame_size == self._matched_frame_size:
+            return
+        aspect_width, aspect_height = 16, 9
+        target_width = max(320, int(self.config.window_width))
+        target_height = max(180, int(round(target_width * aspect_height / aspect_width)))
+        monitor = self.glfw.get_window_monitor(self.window)
+        if monitor is None:
+            get_monitors = getattr(self.glfw, "get_monitors", None)
+            monitors = get_monitors() if callable(get_monitors) else ()
+            monitor = monitors[0] if monitors else None
+
+        work_area = None
+        if monitor is not None:
+            get_work_area = getattr(self.glfw, "get_monitor_workarea", None)
+            if callable(get_work_area):
+                try:
+                    work_area = tuple(int(value) for value in get_work_area(monitor))
+                except Exception:
+                    work_area = None
+        if work_area is not None and len(work_area) >= 4:
+            # Leave room for decorations/taskbar while retaining 16:9.
+            max_width = max(320, work_area[2] - 32)
+            max_height = max(180, work_area[3] - 64)
+            scale = min(1.0, max_width / target_width, max_height / target_height)
+            target_width = max(320, int(round(target_width * scale)))
+            target_height = max(180, int(round(target_width * aspect_height / aspect_width)))
+        current_size = tuple(int(value) for value in self.glfw.get_window_size(self.window))
+        set_aspect_ratio = getattr(self.glfw, "set_window_aspect_ratio", None)
+        if callable(set_aspect_ratio):
+            set_aspect_ratio(self.window, aspect_width, aspect_height)
+        if current_size != (target_width, target_height):
+            x, y = (int(value) for value in self.glfw.get_window_pos(self.window))
+            if work_area is not None and len(work_area) >= 4:
+                work_x, work_y, work_width, work_height = work_area[:4]
+                x = max(work_x, min(x, work_x + work_width - target_width))
+                y = max(work_y, min(y, work_y + work_height - target_height))
+            self.glfw.set_window_size(self.window, target_width, target_height)
+            if work_area is not None and len(work_area) >= 4:
+                self.glfw.set_window_pos(self.window, x, y)
+            self._windowed_rect = (x, y, target_width, target_height)
+        self._matched_frame_size = frame_size
+        print(
+            "[VulkanLocalViewer] preview window set to 16:9 "
+            f"frame={frame_size[0]}x{frame_size[1]} -> {target_width}x{target_height}",
+            flush=True,
+        )
+
+    def _record_viewer_release(self, frame: Any, device: Any | None = None) -> None:
+        """Record completion on the GPU stream, never by synchronizing the host."""
+        release_event = getattr(frame, "viewer_release_event", None)
+        if release_event is None:
+            return
+        try:
+            import torch
+
+            stream = torch.cuda.current_stream(device=device)
+            release_event.record(stream)
+        except Exception:
+            pass
+
     def present(self, frame: Any) -> bool:
         if self.window is None:
             raise RuntimeError("Vulkan local viewer has not been initialized")
         self.poll_events()
+        provided_cuda = getattr(frame, "viewer_frame_cuda", None)
+        strict_gpu_preview = provided_cuda is not None
+        if provided_cuda is not None:
+            ready_event = getattr(frame, "viewer_ready_event", None)
+            if ready_event is not None:
+                try:
+                    import torch
+
+                    # Do not call Event.synchronize() here. The producer's
+                    # Vulkan -> CUDA copy is already asynchronous; make the
+                    # consumer stream wait on it so the desktop window never
+                    # stalls the presenter or reads pixels back to the CPU.
+                    stream = torch.cuda.current_stream(
+                        device=getattr(provided_cuda, "device", None)
+                    )
+                    stream.wait_event(ready_event)
+                except Exception:
+                    self._record_viewer_release(
+                        frame, getattr(provided_cuda, "device", None)
+                    )
+                    return False
+            provided_cuda = frame_to_cuda_rgba(provided_cuda)
+            if provided_cuda is None:
+                self._record_viewer_release(frame)
+                return False
+        debug_info = getattr(frame, "debug_info", None)
+        if isinstance(debug_info, dict):
+            try:
+                xr_fps = float(debug_info.get("xr_present_fps", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                xr_fps = 0.0
+            if xr_fps > 0.0 and math.isfinite(xr_fps):
+                self._upstream_fps = xr_fps
+            try:
+                xr_latency_ms = float(debug_info.get("xr_latency_ms", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                xr_latency_ms = 0.0
+            if 0.0 < xr_latency_ms < 10000.0:
+                self._last_latency_ms = xr_latency_ms
         # macOS local presentation is always GPU-only. This protects direct
         # viewer users as well as the runtime path that sets the environment
         # flag from CaptureConfig.gpu_required.
         gpu_required = (
-            sys.platform == "darwin"
+            strict_gpu_preview
+            or sys.platform == "darwin"
             or os.environ.get("D2S_GPU_IMAGE_PIPELINE_REQUIRED", "0") == "1"
         )
         direct_source = getattr(frame, "viewer_frame_direct", None)
@@ -3619,10 +3735,18 @@ class VulkanLocalViewer:
         # Runtime-packed host frame: pure memcpy, no device sync. A direct
         # source already contains the final fused output in mapped pages.
         host_np = None if direct else getattr(frame, "viewer_frame_np", None)
-        cuda_rgba = None
+        # Cloned OpenXR preview results may carry a tensor or a nonstandard
+        # host payload. Only accept the packed (pixels, width, height) tuple;
+        # otherwise let the normal GPU/device packer produce the preview.
+        if not (isinstance(host_np, tuple) and len(host_np) == 3):
+            host_np = None
+        cuda_rgba = provided_cuda
         if direct:
             pixels = None
             width, height = direct_source.size
+        elif cuda_rgba is not None:
+            pixels = None
+            height, width = (int(cuda_rgba.shape[0]), int(cuda_rgba.shape[1]))
         elif host_np is not None:
             pixels, width, height = host_np
         else:
@@ -3643,6 +3767,7 @@ class VulkanLocalViewer:
                     pixels, width, height = packed
                 else:
                     pixels, width, height = frame_to_rgba_bytes(frame)
+        self._match_window_to_frame_size(width, height)
         if (
             self._source is None
             or self._source.size != (width, height)
@@ -3652,10 +3777,33 @@ class VulkanLocalViewer:
         source = direct_source if direct else self._source
         if source is None:
             raise RuntimeError("Vulkan local viewer has no transfer source")
-        if not source.present(
-            None if direct else (cuda_rgba if cuda_rgba is not None else pixels),
-            direct=direct,
+        source_is_gpu_transfer = isinstance(source, _TransferSource) and not direct
+        if (
+            cuda_rgba is not None
+            and source_is_gpu_transfer
+            and not bool(getattr(source, "_cuda_active", False))
         ):
+            # The OpenXR preview must never fall back to frame_to_rgba_bytes().
+            # If external-memory presentation is unavailable, drop the frame
+            # and keep the XR presenter free of host readback and blocking sync.
+            if not getattr(self, "_gpu_preview_strict_unavailable_logged", False):
+                self._gpu_preview_strict_unavailable_logged = True
+                print(
+                    "[VulkanLocalViewer] GPU-only XR preview unavailable; "
+                    "dropping preview frames instead of CPU readback",
+                    flush=True,
+                )
+            self._record_viewer_release(frame, getattr(cuda_rgba, "device", None))
+            return False
+        present_kwargs = {"direct": direct}
+        if hasattr(source, "_cuda_active"):
+            present_kwargs["gpu_required"] = gpu_required
+        presented = source.present(
+            None if direct else (cuda_rgba if cuda_rgba is not None else pixels),
+            **present_kwargs,
+        )
+        self._record_viewer_release(frame, getattr(cuda_rgba, "device", None))
+        if not presented:
             if direct:
                 object.__setattr__(frame, "viewer_frame_direct", None)
                 source._release_direct()
@@ -3667,7 +3815,11 @@ class VulkanLocalViewer:
         self._last_present_source = source
         now = time.perf_counter()
         self._fps_frames += 1
-        fps = present_fps_if_due(self._fps_frames, now - self._fps_started)
+        fps = present_fps_if_due(
+            self._fps_frames,
+            now - self._fps_started,
+            interval=max(0.25, float(self.config.fps_report_interval_seconds)),
+        )
         if fps is not None:
             self._report_present_fps(fps, self._fps_frames)
             self._fps_frames = 0
@@ -3684,7 +3836,11 @@ class VulkanLocalViewer:
             return False
         now = time.perf_counter()
         self._fps_frames += 1
-        fps = present_fps_if_due(self._fps_frames, now - self._fps_started)
+        fps = present_fps_if_due(
+            self._fps_frames,
+            now - self._fps_started,
+            interval=max(0.25, float(self.config.fps_report_interval_seconds)),
+        )
         if fps is not None:
             self._report_present_fps(fps, self._fps_frames)
             self._fps_frames = 0
@@ -4063,20 +4219,15 @@ class _TransferSource:
                     self._interop_context,
                     label="local-viewer-cuda-ready",
                 )
-                is_rocm = False
-                try:
-                    import torch
+                import torch
 
-                    is_rocm = bool(getattr(torch.version, "hip", None))
-                    if is_rocm:
-                        from viewer.rocm_vulkan_interop import (
-                            RocmVulkanImageImporter,
-                        )
+                is_rocm = bool(getattr(torch.version, "hip", None))
+                if is_rocm:
+                    from viewer.rocm_vulkan_interop import RocmVulkanImageImporter
 
-                        self._cuda_importer = RocmVulkanImageImporter()
-                    else:
-                        self._cuda_importer = CudaVulkanImageImporter()
-                except Exception:
+                    self._cuda_importer = RocmVulkanImageImporter()
+                else:
+                    bind_cuda_device_for_luid(self.owner._adapter_luid)
                     self._cuda_importer = CudaVulkanImageImporter()
                 self._rocm_interop = is_rocm
                 rocm_handle_type = None
@@ -4212,7 +4363,14 @@ class _TransferSource:
             vk, cmd, image, old, new, precise=precise, sync=sync, barrier=barrier
         )
 
-    def present(self, pixels: Any, *, direct: bool = False, reuse: bool = False) -> bool:
+    def present(
+        self,
+        pixels: Any,
+        *,
+        direct: bool = False,
+        reuse: bool = False,
+        gpu_required: bool = False,
+    ) -> bool:
         vk, o = self.owner.vk, self.owner
         frame_started = time.perf_counter()
         self._last_present_metrics = {}
@@ -4220,6 +4378,15 @@ class _TransferSource:
         fast = local_viewer_fast_present_enabled()
         self._fast_present = fast
         self._precise_barriers = local_viewer_precise_barriers_enabled()
+        gpu_requested = not reuse and bool(getattr(pixels, "is_cuda", False))
+        if gpu_requested and not (
+            self._cuda_active and self._external_buffer is not None
+        ):
+            # Strict preview callers must not turn a missing external-memory
+            # handoff into a CPU image conversion. Drop before acquiring a
+            # swapchain image so no Vulkan queue work is left half-submitted.
+            if gpu_required:
+                return False
 
         def cached(name: str, factory: Callable[[], Any]) -> Any:
             """Reuse invariant cffi/device objects; build fresh in legacy mode."""
@@ -4293,8 +4460,12 @@ class _TransferSource:
                 self._disable_cuda_interop(exc)
                 gpu_source = False
                 gpu_buffer_source = False
+                if gpu_required:
+                    return False
                 pixels, _width, _height = frame_to_rgba_bytes(pixels)
         if not gpu_source and not direct and not reuse:
+            if gpu_required:
+                return False
             if not isinstance(pixels, (bytes, bytearray, memoryview)):
                 # CUDA/ROCm interop unavailable: the caller may hand us a GPU
                 # tensor; convert it to tightly packed RGBA8 host bytes first.
@@ -5147,6 +5318,7 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
                     if (
                         getattr(result, "viewer_frame_np", None) is not None
                         or getattr(result, "viewer_frame_direct", None) is not None
+                        or getattr(result, "viewer_frame_cuda", None) is not None
                         or getattr(result, "viewer_native", None) is not None
                     )
                     else getattr(result, "sbs", None)

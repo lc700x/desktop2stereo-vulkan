@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import sys
 import threading
 import time
 from ctypes import wintypes
@@ -112,6 +113,38 @@ def _windows_capture_kwargs(config, capture_tool, *, include_window_exclusion=Tr
     return kwargs
 
 
+class _LegacyNativeCaptureCompat:
+    """Forward a wrapper's native calls after dropping unsupported cursor args."""
+
+    def __init__(self, native_capture):
+        self._native_capture = native_capture
+        self._d2s_legacy_cursor_compat = True
+
+    def __call__(self, *args, **kwargs):
+        kwargs.pop("cursor_capture", None)
+        return self._native_capture(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._native_capture, name)
+
+
+def _install_legacy_native_cursor_compat(capture_cls):
+    """Handle Python wrappers that still forward cursor_capture to old binaries.
+
+    Some bundled wc_rocm/wc_cuda Python wrappers accept ``cursor_capture``
+    themselves, then unconditionally forward it to an older native module.
+    Removing the outer keyword alone therefore re-raises the same TypeError.
+    Install a module-local proxy so the wrapper's inner constructor can omit
+    only that unsupported keyword while retaining all other native options.
+    """
+    module = sys.modules.get(getattr(capture_cls, "__module__", ""))
+    native_capture = getattr(module, "_NativeWcCapture", None)
+    if native_capture is None or getattr(native_capture, "_d2s_legacy_cursor_compat", False):
+        return False
+    module._NativeWcCapture = _LegacyNativeCaptureCompat(native_capture)
+    return True
+
+
 def _create_windows_capture(capture_cls, kwargs):
     """Create a WGC capture, falling back when the native binding lacks cursor support."""
     try:
@@ -124,6 +157,7 @@ def _create_windows_capture(capture_cls, kwargs):
             "continuing without native cursor capture",
             flush=True,
         )
+        _install_legacy_native_cursor_compat(capture_cls)
         fallback_kwargs = dict(kwargs)
         fallback_kwargs.pop("cursor_capture", None)
         return capture_cls(**fallback_kwargs), False

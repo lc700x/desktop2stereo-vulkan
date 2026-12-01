@@ -8,7 +8,7 @@ torchvision==0.22.1
 # Optional Triton dependency for torch.compile on Windows.
 triton>=3.6,<3.7; sys_platform == "linux"
 triton-windows==3.6.0.post26; sys_platform == "win32"
-wc-cuda==0.1.3; sys_platform == "win32"
+wc-cuda==0.1.4; sys_platform == "win32"
 
 # Optional TensorRT Python packages already present in this environment.
 tensorrt_cu12==10.14.1.48.post1

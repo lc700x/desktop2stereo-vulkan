@@ -126,7 +126,13 @@ class NativeD3D11TextureFrame:
 
 
 class NativeDesktopDuplication:
-    def __init__(self, output_index: int = 0, timeout_ms: int = 16):
+    def __init__(self, output_index: int = 0, timeout_ms: int | None = None):
+        if timeout_ms is None:
+            try:
+                timeout_ms = int(os.environ.get("D2S_DD_TIMEOUT_MS", "40"))
+            except (TypeError, ValueError):
+                timeout_ms = 40
+        timeout_ms = max(1, min(1000, int(timeout_ms)))
         self._lib = _load_library()
         if self._lib is None:
             raise RuntimeError("native d2s_desktop_duplication.dll is not installed")

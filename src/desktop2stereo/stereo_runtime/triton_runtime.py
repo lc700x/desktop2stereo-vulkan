@@ -89,13 +89,6 @@ _LOCK = RLock()
 _CACHE: dict[str, TritonRuntimeInfo] = {}
 
 
-def _device_key(device: Any) -> str:
-    value = str(device)
-    if value == "cuda":
-        return "cuda:0"
-    return value
-
-
 def _unavailable(
     *,
     reason: str,
@@ -140,14 +133,13 @@ def probe_triton_runtime(device: Any = None, *, force: bool = False) -> TritonRu
     except Exception as exc:
         return _unavailable(reason=f"torch_import_failed:{type(exc).__name__}")
 
-    if device is None:
+    device = torch.device(device if device is not None else "cuda")
+    if device.type == "cuda" and device.index is None:
         try:
             device = torch.device("cuda", torch.cuda.current_device())
         except Exception as exc:
             return _unavailable(reason=f"cuda_device_unavailable:{type(exc).__name__}")
-    else:
-        device = torch.device(device)
-    key = _device_key(device)
+    key = str(device)
     if not force:
         with _LOCK:
             cached = _CACHE.get(key)
@@ -200,13 +192,15 @@ def probe_triton_runtime(device: Any = None, *, force: bool = False) -> TritonRu
             raise RuntimeError("torch.cuda.is_available() is false")
         if _probe_kernel is None:
             raise RuntimeError("Triton probe kernel is unavailable")
-        size = 32
-        source = torch.zeros(size, device=device, dtype=torch.float32)
-        target = torch.empty_like(source)
-        _probe_kernel[(1,)](source, target, size)
-        torch.cuda.synchronize(device)
-        if not bool(torch.allclose(target, torch.ones_like(target))):
-            raise RuntimeError("probe output mismatch")
+        # Triton validates pointers against the calling thread's current GPU.
+        with torch.cuda.device(device):
+            size = 32
+            source = torch.zeros(size, device=device, dtype=torch.float32)
+            target = torch.empty_like(source)
+            _probe_kernel[(1,)](source, target, size)
+            torch.cuda.synchronize(device)
+            if not bool(torch.allclose(target, torch.ones_like(target))):
+                raise RuntimeError("probe output mismatch")
     except Exception as exc:
         result = _unavailable(
             reason=f"triton_kernel_probe_failed:{type(exc).__name__}:{exc}",

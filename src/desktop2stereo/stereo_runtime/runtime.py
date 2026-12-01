@@ -47,6 +47,12 @@ from .triton_runtime import probe_triton_runtime
 LOGGER = logging.getLogger(__name__)
 
 
+def _activate_runtime_cuda_device(device: torch.device) -> None:
+    # Worker threads can start on GPU 0 even when capture uses another GPU.
+    if device.type == "cuda" and device.index is not None and torch.cuda.current_device() != device.index:
+        torch.cuda.set_device(device)
+
+
 @dataclass(frozen=True)
 class DepthRuntimeResult:
     depth: Any
@@ -80,6 +86,8 @@ class DepthRuntime:
     def load(self) -> None:
         if self._loaded:
             return
+        if str(self.config.device).startswith("cuda:"):
+            _activate_runtime_cuda_device(torch.device(self.config.device))
         load = getattr(self.depth_provider, "load", None)
         if callable(load):
             load()
@@ -164,6 +172,7 @@ class DepthRuntime:
         native_capture: Any | None = None,
         capture_frame_id: int | None = None,
     ) -> DepthProfileResult:
+        _activate_runtime_cuda_device(rgb_frame.device)
         strength = float(getattr(self.config, "depth_antialias_strength", 0.0) or 0.0)
         with model_depth_antialiasing(
             strength,
@@ -1188,6 +1197,8 @@ class StereoRuntime:
     def load(self) -> None:
         if self._loaded:
             return
+        if str(self.config.device).startswith("cuda:"):
+            _activate_runtime_cuda_device(torch.device(self.config.device))
         load = getattr(self.depth_provider, "load", None)
         if callable(load):
             load()
@@ -1363,6 +1374,7 @@ class StereoRuntime:
             return
         if str(os.environ.get("D2S_DISABLE_STEREO_WARMUP", "0") or "0").strip().lower() in {"1", "true", "yes", "on"}:
             return
+        _activate_runtime_cuda_device(device)
         self.load()
         preprocessor = getattr(self.depth_provider, "_preprocessor", None)
         engine = getattr(self.depth_provider, "_engine", None)
@@ -1477,6 +1489,8 @@ class StereoRuntime:
     ) -> StereoRuntimeResult:
         if not self._active:
             raise RuntimeError("StereoRuntime inference is paused")
+        rgb_frame = _validate_runtime_rgb_frame(rgb_frame)
+        _activate_runtime_cuda_device(rgb_frame.device)
         self.load()
 
         # Owned zero-copy capture frame (SCK): either ship it to the warp
@@ -1492,7 +1506,6 @@ class StereoRuntime:
                 viewer_bgra = pixel_buffer
 
         self._reset_cuda_peak_if_needed()
-        rgb_frame = _validate_runtime_rgb_frame(rgb_frame)
 
         cuda_events: dict[str, Any] = {}
         _record_cuda_event(cuda_events, "start", rgb_frame)
@@ -2067,9 +2080,10 @@ class StereoRuntime:
     ) -> OpenXRRuntimeResult:
         if not self._active:
             raise RuntimeError("StereoRuntime inference is paused")
+        rgb_frame = _validate_runtime_rgb_frame(rgb_frame)
+        _activate_runtime_cuda_device(rgb_frame.device)
         self.load()
         self._reset_cuda_peak_if_needed()
-        rgb_frame = _validate_runtime_rgb_frame(rgb_frame)
         if os.environ.get("D2S_FRAME_SHAPE_DIAG"):
             import time as _time
 
@@ -2704,6 +2718,7 @@ class StereoRuntime:
         native_capture: Any | None = None,
         capture_frame_id: int | None = None,
     ) -> DepthProfileResult:
+        _activate_runtime_cuda_device(rgb_frame.device)
         strength = float(getattr(self.config, "depth_antialias_strength", 0.0) or 0.0)
         with model_depth_antialiasing(
             strength,

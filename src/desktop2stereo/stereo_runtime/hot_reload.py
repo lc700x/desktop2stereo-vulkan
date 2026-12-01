@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import replace
 from typing import Callable
@@ -324,15 +325,57 @@ class StereoHotReloader:
         self.last_check = 0.0
         self.last_mtime = os.path.getmtime(settings_path) if os.path.exists(settings_path) else 0.0
         self.last_values = None
+        self._stat_lock = threading.Lock()
+        self._stat_cached_mtime = self.last_mtime
+        self._stat_stop = threading.Event()
+        self._stat_async = (
+            os.environ.get("D2S_HOT_RELOAD_ASYNC_STAT", "1")
+            .strip()
+            .lower()
+            not in {"0", "false", "no", "off"}
+        )
+        self._stat_thread = None
+        if self._stat_async:
+            self._stat_thread = threading.Thread(
+                target=self._settings_stat_worker,
+                name="settings-stat",
+                daemon=True,
+            )
+            self._stat_thread.start()
+
+    def _settings_stat_worker(self) -> None:
+        interval = max(0.05, min(0.25, float(self.interval_s or 0.25)))
+        while not self._stat_stop.wait(interval):
+            try:
+                mtime = os.path.getmtime(self.settings_path)
+            except OSError:
+                continue
+            with self._stat_lock:
+                self._stat_cached_mtime = mtime
+
+    def close(self) -> None:
+        self._stat_stop.set()
+        thread = self._stat_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+        self._stat_thread = None
+
+    def _cached_settings_mtime(self) -> float | None:
+        if self._stat_async:
+            with self._stat_lock:
+                return float(self._stat_cached_mtime)
+        try:
+            return os.path.getmtime(self.settings_path)
+        except OSError:
+            return None
 
     def poll_settings_snapshot_if_needed(self, *, runtime, active_preset):
         now = self.clock()
         if now - self.last_check < self.interval_s:
             return None
         self.last_check = now
-        try:
-            mtime = os.path.getmtime(self.settings_path)
-        except OSError:
+        mtime = self._cached_settings_mtime()
+        if mtime is None:
             return None
         if mtime <= self.last_mtime and self.last_values is not None:
             return None

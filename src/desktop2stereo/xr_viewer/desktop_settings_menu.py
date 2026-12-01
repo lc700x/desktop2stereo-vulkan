@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
-from ctypes import wintypes
-from io import BytesIO
 import math
 import multiprocessing
 import os
@@ -18,26 +16,28 @@ import queue
 import subprocess
 import threading
 import time
+from ctypes import wintypes
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 from gui.localization import gettext_for, normalize_locale
+
 from .settings_menu import (
-    MenuControl,
+    _MENU_CONTROL_GAP,
+    _MENU_GROUP_GAP,
+    _MENU_GROUP_PADDING,
+    _MENU_TITLE_HEIGHT,
+    _SCREEN_ROTATION_BUTTON_HEIGHT,
+    _SIDEBAR_CONTROL_PADDING,
+    _SIDEBAR_PANEL_LEFT,
+    _SIDEBAR_PANEL_RIGHT,
     OPENXR_MENU_COLORS,
     OPENXR_MENU_GROUP_LABELS,
     OPENXR_MENU_RADII,
     SETTINGS_MENU_TEXTURE_SIZE,
-    _SCREEN_ROTATION_BUTTON_HEIGHT,
-    _SCREEN_SETTINGS_ROW_GAP,
-    _MENU_GROUP_GAP,
-    _MENU_GROUP_PADDING,
-    _MENU_TITLE_HEIGHT,
-    _SIDEBAR_CONTROL_PADDING,
-    _SIDEBAR_PANEL_LEFT,
-    _SIDEBAR_PANEL_RIGHT,
+    MenuControl,
 )
-
 
 DESKTOP_SETTINGS_ICON_TRANSPARENT_COLOR = "#010101"
 DESKTOP_SETTINGS_ICON_OPACITY = 0.40
@@ -59,13 +59,13 @@ _FLET_SIDEBAR_PADDING = round(_SIDEBAR_CONTROL_PADDING * _FLET_LAYOUT_SCALE)
 _FLET_SIDEBAR_CONTROL_WIDTH = _FLET_SIDEBAR_WIDTH - 2 * _FLET_SIDEBAR_PADDING
 _FLET_GROUP_PADDING = round(_MENU_GROUP_PADDING * _FLET_LAYOUT_SCALE)
 _FLET_SPACING = round(_MENU_GROUP_GAP * _FLET_LAYOUT_SCALE)
-_FLET_INNER_SPACING = round(_SCREEN_SETTINGS_ROW_GAP * _FLET_LAYOUT_SCALE)
+_FLET_INNER_SPACING = round(_MENU_CONTROL_GAP * _FLET_LAYOUT_SCALE)
 _FLET_TITLE_HEIGHT = round(_MENU_TITLE_HEIGHT * _FLET_LAYOUT_SCALE)
 _FLET_BUTTON_PADDING_X = 8
 _FLET_BUTTON_PADDING_Y = 4
 _FLET_BUTTON_HEIGHT = 40
-_FLET_SECONDARY_BUTTON_HEIGHT = 32
-_FLET_STEP_BUTTON_SIZE = 40
+_FLET_SECONDARY_BUTTON_HEIGHT = _FLET_BUTTON_HEIGHT
+_FLET_STEP_BUTTON_SIZE = round(64 * _FLET_LAYOUT_SCALE / 8.0) * 8
 _FLET_FONT_ASSETS_DIR = Path(__file__).resolve().parent / "fonts"
 
 
@@ -248,10 +248,8 @@ def _button_height_for_key(key: str) -> int:
 
 
 def _reset_button_width_for_group(group_key: str) -> int:
-    width = 120 if group_key in {
-        "screen_shape", "screen_rotation", "screen_placement",
-    } else 160
-    return _compact_flet_dimension(width)
+    del group_key
+    return _compact_flet_dimension(120)
 
 
 def _flet_icon_for_control(ft: Any, control: Any) -> Any | None:
@@ -338,14 +336,14 @@ def _make_step_button_style(ft: Any) -> Any:
         padding=ft.Padding.symmetric(horizontal=0, vertical=0),
         elevation=0,
         text_style=ft.TextStyle(size=16, weight=ft.FontWeight.W_600),
-        shape=ft.RoundedRectangleBorder(radius=20),
+        shape=ft.RoundedRectangleBorder(radius=_FLET_STEP_BUTTON_SIZE // 2),
         alignment=ft.Alignment.CENTER,
     )
 
 
 def _make_step_button_label(ft: Any, key: str) -> Any:
     symbol = "-" if ":minus:" in key else "+"
-    return ft.Text(symbol, size=16, text_align=ft.TextAlign.CENTER)
+    return ft.Text(symbol, size=18, text_align=ft.TextAlign.CENTER)
 
 
 def _quit_flet_when_parent_exits(parent_process: Any, commands: Any) -> None:
@@ -1301,11 +1299,17 @@ def _run_flet_desktop_settings_app(
                 minus_control, plus_control = step_controls_for(key)
                 minus_button = (
                     make_step_button(minus_control)
-                    if minus_control is not None else ft.Container(width=_FLET_STEP_BUTTON_SIZE)
+                    if minus_control is not None else ft.Container(
+                        width=_FLET_STEP_BUTTON_SIZE,
+                        height=_FLET_STEP_BUTTON_SIZE,
+                    )
                 )
                 plus_button = (
                     make_step_button(plus_control)
-                    if plus_control is not None else ft.Container(width=_FLET_STEP_BUTTON_SIZE)
+                    if plus_control is not None else ft.Container(
+                        width=_FLET_STEP_BUTTON_SIZE,
+                        height=_FLET_STEP_BUTTON_SIZE,
+                    )
                 )
                 step_widgets[key] = (minus_button, plus_button)
                 slider_widgets[key] = (

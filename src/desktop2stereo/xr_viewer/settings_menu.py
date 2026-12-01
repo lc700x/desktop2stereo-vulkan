@@ -36,21 +36,34 @@ _MENU_GROUP_GAP = 16
 _MENU_TITLE_HEIGHT = 24
 _MENU_TITLE_CARD_GAP = 16
 _MENU_CONTROL_GAP = 16
-_SCREEN_SETTINGS_ROW_GAP = _GRID
+_SCREEN_SETTINGS_ROW_GAP = _MENU_CONTROL_GAP
 _SCREEN_ROTATION_BUTTON_HEIGHT = 48
 _SCREEN_ROTATION_BUTTON_GAP = _MENU_CONTROL_GAP
-_MENU_SLIDER_ROW_STEP = 80
+_MENU_SECONDARY_BUTTON_WIDTH = 120
+_MENU_SECONDARY_BUTTON_HEIGHT = 40
+_MENU_SLIDER_RAIL_HEIGHT = 48
+_MENU_SLIDER_STEP_TARGET_HEIGHT = 64
+_MENU_SLIDER_CENTER_Y_OFFSET = 48
+_MENU_SLIDER_ROW_EXTENT = (
+    _MENU_SLIDER_CENTER_Y_OFFSET + _MENU_SLIDER_STEP_TARGET_HEIGHT // 2
+)
+_MENU_SLIDER_LABEL_OFFSET = 43
+_MENU_SLIDER_ROW_STEP = 96
 _SIDEBAR_PANEL_LEFT = 32
-_SIDEBAR_PANEL_RIGHT = 256
+_SIDEBAR_PANEL_RIGHT = 200
 _SIDEBAR_CONTROL_PADDING = 16
 _SIDEBAR_CONTROL_LEFT = _SIDEBAR_PANEL_LEFT + _SIDEBAR_CONTROL_PADDING
 _SIDEBAR_CONTROL_WIDTH = (
     _SIDEBAR_PANEL_RIGHT - _SIDEBAR_PANEL_LEFT
     - 2 * _SIDEBAR_CONTROL_PADDING
 )
+_CONTENT_SHELL_RIGHT = SETTINGS_MENU_TEXTURE_SIZE[0] - 32
+_MENU_SCROLLBAR_GUTTER = 28
 _CONTENT_PANEL_LEFT = _SIDEBAR_PANEL_RIGHT + _MENU_GROUP_GAP
-_CONTENT_PANEL_RIGHT = SETTINGS_MENU_TEXTURE_SIZE[0] - 32
+_CONTENT_PANEL_RIGHT = _CONTENT_SHELL_RIGHT - _MENU_SCROLLBAR_GUTTER
 _CONTENT_PANEL_WIDTH = _CONTENT_PANEL_RIGHT - _CONTENT_PANEL_LEFT
+_MENU_SCROLLBAR_LEFT = _CONTENT_SHELL_RIGHT - 12
+_MENU_SCROLLBAR_WIDTH = 7
 _CONTENT_LEFT = _CONTENT_PANEL_LEFT + _MENU_GROUP_PADDING
 _CONTENT_RIGHT = _CONTENT_PANEL_RIGHT - _MENU_GROUP_PADDING
 _CONTENT_WIDTH = _CONTENT_RIGHT - _CONTENT_LEFT
@@ -292,22 +305,31 @@ class OpenXrSettingsMenu:
             step: float,
             group: str,
             enabled: bool = True,
-            step_target_height: int = 64,
         ) -> None:
-            # Keep targets centered on the rail; screen placement uses 48 px
-            # targets with an 8 px gap to fit its card inside the viewport.
-            center_y = row_y + 48
+            # Every slider shares one rail, target, and vertical rhythm. The
+            # row starts above the rail so labels get their own clear band.
+            center_y = row_y + _MENU_SLIDER_CENTER_Y_OFFSET
             slider_left = x + 72
             slider_right = x + row_width - 72
             add(
                 key, label,
-                (slider_left, center_y - 24, slider_right - slider_left, 48),
+                (
+                    slider_left,
+                    center_y - _MENU_SLIDER_RAIL_HEIGHT // 2,
+                    slider_right - slider_left,
+                    _MENU_SLIDER_RAIL_HEIGHT,
+                ),
                 kind="slider", minimum=minimum, maximum=maximum, step=step,
                 enabled=enabled, group=group,
             )
             add(
                 f"step:minus:{key}", "-",
-                (x, center_y - step_target_height // 2, 64, step_target_height),
+                (
+                    x,
+                    center_y - _MENU_SLIDER_STEP_TARGET_HEIGHT // 2,
+                    64,
+                    _MENU_SLIDER_STEP_TARGET_HEIGHT,
+                ),
                 kind="slider_step", minimum=minimum, maximum=maximum,
                 step=step, enabled=enabled, group=group,
             )
@@ -315,9 +337,9 @@ class OpenXrSettingsMenu:
                 f"step:plus:{key}", "+",
                 (
                     x + row_width - 64,
-                    center_y - step_target_height // 2,
+                    center_y - _MENU_SLIDER_STEP_TARGET_HEIGHT // 2,
                     64,
-                    step_target_height,
+                    _MENU_SLIDER_STEP_TARGET_HEIGHT,
                 ),
                 kind="slider_step", minimum=minimum, maximum=maximum,
                 step=step, enabled=enabled, group=group,
@@ -369,7 +391,9 @@ class OpenXrSettingsMenu:
                 "screen_navigation", _CONTENT_PANEL_LEFT, 56,
                 _CONTENT_PANEL_WIDTH, 48, title="", fixed=True,
             )
-            navigation_width = (_CONTENT_WIDTH // 3) & ~1
+            navigation_width = (
+                _CONTENT_WIDTH - 2 * _MENU_CONTROL_GAP
+            ) // 3
             add_button(
                 "screen:section:layout", "Layout",
                 (_CONTENT_LEFT, 56, navigation_width, 48),
@@ -378,7 +402,7 @@ class OpenXrSettingsMenu:
             add_button(
                 "screen:section:crop", "Crop",
                 (
-                    _CONTENT_LEFT + navigation_width,
+                    _CONTENT_LEFT + navigation_width + _MENU_CONTROL_GAP,
                     56, navigation_width, 48,
                 ),
                 group="screen_navigation", fixed=True,
@@ -386,8 +410,8 @@ class OpenXrSettingsMenu:
             add_button(
                 "screen:section:passthrough", "Passthrough",
                 (
-                    _CONTENT_LEFT + 2 * navigation_width,
-                    56, _CONTENT_WIDTH - 2 * navigation_width, 48,
+                    _CONTENT_LEFT + 2 * (navigation_width + _MENU_CONTROL_GAP),
+                    56, _CONTENT_WIDTH - 2 * (navigation_width + _MENU_CONTROL_GAP), 48,
                 ),
                 group="screen_navigation", fixed=True,
             )
@@ -414,13 +438,29 @@ class OpenXrSettingsMenu:
                 "render_resolution", render_group_x, 32,
                 picture_column_width, 224,
             )
+            render_quality_reset_top = (
+                328 + (len(render_quality_controls) - 1) * _MENU_SLIDER_ROW_STEP
+                + _MENU_SLIDER_ROW_EXTENT + _MENU_CONTROL_GAP
+            )
+            render_quality_group_height = (
+                render_quality_reset_top + _MENU_SECONDARY_BUTTON_HEIGHT
+                + _MENU_GROUP_PADDING - 272
+            )
+            color_reset_top = (
+                88 + (len(color_controls) - 1) * _MENU_SLIDER_ROW_STEP
+                + _MENU_SLIDER_ROW_EXTENT + _MENU_CONTROL_GAP
+            )
+            color_group_height = (
+                color_reset_top + _MENU_SECONDARY_BUTTON_HEIGHT
+                + _MENU_GROUP_PADDING - 32
+            )
             add_group(
                 "render_quality", render_group_x, 272,
-                picture_column_width, 448,
+                picture_column_width, render_quality_group_height,
             )
             add_group(
                 "color_adjustment", color_group_x, 32,
-                picture_column_width, 608,
+                picture_column_width, color_group_height,
             )
             add_button(
                 "openxr:render_auto", "Headset optimized",
@@ -443,8 +483,10 @@ class OpenXrSettingsMenu:
                 "reset:render_quality", "Reset",
                 (
                     render_group_x + picture_column_width
-                    - _MENU_GROUP_PADDING - 120,
-                    664, 120, 40,
+                    - _MENU_GROUP_PADDING - _MENU_SECONDARY_BUTTON_WIDTH,
+                    render_quality_reset_top,
+                    _MENU_SECONDARY_BUTTON_WIDTH,
+                    _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="render_quality",
             )
@@ -458,15 +500,17 @@ class OpenXrSettingsMenu:
                 "reset:color_adjustment", "Reset",
                 (
                     color_group_x + picture_column_width
-                    - _MENU_GROUP_PADDING - 120,
-                    584, 120, 40,
+                    - _MENU_GROUP_PADDING - _MENU_SECONDARY_BUTTON_WIDTH,
+                    color_reset_top,
+                    _MENU_SECONDARY_BUTTON_WIDTH,
+                    _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="color_adjustment",
             )
         elif self.tab == "depth":
             add_group(
                 "depth_stereo", _CONTENT_PANEL_LEFT, 32,
-                _CONTENT_PANEL_WIDTH, 296,
+                _CONTENT_PANEL_WIDTH, 272,
             )
             add_slider(
                 "depth_strength", "Depth strength", _CONTENT_LEFT, 88, _CONTENT_WIDTH,
@@ -475,19 +519,22 @@ class OpenXrSettingsMenu:
             mode_width = (_CONTENT_WIDTH - _MENU_CONTROL_GAP) // 2
             add_button(
                 "depth:toggle_stereo", "2D / 3D",
-                (_CONTENT_LEFT, 192, mode_width, 48),
+                (_CONTENT_LEFT, 184, mode_width, 48),
                 group="depth_stereo", kind="toggle",
             )
             add_button(
                 "depth:toggle_cross_eyed", "Cross eyed",
                 (
-                    _CONTENT_LEFT + mode_width + _MENU_CONTROL_GAP, 192,
+                    _CONTENT_LEFT + mode_width + _MENU_CONTROL_GAP, 184,
                     mode_width, 48,
                 ), group="depth_stereo", kind="toggle",
             )
             add_button(
                 "reset:depth_stereo", "Reset",
-                (_CONTENT_RIGHT - 120, 272, 120, 40),
+                (
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, 248,
+                    _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
+                ),
                 group="depth_stereo",
             )
         elif self.tab == "glow" and show_glow:
@@ -523,7 +570,10 @@ class OpenXrSettingsMenu:
                 add_button(key, label, box, group="glow_modes")
             add_button(
                 "reset:glow_modes", "Reset",
-                (_CONTENT_RIGHT - 120, 248, 120, 40),
+                (
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, 248,
+                    _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
+                ),
                 group="glow_modes",
             )
             add_group(
@@ -537,7 +587,10 @@ class OpenXrSettingsMenu:
             )
             add_button(
                 "reset:glow_transparency", "Reset",
-                (_CONTENT_RIGHT - 120, 432, 120, 40),
+                (
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, 432,
+                    _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
+                ),
                 group="glow_transparency",
             )
         elif self.tab == "room":
@@ -568,7 +621,7 @@ class OpenXrSettingsMenu:
                     x0 = start_x + column * (column_width + horizontal_gap)
                     y0 = (
                         y + _MENU_TITLE_HEIGHT + _MENU_TITLE_CARD_GAP
-                        + _MENU_GROUP_PADDING + row * _MENU_SLIDER_ROW_STEP
+                        + _MENU_GROUP_PADDING + row * (row_height + _MENU_CONTROL_GAP)
                     )
                     add_button(
                         f"room:model:{model_key}", model_label,
@@ -578,7 +631,7 @@ class OpenXrSettingsMenu:
                 y += group_height + _MENU_GROUP_GAP
             add_group(
                 "room_seats", _CONTENT_PANEL_LEFT, y,
-                _CONTENT_PANEL_WIDTH, 264,
+                _CONTENT_PANEL_WIDTH, 272,
             )
             seat_width = (_CONTENT_WIDTH - 2 * _MENU_CONTROL_GAP) // 3
             seat_gap = _MENU_CONTROL_GAP
@@ -601,10 +654,13 @@ class OpenXrSettingsMenu:
             )
             add_button(
                 "reset:room_seats", "Reset",
-                (_CONTENT_RIGHT - 120, y + 208, 120, 40),
+                (
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, y + 216,
+                    _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
+                ),
                 group="room_seats",
             )
-            y += 264 + _MENU_GROUP_GAP
+            y += 272 + _MENU_GROUP_GAP
             add_group(
                 "room_scene", _CONTENT_PANEL_LEFT, y,
                 _CONTENT_PANEL_WIDTH, 264,
@@ -621,13 +677,16 @@ class OpenXrSettingsMenu:
             )
             add_button(
                 "reset:room_scene", "Reset",
-                (_CONTENT_RIGHT - 120, y + 208, 120, 40),
+                (
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, y + 208,
+                    _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
+                ),
                 group="room_scene",
             )
         elif self.tab == "screen" and self.screen_section == "crop":
             add_group(
                 "screen_crop", _CONTENT_PANEL_LEFT, 120,
-                _CONTENT_PANEL_WIDTH, 368, title="Crop settings",
+                _CONTENT_PANEL_WIDTH, 376, title="Crop settings",
             )
             crop_button_width = (_CONTENT_WIDTH - _MENU_CONTROL_GAP) // 2
             for key, label, box, kind in (
@@ -651,12 +710,15 @@ class OpenXrSettingsMenu:
             )
             add_slider(
                 "screen:crop_height", "Height crop (Top / Bottom)",
-                _CONTENT_LEFT, 328, _CONTENT_WIDTH,
+                _CONTENT_LEFT, 248 + _MENU_SLIDER_ROW_STEP, _CONTENT_WIDTH,
                 0.0, 45.0, 1.0, "screen_crop",
             )
             add_button(
                 "screen:reset_crop", "Reset Crop",
-                (_CONTENT_RIGHT - 160, 424, 160, 48),
+                (
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, 440,
+                    _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
+                ),
                 group="screen_crop",
             )
         elif self.tab == "screen" and self.screen_section == "passthrough":
@@ -680,12 +742,15 @@ class OpenXrSettingsMenu:
             screen_shape_group_height = (
                 _MENU_TITLE_HEIGHT + _MENU_TITLE_CARD_GAP + _MENU_GROUP_PADDING
                 + screen_shape_controls_height + _SCREEN_SETTINGS_ROW_GAP
-                + 32 + _MENU_GROUP_PADDING
+                + _MENU_SECONDARY_BUTTON_HEIGHT + _MENU_GROUP_PADDING
             )
             screen_rotation_top = (
                 screen_shape_top + screen_shape_group_height + _SCREEN_SETTINGS_ROW_GAP
             )
-            screen_rotation_controls_top = screen_rotation_top + 56
+            screen_rotation_controls_top = (
+                screen_rotation_top + _MENU_TITLE_HEIGHT
+                + _MENU_TITLE_CARD_GAP + _MENU_GROUP_PADDING
+            )
             screen_rotation_reset_top = (
                 screen_rotation_controls_top + _SCREEN_ROTATION_BUTTON_HEIGHT
                 + _SCREEN_SETTINGS_ROW_GAP
@@ -693,19 +758,23 @@ class OpenXrSettingsMenu:
             screen_rotation_group_height = (
                 _MENU_TITLE_HEIGHT + _MENU_TITLE_CARD_GAP + _MENU_GROUP_PADDING
                 + _SCREEN_ROTATION_BUTTON_HEIGHT + _SCREEN_SETTINGS_ROW_GAP
-                + 32 + _MENU_GROUP_PADDING
+                + _MENU_SECONDARY_BUTTON_HEIGHT + _MENU_GROUP_PADDING
             )
             screen_placement_top = (
                 screen_rotation_top + screen_rotation_group_height
                 + _SCREEN_SETTINGS_ROW_GAP
             )
-            screen_placement_controls_top = screen_placement_top + 48
+            screen_placement_controls_top = (
+                screen_placement_top + _MENU_TITLE_HEIGHT
+                + _MENU_TITLE_CARD_GAP + _MENU_GROUP_PADDING
+            )
             screen_placement_reset_top = (
-                screen_placement_controls_top + 2 * 56 + 72 + _SCREEN_SETTINGS_ROW_GAP
+                screen_placement_controls_top + 2 * _MENU_SLIDER_ROW_STEP
+                + _MENU_SLIDER_ROW_EXTENT + _SCREEN_SETTINGS_ROW_GAP
             )
             screen_placement_group_height = (
-                screen_placement_reset_top + 32 + _MENU_GROUP_PADDING
-                - screen_placement_top
+                screen_placement_reset_top + _MENU_SECONDARY_BUTTON_HEIGHT
+                + _MENU_GROUP_PADDING - screen_placement_top
             )
             add_group(
                 "screen_shape", _CONTENT_PANEL_LEFT, screen_shape_top,
@@ -727,7 +796,10 @@ class OpenXrSettingsMenu:
             add_button(
                 "reset:screen_shape", "Reset",
                 (
-                    _CONTENT_RIGHT - 120, screen_shape_reset_top, 120, 32,
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH,
+                    screen_shape_reset_top,
+                    _MENU_SECONDARY_BUTTON_WIDTH,
+                    _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="screen_shape",
             )
@@ -759,7 +831,10 @@ class OpenXrSettingsMenu:
             add_button(
                 "reset:screen_rotation", "Reset",
                 (
-                    _CONTENT_RIGHT - 120, screen_rotation_reset_top, 120, 32,
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH,
+                    screen_rotation_reset_top,
+                    _MENU_SECONDARY_BUTTON_WIDTH,
+                    _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="screen_rotation",
             )
@@ -774,14 +849,16 @@ class OpenXrSettingsMenu:
             )):
                 add_slider(
                     key, label, _CONTENT_LEFT,
-                    screen_placement_controls_top + index * 56, _CONTENT_WIDTH,
-                    minimum, maximum, step, "screen_placement",
-                    step_target_height=48,
+                    screen_placement_controls_top + index * _MENU_SLIDER_ROW_STEP,
+                    _CONTENT_WIDTH, minimum, maximum, step, "screen_placement",
                 )
             add_button(
                 "reset:screen_placement", "Reset",
                 (
-                    _CONTENT_RIGHT - 120, screen_placement_reset_top, 120, 32,
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH,
+                    screen_placement_reset_top,
+                    _MENU_SECONDARY_BUTTON_WIDTH,
+                    _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="screen_placement",
             )

@@ -1,28 +1,30 @@
 # Desktop2Stereo OpenXR viewer: shared overlay RGBA texture builders.
 
-from functools import lru_cache
 import math
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageChops, ImageDraw, ImageFont
-
 from gui.localization import gettext_for, normalize_locale
+from PIL import Image, ImageChops, ImageDraw, ImageFont
+from viewer.controller_help import get_controller_help_rows
+
 from .keyboard_layout import _KB_ROWS, _KB_TEX_H, _KB_TEX_W, _KB_UNITS_WIDE, _KeyEntry
 from .laser_params import CURSOR_RING_INNER_RATIO
 from .settings_menu import (
+    _CONTENT_PANEL_LEFT,
+    _CONTENT_SHELL_RIGHT,
+    _MENU_SCROLLBAR_LEFT,
+    _MENU_SCROLLBAR_WIDTH,
+    _MENU_SLIDER_LABEL_OFFSET,
+    _MENU_TITLE_CARD_GAP,
+    _MENU_TITLE_HEIGHT,
+    _SIDEBAR_PANEL_LEFT,
+    _SIDEBAR_PANEL_RIGHT,
     OPENXR_MENU_COLORS,
     OPENXR_MENU_RADII,
     SETTINGS_MENU_TEXTURE_SIZE,
-    _MENU_TITLE_HEIGHT,
-    _MENU_TITLE_CARD_GAP,
-    _CONTENT_PANEL_LEFT,
-    _CONTENT_PANEL_RIGHT,
-    _SIDEBAR_PANEL_LEFT,
-    _SIDEBAR_PANEL_RIGHT,
 )
-from viewer.controller_help import get_controller_help_rows
-
 
 _INTER_FONT_PATH = Path(__file__).resolve().parent / "fonts" / "InterVariable.ttf"
 
@@ -289,7 +291,7 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
     draw.rounded_rectangle(
         (
             _CONTENT_PANEL_LEFT, 32,
-            _CONTENT_PANEL_RIGHT, height - 32,
+            _CONTENT_SHELL_RIGHT, height - 32,
         ),
         radius=OPENXR_MENU_RADII["group"],
         fill=colors["shell"],
@@ -589,7 +591,7 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         )
         label_box = target.textbbox((0, 0), label, font=label_font)
         value_box = target.textbbox((0, 0), value_text, font=value_font)
-        label_top = center_y - 43
+        label_top = center_y - _MENU_SLIDER_LABEL_OFFSET
         target.text(
             (row_left - label_box[0], label_top - label_box[1]),
             label, font=label_font, fill=colors["text"],
@@ -825,8 +827,9 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         thumb_travel = track_height - thumb_height
         scroll_fraction = menu.scroll_offset / layout.scroll_max
         thumb_top = track_top + int(round(thumb_travel * scroll_fraction))
-        track_left = clip_x1 - 12
-        track_right = track_left + 7
+        scale_x = width / SETTINGS_MENU_TEXTURE_SIZE[0]
+        track_left = int(round(_MENU_SCROLLBAR_LEFT * scale_x))
+        track_right = track_left + max(1, int(round(_MENU_SCROLLBAR_WIDTH * scale_x)))
         draw.rounded_rectangle(
             (track_left, track_top, track_right, track_bottom - 1),
             radius=4,
@@ -950,16 +953,32 @@ def build_cursor_rgba(size=64):
     return np.ascontiguousarray(rgba)
 
 
-def build_laser_rgba(width=64, height=512):
-    """Build a transparent vertical beam texture for an OpenXR quad layer."""
+def build_laser_rgba(width=64, height=512, *, phase=0.0):
+    """Build the animated beta3 rainbow beam for an OpenXR quad layer."""
     width = max(4, int(width))
     height = max(16, int(height))
     x = np.abs(np.arange(width, dtype=np.float32) - (width - 1) * 0.5)
     core = np.clip(1.0 - x / max(width * 0.5, 1.0), 0.0, 1.0)
+    t = (
+        np.linspace(0.0, 1.0, height, dtype=np.float32)
+        + float(phase)
+    ) % 1.0
+    stops = np.asarray((0.0, 0.167, 0.333, 0.5, 0.667, 0.833, 1.0))
+    colors = np.asarray((
+        (0.0, 0.4, 1.0),
+        (0.0, 1.0, 1.0),
+        (0.0, 1.0, 0.0),
+        (1.0, 1.0, 0.0),
+        (1.0, 0.5, 0.0),
+        (1.0, 0.0, 0.0),
+        (0.0, 0.4, 1.0),
+    ), dtype=np.float32)
+    rgb = np.column_stack([
+        np.interp(t, stops, colors[:, channel])
+        for channel in range(3)
+    ])
     rgba = np.zeros((height, width, 4), dtype=np.uint8)
-    rgba[..., 0] = 80
-    rgba[..., 1] = 190
-    rgba[..., 2] = 255
+    rgba[..., :3] = np.rint(rgb[:, None, :] * 255.0).astype(np.uint8)
     rgba[..., 3] = np.maximum(0.0, core[None, :] * 255.0).astype(np.uint8)
     return np.ascontiguousarray(rgba)
 

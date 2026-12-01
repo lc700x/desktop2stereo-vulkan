@@ -172,6 +172,14 @@ class GUIConfigMixin:
         self.openxr_render_resolution_dd.value = self._openxr_render_resolution_to_display(
             openxr_render_value
         )
+        xr_refresh = str(cfg.get("XR Display Refresh", DEFAULTS["XR Display Refresh"])).strip().lower()
+        self.xr_refresh_dd.value = {
+            "auto": "Auto",
+            "90": "90 Hz",
+            "90hz": "90 Hz",
+            "60": "60 Hz",
+            "60hz": "60 Hz",
+        }.get(xr_refresh, "Auto")
         fixed_width = self._parse_int(cfg.get("Render Fixed Width", DEFAULTS["Render Fixed Width"]), DEFAULTS["Render Fixed Width"])
         fixed_height = self._parse_int(cfg.get("Render Fixed Height", DEFAULTS["Render Fixed Height"]), DEFAULTS["Render Fixed Height"])
         self.render_fixed_dd.value = self._fixed_size_to_display(fixed_width, fixed_height)
@@ -487,6 +495,11 @@ class GUIConfigMixin:
             "Run Mode": self.run_mode_key,
             "XR Headset Model": display_to_xr_headset(self.xr_headset_dd.value),
             "XR Preview Window": self.xr_preview_cb.value,
+            "XR Display Refresh": {
+                "Auto": "auto",
+                "90 Hz": "90",
+                "60 Hz": "60",
+            }.get(self.xr_refresh_dd.value, "auto"),
             "VSync": self.local_vsync_cb.value,
             "Window Preview": window_preview,
             "Processing Resolution": self._config.get("Processing Resolution", DEFAULTS["Processing Resolution"]),
@@ -705,6 +718,11 @@ class GUIConfigMixin:
                 )
                 else "manual"
             ),
+            "XR Display Refresh": {
+                "Auto": "auto",
+                "90 Hz": "90",
+                "60 Hz": "60",
+            }.get(self.xr_refresh_dd.value, "auto"),
             "Cross Eyed": bool(self.cross_eyed_cb.value),
             "Audio Delay": self._parse_float(
                 self.audio_delay_tf.value, DEFAULTS["Audio Delay"]

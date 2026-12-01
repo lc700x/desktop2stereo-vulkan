@@ -1,5 +1,9 @@
 # OpenXR Single-SBS Projection A/B
 
+> 2026-11-29 update: the default OpenXR screen path is now the stereo Screen Quad.
+> This document describes the silent Projection fallback used when that Quad path
+is unavailable or explicitly disabled with `D2S_OPENXR_SCREEN_QUAD_REPROJECTION=0`.
+
 ## Purpose
 
 Provide an opt-in OpenXR Vulkan presentation layout that stores both eye views in

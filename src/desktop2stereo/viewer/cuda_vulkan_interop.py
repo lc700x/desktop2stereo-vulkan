@@ -22,6 +22,26 @@ class CudaVulkanInteropError(RuntimeError):
     pass
 
 
+def bind_cuda_device_for_luid(adapter_luid: int) -> None:
+    """Select the CUDA device that owns the Win32 handles on this thread."""
+    if os.name != "nt" or not adapter_luid:
+        return
+
+    import torch
+    from wc_cuda import get_luid
+
+    for index in range(torch.cuda.device_count()):
+        luid = get_luid(index)
+        if isinstance(luid, (tuple, list)) and len(luid) == 2:
+            low, high = (int(part) & 0xFFFFFFFF for part in luid)
+            luid = (high << 32) | low
+        if int(luid or 0) == adapter_luid:
+            if torch.cuda.current_device() != index:
+                torch.cuda.set_device(index)
+            return
+    raise CudaVulkanInteropError(f"No CUDA device matches adapter LUID 0x{adapter_luid:016x}")
+
+
 class _Win32Handle(ctypes.Structure):
     _fields_ = [("handle", ctypes.c_void_p), ("name", ctypes.c_void_p)]
 
@@ -461,6 +481,8 @@ class CudaVulkanImageImporter:
         lib.cudaExternalMemoryGetMappedBuffer.restype = ctypes.c_int
         lib.cudaMemcpy2DToArrayAsync.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p]
         lib.cudaMemcpy2DToArrayAsync.restype = ctypes.c_int
+        lib.cudaMemcpy2DFromArrayAsync.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p]
+        lib.cudaMemcpy2DFromArrayAsync.restype = ctypes.c_int
         lib.cudaMemcpy2DAsync.argtypes = [
             ctypes.c_void_p,
             ctypes.c_size_t,
@@ -575,6 +597,58 @@ class CudaVulkanImageImporter:
         self._slots[key] = _CudaSlot(target, external_memory, array)
         target.close_export_handle()
         return target.resource
+
+    def copy_tensor_from_vulkan(
+        self,
+        target: VulkanExportableImage,
+        tensor: Any,
+        *,
+        stream: int | None = None,
+    ) -> None:
+        """Copy an imported Vulkan image into a CUDA tensor on the GPU."""
+        self.register_slot(target)
+        if getattr(tensor, "device", None) is None or str(tensor.device.type) != "cuda":
+            raise CudaVulkanInteropError(
+                "CUDA Vulkan copy-out requires a CUDA tensor"
+            )
+        if getattr(tensor, "dtype", None) is None or str(tensor.dtype) != "torch.uint8":
+            raise CudaVulkanInteropError(
+                "CUDA Vulkan copy-out requires torch.uint8 RGBA tensor"
+            )
+        if getattr(tensor, "ndim", 0) != 3 or tuple(tensor.shape) != (
+            target.height,
+            target.width,
+            4,
+        ):
+            raise CudaVulkanInteropError(
+                "CUDA Vulkan copy-out requires HxWx4 tensor matching target"
+            )
+        if not bool(tensor.is_contiguous()):
+            raise CudaVulkanInteropError(
+                "CUDA Vulkan copy-out requires a contiguous tensor"
+            )
+        if stream is None:
+            import torch
+
+            stream = int(
+                torch.cuda.current_stream(device=tensor.device).cuda_stream
+            )
+        slot = self._slots[id(target)]
+        row_bytes = int(target.width) * 4
+        self._check(
+            self._cudart.cudaMemcpy2DFromArrayAsync(
+                ctypes.c_void_p(int(tensor.data_ptr())),
+                row_bytes,
+                slot.array,
+                0,
+                0,
+                row_bytes,
+                int(target.height),
+                self._CUDA_MEMCPY_DEVICE_TO_DEVICE,
+                ctypes.c_void_p(int(stream)),
+            ),
+            "cudaMemcpy2DFromArrayAsync",
+        )
 
     def copy_tensor(self, tensor: Any, target: VulkanExportableImage, *, stream: int | None = None) -> VulkanImageResource:
         resource = self.register_slot(target)

@@ -222,6 +222,7 @@ DEFAULTS = {
     "Run Mode": "OpenXR Link",
     "XR Headset Model": DEFAULT_XR_HEADSET_MODEL,
     "XR Preview Window": True,
+    "XR Display Refresh": "auto",
     "VSync": False,
     "Window Preview": False,
     "Target FPS": 0,

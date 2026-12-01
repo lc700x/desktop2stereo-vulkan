@@ -54,6 +54,10 @@ XR_HEADSET_PRESETS = (
     XRHeadsetPreset("HTC VIVE Pro / Cosmos", "vr", "HTC VIVE Pro / Cosmos", 1.5, 2),
     XRHeadsetPreset("Valve Index", "vr", "Valve Index", 1.5, 2),
     XRHeadsetPreset("Pimax Crystal / Light", "vr", "Pimax Crystal / Light", 1.0, 8),
+    # Pimax lists Crystal Super at 3840x3840 per eye and Dream Air at
+    # 3840x3552 per eye; both map to the 8K-class sampling tier.
+    XRHeadsetPreset("Pimax Crystal Super", "vr", "Pimax Crystal Super", 1.0, 8),
+    XRHeadsetPreset("Pimax Dream Air", "vr", "Pimax Dream Air", 1.0, 8),
     XRHeadsetPreset("Pimax 8K/5K/Artisan", "vr", "Pimax 8K/5K/Artisan", 1.5, 8),
     XRHeadsetPreset("DPVR E4 / E3", "vr", "DPVR E4 / E3", 1.0, 4),
     XRHeadsetPreset("Sony PS VR2", "vr", "Sony PS VR2", 2.0, 4),
@@ -70,6 +74,12 @@ XR_HEADSET_PRESETS = (
 _PRESETS_BY_KEY = {preset.key: preset for preset in XR_HEADSET_PRESETS}
 _PRESETS_BY_DISPLAY = {preset.display_name: preset for preset in XR_HEADSET_PRESETS}
 _PRESET_ALIASES = {
+    "小派Super": "Pimax Crystal Super",
+    "小派 Super": "Pimax Crystal Super",
+    "Pimax Super": "Pimax Crystal Super",
+    "DreamAir": "Pimax Dream Air",
+    "Dream Air": "Pimax Dream Air",
+    "小派 Dream Air": "Pimax Dream Air",
     "雷鸟 Air 2 / 3 / 2s / Plus": "RayNeo Air 2 / 3 / 2s / Plus",
     "雷神 Air 1S": "Thunderobot Air 1S",
     "华为 Vision Glass": "Huawei Vision Glass",
@@ -85,6 +95,8 @@ _SYSTEM_NAME_PRESETS = (
     (("vivefocus3", "vivefocusvision"), "HTC VIVE Focus 3 / Vision"),
     (("vivepro", "vivecosmos", "cosmos"), "HTC VIVE Pro / Cosmos"),
     (("valveindex",), "Valve Index"),
+    (("pimaxcrystalsuper", "crystalsuper", "pimaxsuper"), "Pimax Crystal Super"),
+    (("pimaxdreamair", "dreamair"), "Pimax Dream Air"),
     (("pimaxcrystal", "crystal"), "Pimax Crystal / Light"),
     (("pimax8k", "pimax5k", "pimaxartisan"), "Pimax 8K/5K/Artisan"),
     (("dpvrsuper", "dpvre4", "dpvre3"), "DPVR E4 / E3"),

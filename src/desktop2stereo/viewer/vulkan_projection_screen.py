@@ -25,6 +25,11 @@ class VulkanProjectionScreenPass:
     _GLOW_SHELL_SEGMENTS = 48
     _GLOW_SHELL_RADIAL_SEGMENTS = 24
     _GLOW_VERTEX_COUNT = (_GLOW_SEGMENTS + 1) * 2
+    # Flat Glow uses the exact legacy 8-rectangle topology (48 vertices).
+    # Curved Glow uses four outer/inner bands with 48 segments and one quad
+    # per outer corner (388 quads / 2328 vertices).
+    _GLOW_FLAT_VERTEX_COUNT = 8 * 6
+    _GLOW_CURVED_VERTEX_COUNT = 388 * 6
     _VEIL_FLAT_VERTEX_COUNT = 4 * 8 * 8 * 6
     _VEIL_CURVED_VERTEX_COUNT = (_GLOW_SEGMENTS * 2 + 2) * 6
     _SURROUND_VERTEX_COUNT = (
@@ -36,6 +41,7 @@ class VulkanProjectionScreenPass:
     _CONTROLLER_OVERLAY_PARAM_SIZE = 288
     _PUSH_CONSTANT_SIZE = 128
     _DESCRIPTOR_COUNT = 6
+    _PREVIEW_DESCRIPTOR_COUNT = 64
     _QUALITY_SLOT_COUNT = 3
     _DEFAULT_MIP_LOD_BIAS = -0.35
     _DEFAULT_MAX_MIP_LOD = 0.35
@@ -80,6 +86,10 @@ class VulkanProjectionScreenPass:
         self.shader_modules: list[Any] = []
         self.descriptor_set_layout = None
         self.descriptor_pool = None
+        self.preview_descriptor_pool = None
+        self.preview_descriptor_sets: list[Any] = []
+        self.preview_crop_buffers: list[Any] = []
+        self.preview_descriptor_timelines: list[int] = []
         self.descriptor_sets: list[Any] = []
         self.descriptor_timelines = [0] * self._DESCRIPTOR_COUNT
         self.rcas_descriptor_sets: list[Any] = []
@@ -122,8 +132,10 @@ class VulkanProjectionScreenPass:
         self.overlay_render_pass = None
         self.pipeline_layout = None
         self.pipeline = None
+        self.overlay_quad_pipeline = None
         self.underlay_pipeline = None
         self.glow_pipeline = None
+        self.glow_curved_pipeline = None
         self.veil_pipeline = None
         self.surround_pipeline = None
         self.laser_pipeline = None
@@ -399,6 +411,70 @@ class VulkanProjectionScreenPass:
             VulkanStorageBuffer(self.context, 32)
             for _ in range(self._DESCRIPTOR_COUNT)
         ]
+        self.preview_descriptor_pool = vk.vkCreateDescriptorPool(
+            self.context.device,
+            vk.VkDescriptorPoolCreateInfo(
+                sType=vk.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                maxSets=self._PREVIEW_DESCRIPTOR_COUNT,
+                poolSizeCount=2,
+                pPoolSizes=[
+                    vk.VkDescriptorPoolSize(
+                        type=vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                        descriptorCount=self._PREVIEW_DESCRIPTOR_COUNT,
+                    ),
+                    vk.VkDescriptorPoolSize(
+                        type=vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                        descriptorCount=self._PREVIEW_DESCRIPTOR_COUNT,
+                    ),
+                ],
+            ),
+            None,
+        )
+        self.preview_descriptor_sets = list(
+            vk.vkAllocateDescriptorSets(
+                self.context.device,
+                vk.VkDescriptorSetAllocateInfo(
+                    sType=vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                    descriptorPool=self.preview_descriptor_pool,
+                    descriptorSetCount=self._PREVIEW_DESCRIPTOR_COUNT,
+                    pSetLayouts=[self.descriptor_set_layout]
+                    * self._PREVIEW_DESCRIPTOR_COUNT,
+                ),
+            )
+        )
+        self.preview_crop_buffers = [
+            VulkanStorageBuffer(self.context, 32)
+            for _ in range(self._PREVIEW_DESCRIPTOR_COUNT)
+        ]
+        full_crop = struct.pack("<8f", 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0)
+        for descriptor_set, buffer in zip(
+            self.preview_descriptor_sets, self.preview_crop_buffers
+        ):
+            buffer.write_bytes(full_crop)
+            vk.vkUpdateDescriptorSets(
+                self.context.device,
+                1,
+                [
+                    vk.VkWriteDescriptorSet(
+                        sType=vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                        dstSet=descriptor_set,
+                        dstBinding=1,
+                        descriptorCount=1,
+                        descriptorType=vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                        pBufferInfo=[
+                            vk.VkDescriptorBufferInfo(
+                                buffer=buffer.buffer,
+                                offset=0,
+                                range=32,
+                            )
+                        ],
+                    )
+                ],
+                0,
+                None,
+            )
+        self.preview_descriptor_timelines = [0] * self._PREVIEW_DESCRIPTOR_COUNT
+        self._preview_descriptor_cursor = 0
         full_crop = struct.pack("<8f", 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0)
         for descriptor_set, buffer in zip(self.descriptor_sets, self.screen_crop_buffers):
             buffer.write_bytes(full_crop)
@@ -788,6 +864,75 @@ class VulkanProjectionScreenPass:
             ],
             None,
         )
+        self.overlay_quad_pipeline = vk.vkCreateGraphicsPipelines(
+            self.context.device,
+            None,
+            1,
+            [
+                vk.VkGraphicsPipelineCreateInfo(
+                    sType=vk.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+                    stageCount=len(stages),
+                    pStages=stages,
+                    pVertexInputState=vk.VkPipelineVertexInputStateCreateInfo(
+                        sType=vk.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+                    ),
+                    pInputAssemblyState=vk.VkPipelineInputAssemblyStateCreateInfo(
+                        sType=vk.VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                        topology=vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+                    ),
+                    pViewportState=vk.VkPipelineViewportStateCreateInfo(
+                        sType=vk.VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+                        viewportCount=1,
+                        scissorCount=1,
+                    ),
+                    pRasterizationState=vk.VkPipelineRasterizationStateCreateInfo(
+                        sType=vk.VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                        polygonMode=vk.VK_POLYGON_MODE_FILL,
+                        cullMode=vk.VK_CULL_MODE_NONE,
+                        frontFace=vk.VK_FRONT_FACE_COUNTER_CLOCKWISE,
+                        lineWidth=1.0,
+                    ),
+                    pMultisampleState=vk.VkPipelineMultisampleStateCreateInfo(
+                        sType=vk.VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                        rasterizationSamples=vk.VK_SAMPLE_COUNT_1_BIT,
+                    ),
+                    pColorBlendState=vk.VkPipelineColorBlendStateCreateInfo(
+                        sType=vk.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+                        attachmentCount=1,
+                        pAttachments=[
+                            vk.VkPipelineColorBlendAttachmentState(
+                                blendEnable=vk.VK_TRUE,
+                                srcColorBlendFactor=vk.VK_BLEND_FACTOR_SRC_ALPHA,
+                                dstColorBlendFactor=vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                colorBlendOp=vk.VK_BLEND_OP_ADD,
+                                srcAlphaBlendFactor=vk.VK_BLEND_FACTOR_ONE,
+                                dstAlphaBlendFactor=vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                alphaBlendOp=vk.VK_BLEND_OP_ADD,
+                                colorWriteMask=(
+                                    vk.VK_COLOR_COMPONENT_R_BIT
+                                    | vk.VK_COLOR_COMPONENT_G_BIT
+                                    | vk.VK_COLOR_COMPONENT_B_BIT
+                                    | vk.VK_COLOR_COMPONENT_A_BIT
+                                ),
+                            )
+                        ],
+                    ),
+                    pDynamicState=vk.VkPipelineDynamicStateCreateInfo(
+                        sType=vk.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+                        dynamicStateCount=2,
+                        pDynamicStates=[
+                            vk.VK_DYNAMIC_STATE_VIEWPORT,
+                            vk.VK_DYNAMIC_STATE_SCISSOR,
+                        ],
+                    ),
+                    layout=self.pipeline_layout,
+                    renderPass=self.overlay_render_pass,
+                    subpass=0,
+                    basePipelineIndex=-1,
+                )
+            ],
+            None,
+        )[0]
         glow_stages = [
             vk.VkPipelineShaderStageCreateInfo(
                 sType=vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -807,11 +952,10 @@ class VulkanProjectionScreenPass:
         ) -> Any:
             blend = vk.VkPipelineColorBlendAttachmentState(
                 blendEnable=vk.VK_TRUE,
-                srcColorBlendFactor=(
-                    vk.VK_BLEND_FACTOR_ONE
-                    if additive or maximum
-                    else vk.VK_BLEND_FACTOR_SRC_ALPHA
-                ),
+                # Glow/Veil shaders emit premultiplied color, matching beta3's
+                # ONE / ONE_MINUS_SRC_ALPHA blend. Using SRC_ALPHA here applies
+                # alpha twice and creates dark edge ghosting.
+                srcColorBlendFactor=vk.VK_BLEND_FACTOR_ONE,
                 dstColorBlendFactor=(
                     vk.VK_BLEND_FACTOR_ONE
                     if additive or maximum
@@ -896,6 +1040,9 @@ class VulkanProjectionScreenPass:
 
         self.glow_pipeline = create_glow_pipeline(
             vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, additive=False
+        )
+        self.glow_curved_pipeline = create_glow_pipeline(
+            vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, additive=False
         )
         self.veil_pipeline = create_glow_pipeline(
             vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, additive=False
@@ -1696,6 +1843,87 @@ class VulkanProjectionScreenPass:
         self._last_submit_timeline = int(timeline)
         return int(timeline)
 
+    def submit_overlay_quads(
+        self,
+        target: Any,
+        draws: list[dict[str, Any]],
+        *,
+        wait_for_timeline: int = 0,
+        signal_semaphore: Any | None = None,
+        signal_semaphore_value: int | None = None,
+    ) -> int:
+        """Composite arbitrary world-space quads into one existing target."""
+        if self.overlay_quad_pipeline is None or self.overlay_render_pass is None:
+            raise RuntimeError("Vulkan overlay Quad pipeline is unavailable")
+        if not draws:
+            raise ValueError("overlay Quad submission requires at least one draw")
+        if len(draws) > self._PREVIEW_DESCRIPTOR_COUNT:
+            raise ValueError("too many overlay Quads for the preview descriptor ring")
+        prepared: list[tuple[int, dict[str, Any]]] = []
+        start = int(self._preview_descriptor_cursor)
+        target_state = self.context.image_state(target.image)
+        for offset, item in enumerate(draws):
+            descriptor_index = (start + offset) % self._PREVIEW_DESCRIPTOR_COUNT
+            source = item["source"]
+            draw = self._prepare_draw(
+                source,
+                target,
+                array_layer=0,
+                eye_index=0,
+                frame_slot=offset % 3,
+                push_constants=item["push_constants"],
+                clear_color=(0.0, 0.0, 0.0, 0.0),
+                source_crop_uv=tuple(
+                    item.get("source_crop_uv", (0.0, 0.0, 1.0, 1.0))
+                ),
+                source_ready_in_submission=True,
+                descriptor_set=self.preview_descriptor_sets[descriptor_index],
+                descriptor_timelines=self.preview_descriptor_timelines,
+                descriptor_index=descriptor_index,
+                crop_buffer=self.preview_crop_buffers[descriptor_index],
+                transition_source=True,
+                overlay=True,
+                target_rect=(0, 0, int(target.width), int(target.height)),
+            )
+            draw["pipeline"] = self.overlay_quad_pipeline
+            draw["render_pass"] = self.overlay_render_pass
+            draw["target_old_layout"] = (
+                target_state.layout
+                if offset == 0
+                else self.vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+            )
+            prepared.append((descriptor_index, draw))
+        self._preview_descriptor_cursor = (
+            start + len(prepared)
+        ) % self._PREVIEW_DESCRIPTOR_COUNT
+
+        def record_stereo(command_buffer: Any) -> None:
+            for _index, overlay_draw in prepared:
+                self._record_draw(command_buffer, overlay_draw)
+
+        timeline = int(
+            self.context.submit_on(
+                "graphics",
+                record_stereo,
+                wait_for_timeline=int(wait_for_timeline) or None,
+                signal_semaphore=signal_semaphore,
+                signal_semaphore_value=signal_semaphore_value,
+            )
+        )
+        for descriptor_index, _draw in prepared:
+            self.preview_descriptor_timelines[descriptor_index] = timeline
+        self.context.register_image_state(
+            target.image,
+            ImageState(
+                layout=self.vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                access_mask=self.vk.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                stage_mask=self.vk.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                queue_family_index=self.context.queue_family_index,
+            ),
+        )
+        self._last_submit_timeline = timeline
+        return timeline
+
     def submit_stereo(
         self,
         draws: list[dict[str, Any]],
@@ -1703,10 +1931,29 @@ class VulkanProjectionScreenPass:
         load_target: bool = False,
         wait_for_timeline: int = 0,
         extra_wait_semaphores: list[Any] | tuple[Any, ...] = (),
+        skip_screen: bool = False,
     ) -> int:
         """Submit both eye projection draws in one graphics queue submission."""
         if len(draws) != 2:
             raise ValueError("stereo projection requires exactly two draws")
+        if skip_screen:
+            # The screen already lives in Quad layers. Keep the projection
+            # targets in COLOR_ATTACHMENT_OPTIMAL after the presenter clear,
+            # but still honor environment/Glow/Filament completion waits.
+            wait_semaphores = [
+                item for item in extra_wait_semaphores if item is not None
+            ]
+            submit_profile: dict[str, float] = {}
+            timeline = self.context.submit_on(
+                "graphics",
+                lambda _command_buffer: None,
+                wait_semaphore=wait_semaphores,
+                wait_for_timeline=int(wait_for_timeline),
+                on_submit_profile=submit_profile.update,
+            )
+            self.last_submit_profile = submit_profile
+            self._last_submit_timeline = int(timeline)
+            return int(timeline)
         prepared = []
         for item in draws:
             draw = self._prepare_draw(
@@ -1740,11 +1987,13 @@ class VulkanProjectionScreenPass:
             item for item in extra_wait_semaphores if item is not None
         )
         submit_profile: dict[str, float] = {}
+        def record_stereo(command_buffer: Any) -> None:
+            for draw in prepared:
+                self._record_draw(command_buffer, draw)
+
         timeline = self.context.submit_on(
             "graphics",
-            lambda command_buffer: [
-                self._record_draw(command_buffer, draw) for draw in prepared
-            ],
+            record_stereo,
             wait_semaphore=wait_semaphores,
             wait_for_timeline=int(wait_for_timeline),
             on_submit_profile=submit_profile.update,
@@ -1801,8 +2050,15 @@ class VulkanProjectionScreenPass:
                 glow_draw["target_old_layout"] = self.vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
             glow_draw["pipeline_layout"] = self.glow_pipeline_layout
             if mode == 1:
-                glow_draw["pipeline"] = self.glow_pipeline
-                glow_draw["vertex_count"] = self._GLOW_VERTEX_COUNT
+                # Both paths are explicit triangle lists. Flat screens use
+                # the beta3 8-rectangle mesh; curved screens use the segmented
+                # band mesh. The topology must match the shader branch.
+                glow_draw["pipeline"] = self.glow_curved_pipeline
+                glow_draw["vertex_count"] = (
+                    self._GLOW_CURVED_VERTEX_COUNT
+                    if bool(item.get("glow_curved", False))
+                    else self._GLOW_FLAT_VERTEX_COUNT
+                )
             elif mode == 2:
                 glow_draw["pipeline"] = self.veil_pipeline
                 glow_draw["vertex_count"] = (
@@ -1852,6 +2108,8 @@ class VulkanProjectionScreenPass:
             target, array_layer, overlay=not bool(clear_target)
         )
         return {
+            "source": source,
+            "transition_source": bool(transition_source),
             "target": target,
             "array_layer": int(array_layer),
             "target_rect": self._normalize_target_rect(target, target_rect),
@@ -2250,6 +2508,128 @@ class VulkanProjectionScreenPass:
         self._last_submit_timeline = int(timeline)
         return int(timeline)
 
+    def supports_stereo_quality_image(
+        self,
+        mode: str,
+        *,
+        target_format: int | None = None,
+    ) -> bool:
+        """Return whether the GPU can target a Quad swapchain losslessly."""
+        if target_format is not None and int(target_format) != int(self.target_format):
+            return False
+        if mode == "native_mip":
+            return self.copy_pipeline is not None
+        if mode not in {"downsample_lanczos_rcas", "upscale_easu"}:
+            return False
+        use_rcas = self.rcas_sharpness > 0.0
+        return bool(
+            self.quality_pipeline is not None
+            and self.copy_pipeline is not None
+            and (not use_rcas or self.rcas_pipeline is not None)
+        )
+
+    def try_submit_stereo_image_copy(
+        self,
+        draws: list[dict[str, Any]],
+        *,
+        wait_for_timeline: int = 0,
+        extra_wait_semaphores: list[Any] | tuple[Any, ...] = (),
+    ) -> int | None:
+        """Copy two already-published eye images in one graphics submission."""
+        if len(draws) != 2 or self.copy_pipeline is None or self.copy_pipeline_layout is None:
+            return None
+        if any(int(item["target"].format) != int(self.target_format) for item in draws):
+            return None
+        completed = self.context.completed_timeline_value()
+        if completed is None:
+            return None
+        descriptor_indices = [
+            (int(item["eye_index"]) * 3 + int(item["frame_slot"])) % self._DESCRIPTOR_COUNT
+            for item in draws
+        ]
+        if any(
+            int(self.descriptor_timelines[index]) > int(completed)
+            for index in descriptor_indices
+        ):
+            return None
+        prepared: list[dict[str, Any]] = []
+        for item, descriptor_index in zip(draws, descriptor_indices):
+            try:
+                prepared.append(
+                    self._prepare_copy_draw(
+                        item["source"],
+                        item["target"],
+                        descriptor_index,
+                        descriptor_sets=self.descriptor_sets,
+                        target_rect=item.get("target_rect"),
+                    )
+                )
+            except ValueError:
+                return None
+        wait_semaphores = [
+            item["wait_semaphore"]
+            for item in draws
+            if item.get("wait_semaphore") is not None
+        ]
+        wait_semaphores.extend(
+            item for item in extra_wait_semaphores if item is not None
+        )
+        submit_profile: dict[str, float] = {}
+
+        def record_stereo(command_buffer: Any) -> None:
+            for draw in prepared:
+                self._record_copy_draw(command_buffer, draw)
+
+        timeline = self.context.submit_on(
+            "graphics",
+            record_stereo,
+            wait_semaphore=wait_semaphores,
+            wait_for_timeline=int(wait_for_timeline),
+            on_submit_profile=submit_profile.update,
+        )
+        self.last_submit_profile = submit_profile
+        for draw in prepared:
+            self._complete_draw(draw, timeline)
+        self._last_submit_timeline = int(timeline)
+        return int(timeline)
+
+    def try_submit_stereo_quality_image(
+        self,
+        draws: list[dict[str, Any]],
+        *,
+        mode: str,
+        filter_scale: float,
+        upscale_scale: float,
+        quality_width: int,
+        quality_height: int,
+        wait_for_timeline: int = 0,
+        extra_wait_semaphores: list[Any] | tuple[Any, ...] = (),
+    ) -> int | None:
+        """Generate per-eye Quad textures through the configured quality chain."""
+        if mode == "native_mip":
+            if any(
+                int(item["source"].width) != int(quality_width)
+                or int(item["source"].height) != int(quality_height)
+                for item in draws
+            ):
+                return None
+            return self.try_submit_stereo_image_copy(
+                draws,
+                wait_for_timeline=wait_for_timeline,
+                extra_wait_semaphores=extra_wait_semaphores,
+            )
+        return self.try_submit_stereo_quality_mip(
+            draws,
+            mode=mode,
+            filter_scale=filter_scale,
+            upscale_scale=upscale_scale,
+            quality_width=quality_width,
+            quality_height=quality_height,
+            final_copy=True,
+            wait_for_timeline=wait_for_timeline,
+            extra_wait_semaphores=extra_wait_semaphores,
+        )
+
     def try_submit_stereo_quality_mip(
         self,
         draws: list[dict[str, Any]],
@@ -2260,6 +2640,7 @@ class VulkanProjectionScreenPass:
         quality_width: int | None = None,
         quality_height: int | None = None,
         load_target: bool = False,
+        final_copy: bool = False,
         wait_for_timeline: int = 0,
         extra_wait_semaphores: list[Any] | tuple[Any, ...] = (),
     ) -> int | None:
@@ -2286,6 +2667,8 @@ class VulkanProjectionScreenPass:
             return None
         source = draws[0]["source"]
         target_format = int(draws[0]["target"].format)
+        if final_copy and target_format != int(self.target_format):
+            return None
         if any(
             int(item["source"].width) != int(source.width)
             or int(item["source"].height) != int(source.height)
@@ -2418,19 +2801,33 @@ class VulkanProjectionScreenPass:
                         descriptor_sets=self.rcas_descriptor_sets,
                     )
                 )
-            screen_draw = self._prepare_draw(
-                mip, item["target"], array_layer=int(item["array_layer"]),
-                eye_index=eye_index, frame_slot=int(item["frame_slot"]),
-                push_constants=item["push_constants"], clear_color=item["clear_color"],
-                source_crop_uv=item.get("source_crop_uv"),
-                target_rect=item.get("target_rect"),
-                source_ready_in_submission=True,
-                overlay=bool(load_target),
-            )
-            if load_target:
-                screen_draw["target_old_layout"] = (
-                    self.vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+            if final_copy:
+                # Quad layers need a finished, quality-filtered image rather
+                # than the projection geometry pass.  Use the dedicated copy
+                # descriptor set so the source descriptor for the quality
+                # draw cannot be overwritten before command-buffer execution.
+                screen_draw = self._prepare_copy_draw(
+                    mip,
+                    item["target"],
+                    descriptor_index,
+                    source_ready_in_submission=True,
+                    descriptor_sets=self.descriptor_sets,
+                    target_rect=item.get("target_rect"),
                 )
+            else:
+                screen_draw = self._prepare_draw(
+                    mip, item["target"], array_layer=int(item["array_layer"]),
+                    eye_index=eye_index, frame_slot=int(item["frame_slot"]),
+                    push_constants=item["push_constants"], clear_color=item["clear_color"],
+                    source_crop_uv=item.get("source_crop_uv"),
+                    target_rect=item.get("target_rect"),
+                    source_ready_in_submission=True,
+                    overlay=bool(load_target),
+                )
+                if load_target:
+                    screen_draw["target_old_layout"] = (
+                        self.vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                    )
             screen_draws.append(screen_draw)
         seen_targets: set[int] = set()
         for screen_draw in screen_draws:
@@ -2466,7 +2863,10 @@ class VulkanProjectionScreenPass:
                     mip_draw["target"],
                     int(mip_draw["target_old_layout"]),
                 )
-                self._record_draw(command_buffer, screen_draws[index])
+                if final_copy:
+                    self._record_copy_draw(command_buffer, screen_draws[index])
+                else:
+                    self._record_draw(command_buffer, screen_draws[index])
 
         timeline = self.context.submit_on(
             "graphics",
@@ -3182,6 +3582,9 @@ class VulkanProjectionScreenPass:
         source_ready_in_submission: bool = False,
         descriptor_set: Any | None = None,
         descriptor_timelines: list[int] | None = None,
+        descriptor_index: int | None = None,
+        crop_buffer: Any | None = None,
+        transition_source: bool = False,
         overlay: bool = False,
     ) -> dict[str, Any]:
         if (
@@ -3195,15 +3598,23 @@ class VulkanProjectionScreenPass:
         source_state = self.context.image_state(source.image)
         if (
             not source_ready_in_submission
-            and source_state.layout != self.vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+            and not transition_source
+            and source_state.layout not in {
+                self.vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                self.vk.VK_IMAGE_LAYOUT_GENERAL,
+            }
         ):
             raise ValueError("projection screen source must be shader-readable")
-        descriptor_index = (int(eye_index) * 3 + int(frame_slot)) % self._DESCRIPTOR_COUNT
+        if descriptor_index is None:
+            descriptor_index = (
+                int(eye_index) * 3 + int(frame_slot)
+            ) % self._DESCRIPTOR_COUNT
+        descriptor_index = int(descriptor_index)
         timeline_slots = descriptor_timelines or self.descriptor_timelines
         last_use = timeline_slots[descriptor_index]
         if last_use:
             self.context.wait_for_timeline(last_use)
-        use_screen_crop = descriptor_set is None
+        use_screen_crop = descriptor_set is None or crop_buffer is not None
         descriptor_set = descriptor_set or self.descriptor_sets[descriptor_index]
         if use_screen_crop:
             try:
@@ -3218,7 +3629,7 @@ class VulkanProjectionScreenPass:
             crop_y = max(0.0, min(0.9, crop_values[1]))
             crop_width = max(0.1, min(1.0 - crop_x, crop_values[2]))
             crop_height = max(0.1, min(1.0 - crop_y, crop_values[3]))
-            self.screen_crop_buffers[descriptor_index].write_bytes(
+            (crop_buffer or self.screen_crop_buffers[descriptor_index]).write_bytes(
                 struct.pack(
                     "<8f", crop_x, crop_y, crop_width, crop_height,
                     float(target.width), float(target.height), 0.0, 0.0,
@@ -3264,6 +3675,48 @@ class VulkanProjectionScreenPass:
     def _record_draw(self, command_buffer: Any, draw: dict[str, Any]) -> None:
         target = draw["target"]
         source = draw.get("source")
+        if draw.get("transition_source") and source is not None:
+            vk = self.vk
+            source_state = self.context.image_state(source.image)
+            if source_state.layout != vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+                barrier = vk.VkImageMemoryBarrier(
+                    sType=vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    srcAccessMask=source_state.access_mask,
+                    dstAccessMask=vk.VK_ACCESS_SHADER_READ_BIT,
+                    oldLayout=source_state.layout,
+                    newLayout=vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    srcQueueFamilyIndex=vk.VK_QUEUE_FAMILY_IGNORED,
+                    dstQueueFamilyIndex=vk.VK_QUEUE_FAMILY_IGNORED,
+                    image=source.image,
+                    subresourceRange=vk.VkImageSubresourceRange(
+                        aspectMask=vk.VK_IMAGE_ASPECT_COLOR_BIT,
+                        baseMipLevel=0,
+                        levelCount=1,
+                        baseArrayLayer=0,
+                        layerCount=1,
+                    ),
+                )
+                vk.vkCmdPipelineBarrier(
+                    command_buffer,
+                    source_state.stage_mask or vk.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    vk.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    0,
+                    0,
+                    None,
+                    0,
+                    None,
+                    1,
+                    barrier,
+                )
+            self.context.register_image_state(
+                source.image,
+                ImageState(
+                    layout=vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    access_mask=vk.VK_ACCESS_SHADER_READ_BIT,
+                    stage_mask=vk.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    queue_family_index=self.context.queue_family_index,
+                ),
+            )
         if draw.get("panorama_source_ready") and source is not None:
             source_state = self.context.image_state(source.image)
             barrier = self._image_barrier_template(
@@ -3558,10 +4011,16 @@ class VulkanProjectionScreenPass:
                 self.vk.vkDestroyImageView(self.context.device, view, None)
             if self.pipeline is not None:
                 self.vk.vkDestroyPipeline(self.context.device, self.pipeline, None)
+            if self.overlay_quad_pipeline is not None:
+                self.vk.vkDestroyPipeline(
+                    self.context.device, self.overlay_quad_pipeline, None
+                )
             if self.underlay_pipeline is not None:
                 self.vk.vkDestroyPipeline(self.context.device, self.underlay_pipeline, None)
             if self.glow_pipeline is not None:
                 self.vk.vkDestroyPipeline(self.context.device, self.glow_pipeline, None)
+            if self.glow_curved_pipeline is not None:
+                self.vk.vkDestroyPipeline(self.context.device, self.glow_curved_pipeline, None)
             if self.veil_pipeline is not None:
                 self.vk.vkDestroyPipeline(self.context.device, self.veil_pipeline, None)
             if self.surround_pipeline is not None:
@@ -3636,6 +4095,12 @@ class VulkanProjectionScreenPass:
                 buffer.close()
             for buffer in self.screen_crop_buffers:
                 buffer.close()
+            for buffer in self.preview_crop_buffers:
+                buffer.close()
+            if self.preview_descriptor_pool is not None:
+                self.vk.vkDestroyDescriptorPool(
+                    self.context.device, self.preview_descriptor_pool, None
+                )
             for buffer in self.laser_param_buffers:
                 buffer.close()
             if self.glow_descriptor_pool is not None:
@@ -3678,8 +4143,10 @@ class VulkanProjectionScreenPass:
         self.laser_descriptor_sets.clear()
         self.laser_param_buffers.clear()
         self.pipeline = None
+        self.overlay_quad_pipeline = None
         self.underlay_pipeline = None
         self.glow_pipeline = None
+        self.glow_curved_pipeline = None
         self.veil_pipeline = None
         self.surround_pipeline = None
         self.laser_pipeline = None
@@ -3702,6 +4169,10 @@ class VulkanProjectionScreenPass:
         self.sampler = None
         self._retired_samplers.clear()
         self.descriptor_pool = None
+        self.preview_descriptor_pool = None
+        self.preview_descriptor_sets = []
+        self.preview_crop_buffers = []
+        self.preview_descriptor_timelines = []
         self.descriptor_set_layout = None
         self.glow_descriptor_pool = None
         self.glow_descriptor_set_layout = None

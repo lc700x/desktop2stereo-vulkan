@@ -10,13 +10,13 @@
 
 - Filament 只加载并渲染环境 GLB、手柄 GLB，输出每眼颜色和深度。
 - Vulkan 统一合成 Projection Layer：环境/手柄结果、虚拟屏幕、激光和 Glow。
-- 单图 Tool Quad 承载 FPS 面板、操作指南、固定在虚拟屏幕上的 2D 光圈、固定在虚拟键盘上的 2D 光圈和虚拟键盘；主屏幕不使用 Quad swapchain。
+- Tool Quad layers carry FPS/help/apertures/keyboard; the stereo screen uses a two-eye Quad swapchain.
 - OpenXR Session、swapchain acquire/release、Projection/Quad layer 构建和 `xrEndFrame` 由单一 Presenter 线程拥有。
 - 虚拟屏幕、效果和 UI 使用独立生产线程，通过有界 latest-frame 资源与 timeline 同步，不阻塞视频源帧率。
 - `Controller Model=None` 是性能隔离诊断：Presenter 完全跳过 Filament Engine、手柄 GLB 和环境 GLB，由 Projection Composer 按未经品牌校正的 OpenXR grip/aim 原始姿态在每眼同一次 draw 中绘制两个 `8×8×8 cm` 本地 Vulkan 立方体和双手激光；左手立方体使用固定不透明蓝色，右手使用固定不透明橙色，各面边界带抗锯齿黑色接缝线，并在无深度附件的 overlay pass 中丢弃背面片元，激光保留动态彩色流动。立方体沿用正式手柄的 5 秒静止隐藏规则，Tool Quad 的 B 键提示锚定到右手立方体前右顶点。该代理不替代正式手柄材质、动画或环境，只用于比较纯 Vulkan 与 Filament producer 的 XR/SBS 开销；正式默认仍为 PICO。
 
 迁移工作的行为基准固定为删除前的 Filament 实现。Vulkan 只替换执行后端，禁止自行改写屏幕/Glow 的几何、跟随关系、参数公式、模式映射、颜色混合、可见性条件或降级语义。尚未完成原样迁移的效果必须保持关闭，不能用近似实现代替，也不能依赖实机反复试错来重新定义既有行为。
-- Projection swapchain 优先 `array_size=2`，失败回退 per-eye。Virtual Desktop 已验证不接受双眼 Screen Quad swapchain；该实验永久停用，不能影响 Projection 主路径。
+- Projection swapchain prefers `array_size=2` with per-eye fallback; Projection is the silent fallback only when the stereo screen Quad path is unavailable.
 - 遮挡顺序固定：无环境模型时为“手柄 → Glow → 屏幕”；加载环境模型时为“手柄 → 屏幕 → 环境”。
   该顺序必须由 Filament producer depth 与 Vulkan Projection depth attachment 共同保证，不能用
   纯提交顺序或整屏透明度近似替代。
@@ -59,17 +59,15 @@ OpenXR Presenter (唯一 layer owner)
        4. draw Glow
   -> release Projection swapchain
 
-### 已停用：Screen Quad Reprojection 实验
+### Enabled: stereo Screen Quad path
 
-为隔离全分辨率 Vulkan Projection Composer 的 raster/fence 成本，曾提供
-`D2S_OPENXR_SCREEN_QUAD_REPROJECTION=1` 实验路径。它将左右 SBS 眼图复制到一个
-双 array-layer OpenXR Quad swapchain，以 `LEFT` / `RIGHT` eye visibility 提交。
-Virtual Desktop 实机验证不接受此 swapchain，因此该环境变量现在被忽略，主屏幕始终
-使用 Projection swapchain。
+主屏幕 Quad 已经是 OpenXR 生产路径。
+`D2S_OPENXR_SCREEN_QUAD_REPROJECTION` is enabled by default. It submits the left and right
+eye images through two independent `array_size=1` Quad swapchains using `LEFT` / `RIGHT` eye visibility.
+If the runtime rejects creation or submission, the presenter disables the Quad path for the session and silently continues with Projection.
 
-- 保留诊断代码和测试，仅用于离线兼容性验证；不得重新接入 Presenter 主路径。
-- 该结论不影响现有单图 Tool Quad。主屏幕的头姿重投影、清晰化和合成后续均在
-  Projection Composer 内实现。
+- 左右眼必须显示不同内容；单一 `eyeVisibility=BOTH` Quad 只能用于菜单或 OSD，不能冒充立体屏幕。
+- 该路径不影响现有单图 Tool Quad；主屏幕 Quad 只负责左右眼画面，头姿重投影由世界空间 Quad 姿态提供。
   -> submit FPS/Guide/Aperture/Keyboard Quad Layers
   -> xrEndFrame
 ```
@@ -80,7 +78,7 @@ Virtual Desktop 实机验证不接受此 swapchain，因此该环境变量现在
 
 ### 阶段 0：冻结边界和回退（已完成）
 
-- `D2S_VULKAN_PROJECTION_COMPOSER` 默认开启，也是唯一的 SBS 屏幕路径。设置为 `0` 仅用于诊断环境/手柄渲染，不能重新启用 Filament 或 Quad 主屏幕。
+- `D2S_VULKAN_PROJECTION_COMPOSER` remains the environment/controller/Glow/laser composition path; setting it to `0` is diagnostic only and does not re-enable a Filament or Projection screen when Quad is active.
 - `D2S_VULKAN_PROJECTION_QUALITY_CHAIN` 默认开启；设置为 `0` 时保留 Vulkan Projection Composer，但跳过 EASU/Lanczos、RCAS 和 MIP 质量链，直接对原始 LOD0 源图进行投影。该开关用于低端 GPU 性能 A/B 验证，不降低源图或 Projection swapchain 分辨率。
 - 删除旧 Filament 屏幕 Renderable、纹理导入、MIP、RCAS、屏幕光和 `filament_bridge_set_screen_*` ABI。Composer 创建、记录或提交异常时，Presenter 仅渲染 Filament 环境/手柄或清屏，并在同一 XR 帧完成 acquire/release 和 `xrEndFrame`；不得重新绑定 SBS 图像。
 - 日志只在异常种类或消息变化时输出 `Vulkan projection composer fallback`；`vk_composer_fallback` 和 `vk_composer_fallback_prepare` 用于确认环境/手柄降级频率与准备开销。
@@ -258,8 +256,8 @@ Quad Layer 内容：
 - 固定在虚拟键盘上的 2D 光圈。
 - 虚拟键盘。
 
-内容生产复用 Vulkan MSDF/纹理上传路径。不得为主屏幕创建双眼 Quad swapchain。Tool Quad
-如需双眼不同内容，必须在目标 runtime 上单独验证；当前 Virtual Desktop 部署只使用已验证
+Content production reuses the Vulkan MSDF/texture upload path; the stereo screen uses a dedicated two-eye Quad swapchain, not a Tool Quad.
+Left/right eye content must differ; VDXR has been validated with separate eye-visibility Quads.
 的单图 Tool Quad。历史 Quad array 实验不再是验收项：
 
 ```text
@@ -269,7 +267,7 @@ Quad Right -> imageArrayIndex=1, eyeVisibility=RIGHT
 
 如果两眼内容相同，使用一个 `array_size=1` Quad、`eyeVisibility=BOTH`，不强制使用 array。
 
-完成条件：Tool Quad 不影响 Projection 主路径；Virtual Desktop 主屏幕始终通过 Projection
+Done: Tool Quad must not affect the Projection path; the stereo screen is submitted through Quad layers.
 array/per-eye swapchain 正确显示。
 
 ### 阶段 6：删除剩余 Filament 显示代码
@@ -298,7 +296,7 @@ array/per-eye swapchain 正确显示。
 2. 用 layer 0/1 分别绑定左右眼 Projection View。
 3. Vulkan Composer 使用 layered draw/dispatch；Filament 环境/手柄可先逐眼，稳定后再启用 multiview。
 4. Runtime、尺寸、颜色/深度或 Composer 能力不满足时，销毁临时 array swapchain，回退两个 per-eye swapchain。
-5. Screen Quad Reprojection 已停用；其环境变量不得影响 Projection。
+5. Stereo Screen Quad is enabled; failure falls back silently to Projection.
 
 ## 7. 验收门槛
 
@@ -310,13 +308,13 @@ array/per-eye swapchain 正确显示。
 - Glow 不阻塞视频帧率，资源租约无覆盖和泄漏。
 - 两处 2D 光圈和虚拟键盘在 Quad Layer 正确显示。
 - 手柄接受基础环境光、Head/Top 灯和有界屏幕平均色补光；环境与 Glow 不得接收屏幕补光。
-- `D2S_OPENXR_SCREEN_QUAD_REPROJECTION=1` 不会激活主屏幕 Quad；日志明确说明继续使用 Projection。
+- `D2S_OPENXR_SCREEN_QUAD_REPROJECTION=0` forces the Projection screen for diagnosis.
 - 连续运行至少 10 分钟，无 `VK_ERROR_DEVICE_LOST`、validation error 或持续帧率下降。
 
 ## 8. 回退原则
 
 - 每个阶段单独提交和实机验证。
-- 新 Vulkan Composer 失败时只回退环境/手柄或清屏，禁止重新引入 Filament 或 Quad 主屏幕。
+- 新 Vulkan Composer 失败时只回退环境/手柄或清屏；主屏幕 Quad 失败则静默回退 Projection，不重新引入 Filament 主屏幕。
 - Projection array 失败只回退 per-eye，不回退到 Quad Layer。
-- Screen Quad Reprojection 已停用；其环境变量不得影响 Projection。
+- Stereo Screen Quad failures fall back silently to Projection; no post-submit fallback after `xrEndFrame`.
 - 任何同步能力不足优先丢弃新帧，禁止阻塞或回读 CPU。

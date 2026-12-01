@@ -628,10 +628,9 @@ def depth_provider_config_from_runtime(config: StereoRuntimeConfig) -> "DepthPro
         else 14
     )
     execution_slot_count = config.parallel_inference_workers
-    if config.use_cuda_graph:
-        # CUDA graph inference has a fixed launch graph; a second execution
-        # slot overlaps the next prediction while stereo consumes the current
-        # one, without changing model output or stereo parameters.
+    if backend == "tensorrt_native" or config.use_cuda_graph:
+        # A second slot lets inference start while stereo still consumes the
+        # previous slot's GPU output, even without CUDA Graph replay.
         execution_slot_count = max(2, execution_slot_count)
 
     return DepthProviderConfig(

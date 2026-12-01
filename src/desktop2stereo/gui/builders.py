@@ -373,6 +373,7 @@ class GUIBuilderMixin:
             self.color_brightness_label, self.color_saturation_label,
             self.color_temperature_label, self.projection_min_lod_label,
             self.projection_mip_lod_bias_label,
+            self.projection_screen_oversample_label,
         ]
         right_labels = [
             self.temporal_strength_label,
@@ -805,8 +806,24 @@ class GUIBuilderMixin:
             on_select=self.on_stereo_hot_param_change,
         )
         self.openxr_render_resolution_dd.visible = False
+        self.xr_refresh_label = ft.Text(
+            "XR Refresh:", size=FONT_SIZE, width=S(130), visible=False
+        )
+        self.xr_refresh_dd = CompactDropdown(
+            options=["Auto", "90 Hz", "60 Hz"],
+            value="Auto",
+            width=S(130),
+            on_select=self.on_stereo_hot_param_change,
+        )
+        self.xr_refresh_dd.visible = False
         self.row6g = ft.Row(
-            [self.openxr_render_resolution_label, self.openxr_render_resolution_dd],
+            [
+                self.openxr_render_resolution_label,
+                self.openxr_render_resolution_dd,
+                ft.Container(width=S(40)),
+                self.xr_refresh_label,
+                self.xr_refresh_dd,
+            ],
             spacing=1,
             visible=False,
         )
@@ -1394,32 +1411,23 @@ class GUIBuilderMixin:
             border_radius=6,
             visible=False,
         )
-        self._log_scroll_pixels = 0.0
-        self._log_scroll_event_max_extent = 0.0
-        self._log_scroll_viewport_dimension = 0.0
-        self._log_text_height = 0.0
-        self._log_viewport_height = 0.0
-        self._log_scroll_track_height = 0.0
         self.log_text = ft.Text(
             spans=[],
             selectable=True,
             no_wrap=True,
             overflow=ft.TextOverflow.VISIBLE,
             size=12,
-            on_size_change=self.on_log_text_size_change,
         )
         self.log_viewport = ft.Column(
             [self.log_text],
             width=S(900),
             scroll=ft.Scrollbar(
                 orientation=ft.ScrollbarOrientation.RIGHT,
-                thumb_visibility=False,
-                track_visibility=False,
-                thickness=0,
-                interactive=False,
+                thumb_visibility=True,
+                track_visibility=True,
+                thickness=S(6),
+                radius=S(3),
             ),
-            on_scroll=self.on_log_viewport_scroll,
-            on_size_change=self.on_log_viewport_size_change,
             expand=True,
             horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             spacing=0,
@@ -1438,52 +1446,10 @@ class GUIBuilderMixin:
             ),
             vertical_alignment=ft.CrossAxisAlignment.STRETCH,
         )
-        self.log_vertical_thumb = ft.Container(
-            top=0,
-            width=S(6),
-            height=S(40),
-            bgcolor=ft.Colors.with_opacity(0.62, ft.Colors.WHITE),
-            border_radius=S(3),
-            visible=False,
-        )
-        self.log_vertical_track = ft.Container(
-            content=ft.Stack([self.log_vertical_thumb], expand=True),
-            width=S(6),
-            bgcolor=ft.Colors.with_opacity(0.14, ft.Colors.WHITE),
-            border_radius=S(3),
-            expand=True,
-            visible=False,
-        )
-        self.log_vertical_scrollbar = ft.GestureDetector(
-            content=ft.Container(
-                content=self.log_vertical_track,
-                width=S(12),
-                padding=ft.Padding(S(3), 0, S(3), 0),
-                expand=True,
-            ),
-            width=S(12),
-            expand=True,
-            mouse_cursor=ft.MouseCursor.RESIZE_UP_DOWN,
-            on_tap_down=self.on_log_vertical_scrollbar_tap,
-            on_pan_update=self.on_log_vertical_scrollbar_pan,
-            on_hover=self.on_log_vertical_scrollbar_hover,
-        )
-        self.log_scroll_overlay = ft.Container(
-            content=self.log_vertical_scrollbar,
-            right=0,
-            top=0,
-            bottom=S(6),
-            width=S(12),
-        )
-        self.log_body_stack = ft.Stack(
-            [self.log_scroll_row, self.log_scroll_overlay],
-            expand=True,
-        )
         self.log_body = ft.Container(
-            content=self.log_body_stack,
+            content=self.log_scroll_row,
             expand=True,
             visible=True,
-            on_size_change=self.on_log_body_size_change,
         )
         self.log_panel = ft.Container(
             content=ft.Column([

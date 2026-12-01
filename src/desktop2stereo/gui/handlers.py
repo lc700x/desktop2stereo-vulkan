@@ -2067,6 +2067,8 @@ class GUIHandlerMixin:
         self.row6g.visible = show_openxr_resolution
         self.openxr_render_resolution_label.visible = show_openxr_resolution
         self.openxr_render_resolution_dd.visible = show_openxr_resolution
+        self.xr_refresh_label.visible = show_openxr_resolution
+        self.xr_refresh_dd.visible = show_openxr_resolution
         self.target_fps_label.visible = show_timing
         self.target_fps_dd.visible = show_timing
         self.xr_preview_cb.visible = advanced and mode == "OpenXR Link"
@@ -2483,6 +2485,8 @@ class GUIHandlerMixin:
             if self._openxr_render_resolution_is_auto(openxr_resolution_value)
             else self._openxr_render_resolution_to_display(openxr_resolution)
         )
+        self.xr_refresh_label.value = t.get("XR Refresh:", "XR Refresh:")
+        self.xr_refresh_dd.options = ["Auto", "90 Hz", "60 Hz"]
         self.render_fixed_label.value = t["Render Fixed Size:"]
         self.render_max_pixels_label.value = t["Render Pixel Cap:"]
         self.render_min_dimension_label.value = t["Render Min Side:"]

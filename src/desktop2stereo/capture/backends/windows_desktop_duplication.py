@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import platform
+import time
 
 from .desktop_duplication_native import NativeDesktopDuplication, probe as probe_native
 from stereo_runtime.providers.intel.openvino_native_depth import (
@@ -32,6 +33,138 @@ logger = logging.getLogger(__name__)
 
 class DesktopDuplicationUnavailable(RuntimeError):
     """Raised when the native DXGI Desktop Duplication bridge is unavailable."""
+
+
+def _dd_bgra_to_bgr(frame):
+    """Convert a tightly packed BGRA frame to the downstream BGR contract."""
+    if frame is None:
+        return None
+    try:
+        import cv2
+
+        return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+    except Exception:
+        import numpy as np
+
+        return np.ascontiguousarray(frame[..., :3])
+
+
+def _dd_thumbnail(frame, size=(48, 27)):
+    try:
+        import cv2
+
+        return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+    except Exception:
+        import numpy as np
+
+        height, width = max(1, int(size[1])), max(1, int(size[0]))
+        y_index = np.linspace(0, frame.shape[0] - 1, height).astype(np.intp)
+        x_index = np.linspace(0, frame.shape[1] - 1, width).astype(np.intp)
+        return frame[y_index][:, x_index]
+
+
+def _monitor_thumbnail(monitor_index: int):
+    try:
+        import mss
+        import numpy as np
+
+        with mss.mss() as capture:
+            index = max(1, int(monitor_index))
+            if index >= len(capture.monitors):
+                return None
+            frame = np.asarray(capture.grab(capture.monitors[index]))
+        return _dd_thumbnail(frame)
+    except Exception:
+        return None
+
+
+def _native_output_thumbnail(output_index: int, *, timeout_ms: int = 250):
+    capture = None
+    try:
+        import numpy as np
+
+        capture = NativeDesktopDuplication(
+            output_index=max(0, int(output_index)),
+            timeout_ms=timeout_ms,
+        )
+        for _attempt in range(6):
+            frame = capture.acquire_frame()
+            if frame is None:
+                time.sleep(0.02)
+                continue
+            try:
+                frame_bgra = frame.readback_bgra()
+            finally:
+                frame.release()
+            # A freshly created duplication session may return one black
+            # frame before DXGI publishes the current desktop image.
+            if float(np.mean(frame_bgra[..., :3])) <= 0.5:
+                time.sleep(0.02)
+                continue
+            return _dd_thumbnail(frame_bgra)
+    except Exception:
+        return None
+    finally:
+        if capture is not None:
+            capture.close()
+    return None
+
+
+def _detect_output_index(monitor_index: int) -> int:
+    override = str(os.environ.get("D2S_DD_OUTPUT_INDEX", "") or "").strip()
+    if override:
+        try:
+            return max(0, int(override))
+        except ValueError:
+            logger.warning(
+                "[DesktopDuplication] invalid D2S_DD_OUTPUT_INDEX=%r; auto-detecting",
+                override,
+            )
+    fallback = max(0, int(monitor_index) - 1)
+    reference = _monitor_thumbnail(monitor_index)
+    if reference is None:
+        return fallback
+    try:
+        import numpy as np
+
+        scan_limit = max(1, min(16, int(os.environ.get("D2S_DD_OUTPUT_SCAN_LIMIT", "8"))))
+    except (TypeError, ValueError):
+        import numpy as np
+
+        scan_limit = 8
+    best_index = fallback
+    best_error = float("inf")
+    for output_index in range(scan_limit):
+        candidate = _native_output_thumbnail(output_index)
+        if candidate is None or candidate.shape != reference.shape:
+            continue
+        error = float(
+            np.mean(
+                np.abs(
+                    candidate.astype(np.float32)
+                    - reference.astype(np.float32)
+                )
+            )
+        )
+        if error < best_error:
+            best_error = error
+            best_index = output_index
+    if not (best_error < float("inf")):
+        logger.warning(
+            "[DesktopDuplication] output detection found no frames; "
+            "using monitor_index=%d -> DXGI output %d",
+            int(monitor_index),
+            fallback,
+        )
+        return fallback
+    logger.info(
+        "[DesktopDuplication] monitor_index=%d -> DXGI output %d "
+        "(thumbnail error=%.2f)",
+        int(monitor_index),
+        best_index,
+        best_error,
+    )
+    return best_index
 
 
 def probe() -> dict:
@@ -92,6 +225,7 @@ class DesktopGrabber:
         self.scaled_height = output_resolution
         self._monitor_index = int(monitor_index)
         self._native_probe = probe()
+        self._native_output_index = None
         self._compat = _CompatDesktopGrabber(
             output_resolution=output_resolution,
             fps=fps,
@@ -153,13 +287,19 @@ class DesktopGrabber:
     def native_probe(self):
         return dict(self._native_probe)
 
+    def _resolved_native_output_index(self) -> int:
+        if self._native_output_index is None:
+            self._native_output_index = _detect_output_index(self._monitor_index)
+        return int(self._native_output_index)
+
     def acquire_native_frame(self):
         """Acquire a borrowed D3D11 texture for a native consumer bridge."""
         if not self._native_probe.get("available"):
             raise DesktopDuplicationUnavailable(self._native_probe.get("reason"))
         if self._native is None:
-            output_index = max(0, self._monitor_index - 1)
-            self._native = NativeDesktopDuplication(output_index=output_index)
+            self._native = NativeDesktopDuplication(
+                output_index=self._resolved_native_output_index()
+            )
         return self._native.acquire_frame()
 
     def infer_native_frame(self, provider):
@@ -180,8 +320,9 @@ class DesktopGrabber:
         if not self._native_probe.get("available"):
             raise DesktopDuplicationUnavailable(self._native_probe.get("reason"))
         if self._native is None:
-            output_index = max(0, self._monitor_index - 1)
-            self._native = NativeDesktopDuplication(output_index=output_index)
+            self._native = NativeDesktopDuplication(
+                output_index=self._resolved_native_output_index()
+            )
         device = self._native.device
         if not device:
             raise DesktopDuplicationUnavailable("native Desktop Duplication device handle is unavailable")
@@ -201,7 +342,10 @@ class DesktopGrabber:
         if self._native_probe.get("available") and self.capture_mode == "Monitor":
             frame = None
             try:
-                frame = self.acquire_native_frame()
+                for _attempt in range(3):
+                    frame = self.acquire_native_frame()
+                    if frame is not None:
+                        break
                 if frame is None:
                     raise RuntimeError("Desktop Duplication frame timed out")
                 if self._native_depth_provider is not None:
@@ -210,7 +354,7 @@ class DesktopGrabber:
                         raise TypeError("native provider must implement predict_native(resource)")
                     self._last_native_depth_profile = predict_native(frame)
                 bgra = frame.readback_bgra()
-                frame_raw = bgra[..., :3][:, :, ::-1].copy()
+                frame_raw = _dd_bgra_to_bgr(bgra)
                 return frame_raw, self.scaled_height
             except Exception as exc:
                 logger.warning(

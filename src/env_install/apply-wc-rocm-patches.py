@@ -405,6 +405,11 @@ def patched_source(source: str) -> str:
                 and "output_buffer_count: int = 6" in source
             ):
                 continue
+            if (
+                old.startswith("            use_gpu_fence=use_gpu_fence")
+                and "minimum_update_interval_ms=self._minimum_update_interval_ms" in source
+            ):
+                continue
             raise ValueError(
                 "Unsupported wc-rocm source layout; no file was changed. "
                 f"Missing unique source block {old!r}"
@@ -467,6 +472,40 @@ def patched_source(source: str) -> str:
         if not source.endswith(("\n", "\r")):
             source += newline
         source += newline + _ROCM_WINDOW_EXCLUSION_HELPER.replace("\n", newline) + newline
+    if has_capture_binding:
+        # Pass the display-derived interval into the native WGC session.
+        if "self._minimum_update_interval_ms =" not in source:
+            inner_anchor = f"        self._inner = self._make_inner(use_gpu_fence){newline}"
+            if source.count(inner_anchor) != 1:
+                raise ValueError(
+                    "Unsupported wc-rocm source layout; missing native capture anchor"
+                )
+            source = source.replace(
+                inner_anchor,
+                f"        self._minimum_update_interval_ms = max(0, int(minimum_update_interval or 0)){newline}"
+                + inner_anchor,
+                1,
+            )
+        native_arg = f"            minimum_update_interval_ms=self._minimum_update_interval_ms,{newline}"
+        if native_arg not in source:
+            use_fence_anchor = f"            use_gpu_fence=use_gpu_fence,{newline}"
+            if source.count(use_fence_anchor) != 1:
+                raise ValueError(
+                    "Unsupported wc-rocm source layout; missing native interval anchor"
+                )
+            source = source.replace(use_fence_anchor, use_fence_anchor + native_arg, 1)
+        old_interval = (
+            "self._minimum_update_interval_s = max(0.0, float(minimum_update_interval or 0) / 1000.0)"
+        )
+        new_interval = (
+            "self._minimum_update_interval_s = self._minimum_update_interval_ms / 1000.0"
+        )
+        if old_interval in source:
+            source = source.replace(old_interval, new_interval, 1)
+        elif new_interval not in source:
+            raise ValueError(
+                "Unsupported wc-rocm source layout; missing software pacing interval"
+            )
     compile(source, "wc_rocm/__init__.py", "exec")
     return source
 

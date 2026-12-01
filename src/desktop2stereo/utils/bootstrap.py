@@ -72,6 +72,7 @@ def _normalize_legacy_settings(settings: dict, *, os_name: str | None = None) ->
         "Language": "EN",
         "XR Headset Model": "PICO",
         "XR Preview Window": True,
+        "XR Display Refresh": "auto",
         "Controller Model": "PICO",
         "Environment Model": "Default",
         "Stream Protocol": "WebRTC",

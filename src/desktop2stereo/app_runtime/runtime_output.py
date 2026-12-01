@@ -9,7 +9,7 @@ import time
 from dataclasses import replace
 from typing import Any
 
-from viewer.cuda_vulkan_interop import CudaVulkanImageImporter
+from viewer.cuda_vulkan_interop import CudaVulkanImageImporter, bind_cuda_device_for_luid
 from viewer.rocm_vulkan_interop import RocmVulkanImageImporter
 from viewer.vulkan_context import is_vulkan_device_lost_error
 from viewer.vulkan_resources import (
@@ -84,6 +84,8 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
     backend_name = "cuda"
 
     def _create_importer(self):
+        # The D3D12 cross-adapter bridge also imports on the CUDA source GPU.
+        bind_cuda_device_for_luid(self._cuda_adapter_luid)
         return CudaVulkanImageImporter()
 
     @staticmethod

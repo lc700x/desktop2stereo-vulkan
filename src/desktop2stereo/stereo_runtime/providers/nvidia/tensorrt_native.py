@@ -1,26 +1,31 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
 import os
-from pathlib import Path
 import threading
 import time
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
 
 import torch
 
-from ...depth_onnx_provider import ModelOnnxPreprocessor, _dtype_from_onnx_name, _input_size_from_artifact_name, default_onnx_path
+from ...depth_onnx_provider import (
+    ModelOnnxPreprocessor,
+    _dtype_from_onnx_name,
+    _input_size_from_artifact_name,
+    default_onnx_path,
+)
 from ...depth_provider import (
     DISTILL_ANY_DEPTH_BASE_MODEL_ID,
     DISTILL_ANY_DEPTH_BASE_NAME,
     DISTILL_ANY_DEPTH_BASE_RESOLUTION,
-    _is_zipdepth_model,
     DepthProfileResult,
     DepthProviderConfig,
     DepthProviderInfo,
     _model_output_semantics,
     _model_profile_for,
-    _prepare_accelerated_artifacts,
     _postprocess_model_depth,
+    _prepare_accelerated_artifacts,
     default_lab_cache_dir,
 )
 from ...depth_upsample import DepthUpsampleMode, _upsample_depth_canonical
@@ -124,6 +129,19 @@ def _tensorrt_needs_fp16_residual_stabilization(model_id: str, model_name: str) 
             "depthpro2-h",
             "depth-pro-2-l",
             "depth-pro-2-h",
+        )
+    )
+
+
+def _tensorrt_needs_attention_stabilization(model_id: str, model_name: str) -> bool:
+    """Return True for models whose FP16 attention scores overflow."""
+    key = f"{model_id} {model_name}".casefold()
+    return any(
+        token in key
+        for token in (
+            "moge3-g",
+            "moge-3-g",
+            "moge-3-vitg",
         )
     )
 
@@ -603,6 +621,15 @@ def _attach_tensorrt_progress_monitor(trt, config, desc: str):
     return monitor
 
 
+def _parse_tensorrt_onnx(parser: Any, onnx_path: Path) -> bool:
+    """Parse ONNX with external-data paths resolved relative to the artifact."""
+    data = onnx_path.read_bytes()
+    try:
+        return parser.parse(data, str(onnx_path))
+    except TypeError:
+        return parser.parse(data)
+
+
 def build_native_tensorrt_engine(
     onnx_path: str | Path,
     engine_path: str | Path,
@@ -637,7 +664,7 @@ def build_native_tensorrt_engine(
     parser = trt.OnnxParser(network, logger)
 
     with activity_progress(f"Parsing ONNX for TensorRT: {onnx_path.name}"):
-        parsed = parser.parse(onnx_path.read_bytes())
+        parsed = _parse_tensorrt_onnx(parser, onnx_path)
     if not parsed:
         errors = [str(parser.get_error(index)) for index in range(parser.num_errors)]
         raise RuntimeError("TensorRT ONNX parse failed: " + "; ".join(errors))
@@ -730,6 +757,9 @@ class DistillAnyDepthBaseNativeTensorRt:
         self._fp16_residual_stabilization = _tensorrt_needs_fp16_residual_stabilization(
             self.model_id, self.model_name
         )
+        self._attention_stabilization = _tensorrt_needs_attention_stabilization(
+            self.model_id, self.model_name
+        )
         self._last_raw_output_stats: _TensorRtOutputStats | None = None
         self._frame_count = 0
         self._raw_output_validation_interval = 60
@@ -799,17 +829,27 @@ class DistillAnyDepthBaseNativeTensorRt:
         self.info = replace(self.info, onnx_path=str(self.onnx_path))
 
     def _stabilize_fp16_artifacts(self, onnx_path: Path, engine_path: Path) -> tuple[Path, Path]:
-        if not self._fp16_residual_stabilization:
+        if not (self._fp16_residual_stabilization or self._attention_stabilization):
             return onnx_path, engine_path
         if "fp16" not in onnx_path.name.lower():
             return onnx_path, engine_path
-        from ...onnx_compat import stabilize_depthpro2_fp16_residual
+        stabilized_onnx = onnx_path
+        if self._fp16_residual_stabilization:
+            from ...onnx_compat import stabilize_depthpro2_fp16_residual
 
-        stabilized_onnx = stabilize_depthpro2_fp16_residual(onnx_path)
-        if stabilized_onnx == onnx_path:
-            return onnx_path, engine_path
-        if "_fp16safe" not in engine_path.stem:
-            engine_path = engine_path.with_name(f"{engine_path.stem}_fp16safe{engine_path.suffix}")
+            residual_onnx = stabilize_depthpro2_fp16_residual(stabilized_onnx)
+            if residual_onnx != stabilized_onnx:
+                stabilized_onnx = residual_onnx
+                if "_fp16safe" not in engine_path.stem:
+                    engine_path = engine_path.with_name(f"{engine_path.stem}_fp16safe{engine_path.suffix}")
+        if self._attention_stabilization:
+            from ...onnx_compat import stabilize_onnx_attention_fp16
+
+            attention_onnx = stabilize_onnx_attention_fp16(stabilized_onnx)
+            if attention_onnx != stabilized_onnx:
+                stabilized_onnx = attention_onnx
+                if "_attnfp32" not in engine_path.stem:
+                    engine_path = engine_path.with_name(f"{engine_path.stem}_attnfp32{engine_path.suffix}")
         return stabilized_onnx, engine_path
 
     def _ensure_artifacts_for_input(self, height: int, width: int) -> None:
