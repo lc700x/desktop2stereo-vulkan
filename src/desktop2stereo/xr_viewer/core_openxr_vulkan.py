@@ -1118,6 +1118,7 @@ class OpenXrVulkanPresenter(
         self._screen_quad_reprojection_active = False
         self._screen_quad_reprojection_frame_id: int | None = None
         self._screen_quad_texture_extent: tuple[int, int] | None = None
+        self._screen_quad_max_extent: tuple[int, int] | None = None
         self._screen_quad_sampling_mode = "full_source"
         self._last_screen_quad_reprojection_status: tuple[Any, ...] | None = None
         if self._on_breakdown_set_latest is not None:
@@ -2190,11 +2191,17 @@ class OpenXrVulkanPresenter(
                 self.instance,
                 xr.SystemGetInfo(form_factor=xr.FormFactor.HEAD_MOUNTED_DISPLAY),
             )
+            self._screen_quad_max_extent = None
             try:
                 system_properties = xr.get_system_properties(
                     self.instance, self.system_id
                 )
                 self._apply_runtime_headset_identity(system_properties)
+                graphics = getattr(system_properties, "graphics_properties", None)
+                width = int(getattr(graphics, "max_swapchain_image_width", 0) or 0)
+                height = int(getattr(graphics, "max_swapchain_image_height", 0) or 0)
+                if min(width, height) >= 16:
+                    self._screen_quad_max_extent = (width, height)
             except Exception as exc:
                 print(
                     "[OpenXRViewer] Headset runtime identity unavailable: "
@@ -16042,10 +16049,6 @@ class OpenXrVulkanPresenter(
             and not self._screen_quad_full_source_requested
             and quality_size is not None
             and projection_pass is not None
-            and projection_pass.supports_stereo_quality_image(
-                sampling_plan.mode,
-                target_format=pass_format,
-            )
         )
         if sampled_texture:
             if self._screen_quad_texture_extent is not None:
@@ -16058,8 +16061,23 @@ class OpenXrVulkanPresenter(
             else:
                 width = max(16, int(quality_size[0]) & ~1)
                 height = max(16, int(quality_size[1]) & ~1)
-            sampling_mode = str(sampling_plan.mode)
-        else:
+                if self._screen_quad_max_extent is not None:
+                    max_width, max_height = self._screen_quad_max_extent
+                    scale = min(1.0, max_width / width, max_height / height)
+                    width = max(16, int(width * scale) & ~1)
+                    height = max(16, int(height * scale) & ~1)
+            # A live footprint can change mode even though the Quad extent
+            # stays fixed. Select the filter from the textures being sampled.
+            if (width, height) == (source_width, source_height):
+                sampling_mode = "native_mip"
+            elif width <= source_width and height <= source_height:
+                sampling_mode = "downsample_lanczos_rcas"
+            else:
+                sampling_mode = "upscale_easu"
+            sampled_texture = projection_pass.supports_stereo_quality_image(
+                sampling_mode, target_format=pass_format
+            )
+        if not sampled_texture:
             width = source_width
             height = source_height
             sampling_mode = "full_source"
@@ -16131,8 +16149,8 @@ class OpenXrVulkanPresenter(
                 submitted_timeline = projection_pass.try_submit_stereo_quality_image(
                     draws,
                     mode=sampling_mode,
-                    filter_scale=float(sampling_plan.filter_scale),
-                    upscale_scale=float(sampling_plan.upscale_scale),
+                    filter_scale=max(1.0, source_width / width),
+                    upscale_scale=max(1.0, width / source_width),
                     quality_width=width,
                     quality_height=height,
                     wait_for_timeline=ready_timeline,

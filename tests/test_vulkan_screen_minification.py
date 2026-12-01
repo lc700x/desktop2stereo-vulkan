@@ -1,0 +1,93 @@
+from contextlib import ExitStack
+from types import SimpleNamespace
+
+import pytest
+
+
+@pytest.mark.parametrize(
+    ("locked_extent", "expected_extent"),
+    ((None, (1024, 576)), ((960, 540), (960, 540))),
+)
+def test_screen_quad_minifies_to_the_runtime_limit_or_locked_extent(monkeypatch, locked_extent, expected_extent):
+    from utils.screen_resolution_policy import build_projection_screen_sampling_plan
+    from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter
+
+    monkeypatch.setenv("D2S_OPENXR_SCREEN_QUAD_FULL_SOURCE", "0")
+    monkeypatch.setenv("D2S_OPENXR_SCREEN_QUAD_SAMPLED_TEXTURE", "1")
+    presenter = OpenXrVulkanPresenter()
+    presenter._active_screen_sampling_plan = build_projection_screen_sampling_plan(3840, 2160, 3840, 2160)
+    presenter._screen_quad_texture_extent = locked_extent
+    presenter._screen_quad_max_extent = (1024, 768)
+    checked = []
+    presenter._vulkan_projection_screen_pass = SimpleNamespace(
+        target_format=43,
+        supports_stereo_quality_image=lambda mode, **_kwargs: checked.append(mode) or True,
+    )
+    monkeypatch.setattr(presenter, "_can_use_screen_quad_reprojection", lambda _frame: True)
+    monkeypatch.setattr(
+        presenter, "_ensure_quad_swapchains", lambda w, h, **_kwargs: checked.append((w, h))
+    )
+    eye = SimpleNamespace(width=3840, height=2160)
+    frame = SimpleNamespace(frame_id=1, left_eye=eye, right_eye=eye)
+
+    with pytest.raises(RuntimeError, match="screen Quad swapchains are unavailable"):
+        presenter._render_screen_quad_reprojection(frame)
+
+    assert checked == ["downsample_lanczos_rcas", expected_extent]
+
+
+def test_stereo_minification_integrates_the_destination_pixel_footprint(monkeypatch):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("vulkan")
+    from viewer.vulkan_context import VulkanCapabilityError, VulkanContext, VulkanUnavailableError
+    from viewer.vulkan_projection_screen import VulkanProjectionScreenPass
+    from viewer.vulkan_resources import VulkanHostImage, VulkanHostReadbackBuffer, VulkanTransientImage
+
+    monkeypatch.setenv("D2S_VULKAN_PROJECTION_RCAS_SHARPNESS", "0")
+    try:
+        context = VulkanContext.create()
+    except (VulkanCapabilityError, VulkanUnavailableError) as exc:
+        pytest.skip(f"Compatible Vulkan device unavailable: {exc}")
+
+    with context, ExitStack() as resources:
+        fmt = context.vk.VK_FORMAT_R8G8B8A8_UNORM
+        upload = VulkanHostImage(context, 128, 96, format=fmt, label="minification-upload")
+        resources.callback(upload.close)
+        readback = VulkanHostReadbackBuffer(context, 48, 32, label="minification-readback")
+        resources.callback(readback.close)
+        draws = []
+        for eye_index in range(2):
+            source = VulkanTransientImage(context, 128, 96, format=fmt, label=f"minification-source-{eye_index}")
+            resources.callback(source.close)
+            target = VulkanTransientImage(context, 48, 32, format=fmt, label=f"minification-target-{eye_index}")
+            resources.callback(target.close)
+            rgba = np.full((96, 128, 4), 255, dtype=np.uint8)
+            rgba[:, :, :3] = ((np.arange(128) + eye_index) % 2)[None, :, None] * 255
+            upload.upload(rgba)
+            context.wait_for_timeline(context.copy_image(upload.resource, source.resource, destination_sampled=True))
+            draws.append({
+                "source": source.resource,
+                "target": target.resource,
+                "target_rect": (0, 0, 48, 32),
+                "eye_index": eye_index,
+                "frame_slot": 0,
+                "wait_semaphore": None,
+            })
+        quality = VulkanProjectionScreenPass(context, fmt)
+        resources.callback(quality.close)
+        timeline = quality.try_submit_stereo_quality_image(
+            draws, mode="downsample_lanczos_rcas", filter_scale=128 / 48,
+            upscale_scale=1.0, quality_width=48, quality_height=32,
+        )
+        assert timeline is not None
+        context.wait_for_timeline(timeline)
+
+        # Periodic one-pixel lines, integrated over every fractional source interval.
+        edges = np.linspace(0, 128, 49)
+        white_coverage = np.floor(edges / 2) + np.clip(edges % 2 - 1, 0, 1)
+        left = 255 * np.diff(white_coverage) / np.diff(edges)
+        for draw, expected in zip(draws, (left, 255 - left), strict=True):
+            context.wait_for_timeline(context.copy_image_to_host_buffer(draw["target"], readback))
+            rgba = readback.read_rgba()
+            assert np.max(np.abs(rgba[..., :3] - expected[None, :, None])) <= 2
+            assert np.all(rgba[..., 3] == 255)

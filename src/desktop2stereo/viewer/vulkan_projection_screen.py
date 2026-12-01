@@ -3184,10 +3184,19 @@ class VulkanProjectionScreenPass:
             )], 0, None,
         )
         _view, framebuffer = self._target_view_and_framebuffer(target, 0)
-        mode_value = 2.0 if mode == "upscale_easu" else 1.0
+        # Area filtering needs the exact horizontal and vertical ratios,
+        # including when a Quad keeps its previously allocated extent.
+        footprint_x = float(source.width) / float(target.width)
+        footprint_y = float(source.height) / float(target.height)
+        if mode == "upscale_easu":
+            mode_value, filter_value = 2.0, float(scale)
+        elif max(footprint_x, footprint_y) >= 2.0:
+            mode_value, filter_value = -footprint_x, footprint_y
+        else:
+            mode_value, filter_value = 1.0, float(scale)
         payload = struct.pack(
             "<4f", 1.0 / float(source.width), 1.0 / float(source.height),
-            mode_value, float(scale),
+            mode_value, filter_value,
         )
         return {
             "source": source, "target": target, "framebuffer": framebuffer,

@@ -116,9 +116,52 @@ vec3 lanczos2(vec2 uv, vec2 texel) {
     return color / max(total, 1e-6);
 }
 
+// A bilinear tap can integrate two neighboring texels per axis exactly
+// by using the covered area as the interpolation weight.
+void area_taps(float center, float width, out vec4 positions, out vec4 weights) {
+    float lo = center - 0.5 * width;
+    float hi = center + 0.5 * width;
+    vec4 first = floor(lo) + vec4(0.0, 2.0, 4.0, 6.0);
+    vec4 second = first + 1.0;
+    vec4 a = clamp(hi - first, 0.0, 1.0) - clamp(lo - first, 0.0, 1.0);
+    vec4 b = clamp(hi - second, 0.0, 1.0) - clamp(lo - second, 0.0, 1.0);
+    weights = a + b;
+    positions = first + 0.5 + b / max(weights, vec4(1e-6));
+}
+
+vec3 minify_area(vec2 uv, vec2 texel, vec2 footprint) {
+    vec4 xs, ys, wx, wy;
+    vec2 center = uv / texel;
+    vec3 color = vec3(0.0);
+    if (max(footprint.x, footprint.y) > 7.0) {
+        // At extreme minification, cover the entire footprint on a bounded
+        // grid instead of truncating the exact integration to eight texels.
+        for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
+            vec2 offset = (vec2(x, y) + 0.5) * 0.25 - 0.5;
+            color += textureLod(source_texture, (center + offset * footprint) * texel, 0.0).rgb;
+        }
+        return color * (1.0 / 16.0);
+    }
+    area_taps(center.x, footprint.x, xs, wx);
+    area_taps(center.y, footprint.y, ys, wy);
+    ivec2 pairs = clamp(ivec2(ceil((footprint + 1.0) * 0.5)), ivec2(1), ivec2(4));
+    for (int y = 0; y < pairs.y; ++y) for (int x = 0; x < pairs.x; ++x) {
+        color += textureLod(source_texture, vec2(xs[x], ys[y]) * texel, 0.0).rgb * wx[x] * wy[y];
+    }
+    return color / (footprint.x * footprint.y);
+}
+
 void main() {
     vec2 texel = params.source_texel_mode.xy;
     float mode = params.source_texel_mode.z;
-    vec3 color = mode > 1.5 ? easu(texture_uv, texel) : lanczos2(texture_uv, texel);
+    vec3 color;
+    if (mode > 1.5) {
+        color = easu(texture_uv, texel);
+    } else if (mode < 0.0) {
+        vec2 footprint = max(vec2(1.0), vec2(-mode, params.source_texel_mode.w));
+        color = minify_area(texture_uv, texel, footprint);
+    } else {
+        color = lanczos2(texture_uv, texel);
+    }
     output_color = vec4(color, 1.0);
 }
