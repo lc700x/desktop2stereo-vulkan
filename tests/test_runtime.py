@@ -116,6 +116,31 @@ def test_runtime_process_rgb_frame_uses_persistent_provider_and_returns_report()
     assert provider.close_count == 1
 
 
+def test_runtime_keeps_depth_stabilizer_when_sbs_temporal_is_disabled():
+    provider = FakeDepthProvider()
+    runtime = StereoRuntime(
+        StereoRuntimeConfig(
+            model_id="lc700x/InfiniDepth-Small",
+            depth_backend="pytorch_cuda",
+            stereo_quality="fast",
+            output_format="half_sbs",
+            temporal=False,
+            temporal_strength=0.0,
+            depth_stabilization_strength=0.65,
+            depth_ema_history_weight=0.9,
+        ),
+        depth_provider=provider,
+        collect_memory_stats=False,
+    )
+
+    result = runtime.process_rgb_frame(torch.rand(1, 3, 8, 12), capture_frame_id=1)
+
+    assert result.debug_info["motion_depth_reason"] != "disabled"
+    assert result.debug_info["motion_depth_strength"] == 0.65
+    assert result.debug_info["depth_ema_reason"] == "history_seeded"
+    assert result.debug_info["depth_ema_history_weight"] == 0.9
+
+
 def test_runtime_process_rgb_frame_accepts_precomputed_depth_profile():
     provider = FakeDepthProvider()
     runtime = StereoRuntime(

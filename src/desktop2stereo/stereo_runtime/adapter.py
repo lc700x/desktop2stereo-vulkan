@@ -76,6 +76,8 @@ class StereoRuntimeConfig:
     hole_fill: HoleFill = "edge_aware"
     temporal: bool = True
     temporal_strength: float = 0.75
+    depth_stabilization_strength: float = 0.0
+    depth_ema_history_weight: float = 0.0
     auto_reset_temporal: bool = False
     scene_reset_threshold: float = 0.22
     depth_pop: float = 0.0
@@ -185,6 +187,90 @@ def runtime_frame_contract(config: StereoRuntimeConfig) -> dict[str, str]:
     }
 
 
+def _resolve_depth_stabilization_strength(
+    settings: dict[str, Any],
+    model_name: str,
+    *,
+    temporal_enabled: bool,
+) -> float:
+    """Resolve model depth stabilization independently of SBS temporal.
+
+    The v2.5 pipeline always stabilized depth after normalization. The Vulkan
+    runtime later started gating that stabilizer on the SBS ``Temporal``
+    setting, and OpenXR disables SBS temporal for realtime composition. That
+    left stateless models such as InfiniDepth with no temporal coherence at
+    all. Keep the two controls separate so model depth can be stabilized
+    without reintroducing temporal ghosting into the final eye images.
+    """
+    try:
+        model_default = float(
+            ModelRegistry.default().get(model_name).depth_stabilization_strength
+        )
+    except (KeyError, TypeError, ValueError):
+        model_default = 0.0
+    override = settings.get("Depth Stabilization Strength")
+    if override is not None:
+        try:
+            strength = float(override)
+        except (TypeError, ValueError):
+            strength = model_default
+    elif temporal_enabled:
+        # Preserve the existing depth-stabilizer strength when the user has
+        # enabled the broader temporal pipeline.
+        strength = max(model_default, 0.65)
+    else:
+        strength = model_default
+    return max(0.0, min(0.65, strength))
+
+
+_STATELESS_DEPTH_FAMILIES = {
+    "da3",
+    "depth-anything-v1",
+    "depth-anything-v2",
+    "depth-anything-v2-metric",
+    "depth-pro-2",
+    "depthpro",
+    "distill-any-depth",
+    "dpt",
+    "dpt-dinov2",
+    "flashdepth",
+    "infinidepth",
+    "moge-3",
+    "other",
+    "zipdepth",
+    "zipdepth-npu",
+    "zoedepth",
+}
+
+
+def _resolve_depth_ema_history_weight(
+    settings: dict[str, Any],
+    model_name: str,
+) -> float:
+    try:
+        spec = ModelRegistry.default().get(model_name)
+    except KeyError:
+        spec = None
+    model_default = (
+        float(getattr(spec, "depth_ema_history_weight", 0.0) or 0.0)
+        if spec is not None
+        else 0.0
+    )
+    if model_default <= 0.0 and getattr(spec, "family", None) in _STATELESS_DEPTH_FAMILIES:
+        # v2.5 applied this depth-only EMA globally. Keep sequential video
+        # models on their native temporal state instead.
+        model_default = 0.9
+    override = settings.get("Depth EMA History Weight")
+    if override is not None:
+        try:
+            weight = float(override)
+        except (TypeError, ValueError):
+            weight = model_default
+    else:
+        weight = model_default
+    return max(0.0, min(0.98, weight))
+
+
 def runtime_config_from_d2s_settings(
     settings: dict[str, Any],
     *,
@@ -256,6 +342,15 @@ def runtime_config_from_d2s_settings(
     )
     if not temporal_enabled:
         temporal_strength = 0.0
+    depth_stabilization_strength = _resolve_depth_stabilization_strength(
+        settings,
+        str(model_name),
+        temporal_enabled=temporal_enabled,
+    )
+    depth_ema_history_weight = _resolve_depth_ema_history_weight(
+        settings,
+        str(model_name),
+    )
 
     headset_tier = _output_headset_tier_from_settings(settings)
     run_mode_key = str(settings.get("Run Mode", "")).strip().casefold()
@@ -323,6 +418,8 @@ def runtime_config_from_d2s_settings(
         dynamic_convergence_alpha=float(settings.get("Dynamic Convergence Alpha", 0.85)),
         temporal=temporal_enabled,
         temporal_strength=temporal_strength,
+        depth_stabilization_strength=depth_stabilization_strength,
+        depth_ema_history_weight=depth_ema_history_weight,
         auto_reset_temporal=_to_bool(settings.get("Auto Scene Reset", settings.get("Auto Reset Temporal", True))),
         scene_reset_threshold=float(settings.get("Scene Reset Threshold", 0.22)),
         depth_pop=float(settings.get("Depth Pop", 0.0)),

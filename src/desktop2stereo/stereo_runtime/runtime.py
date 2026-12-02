@@ -40,7 +40,7 @@ from .output_quality import (
     output_quality_requires_eye_images,
 )
 from .synthesis import StereoConfig, StereoResult, synthesize_stereo
-from .temporal import TemporalState, apply_temporal, stabilize_captured_depth
+from .temporal import TemporalState, apply_temporal, stabilize_captured_depth, stabilize_depth_ema
 from .triton_runtime import probe_triton_runtime
 
 
@@ -881,6 +881,8 @@ _TEMPORAL_RESET_HOT_RELOAD_FIELDS = frozenset(
     {
         "temporal",
         "temporal_enabled",
+        "depth_stabilization_strength",
+        "depth_ema_history_weight",
         "depth_strength",
         "convergence",
         "max_disparity_px",
@@ -1723,9 +1725,24 @@ class StereoRuntime:
             self.temporal_state,
             capture_frame_id=capture_frame_id,
             depth_frame_id=depth_frame_id,
+            strength=float(getattr(self.config, "depth_stabilization_strength", 0.0)),
             edge_threshold=float(getattr(self.config, "edge_threshold", 0.04)),
-            enabled=bool(profile.finite_depth and stereo_config.temporal),
+            enabled=bool(
+                profile.finite_depth
+                and float(getattr(self.config, "depth_stabilization_strength", 0.0)) > 0.0
+            ),
         )
+        motion_depth_debug["motion_depth_strength"] = float(
+            getattr(self.config, "depth_stabilization_strength", 0.0)
+        )
+        depth, ema_debug = stabilize_depth_ema(
+            depth,
+            self.temporal_state,
+            capture_frame_id=capture_frame_id,
+            depth_frame_id=depth_frame_id,
+            history_weight=float(getattr(self.config, "depth_ema_history_weight", 0.0)),
+        )
+        motion_depth_debug.update(ema_debug)
         requested_depth_antialias = float(stereo_config.depth_antialias_strength)
         if profile.model_depth_antialias_applied:
             stereo_config = replace(stereo_config, depth_antialias_strength=0.0)
@@ -2169,9 +2186,24 @@ class StereoRuntime:
             self.temporal_state,
             capture_frame_id=capture_frame_id,
             depth_frame_id=depth_frame_id,
+            strength=float(getattr(self.config, "depth_stabilization_strength", 0.0)),
             edge_threshold=float(getattr(self.config, "edge_threshold", 0.04)),
-            enabled=bool(profile.finite_depth and openxr_stereo_config.temporal),
+            enabled=bool(
+                profile.finite_depth
+                and float(getattr(self.config, "depth_stabilization_strength", 0.0)) > 0.0
+            ),
         )
+        motion_depth_debug["motion_depth_strength"] = float(
+            getattr(self.config, "depth_stabilization_strength", 0.0)
+        )
+        depth, ema_debug = stabilize_depth_ema(
+            depth,
+            self.temporal_state,
+            capture_frame_id=capture_frame_id,
+            depth_frame_id=depth_frame_id,
+            history_weight=float(getattr(self.config, "depth_ema_history_weight", 0.0)),
+        )
+        motion_depth_debug.update(ema_debug)
         if bool(getattr(openxr_stereo_config, "output_quality_enabled", False)):
             # The shared quality stage runs on completed eye images before any
             # output format branches, so OpenXR cannot remain on rgb+depth DIBR.

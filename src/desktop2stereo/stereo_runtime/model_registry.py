@@ -27,6 +27,8 @@ class DepthModelSpec:
     research_only: bool = False
     full_fidelity_backends: tuple[str, ...] = ()
     compat_profile: str | None = None
+    depth_stabilization_strength: float = 0.0
+    depth_ema_history_weight: float = 0.0
 
     def model_dir(self, cache_dir: str | Path = "./models") -> Path:
         return resolve_model_dir(self.model_id, cache_dir)
@@ -143,10 +145,38 @@ DEFAULT_MODEL_SPECS: tuple[DepthModelSpec, ...] = (
     DepthModelSpec("Depth-Anything-V2-Small", "depth-anything/Depth-Anything-V2-Small-hf", "depth-anything-v2"),
     DepthModelSpec("Depth-Anything-V2-Base", "depth-anything/Depth-Anything-V2-Base-hf", "depth-anything-v2"),
     DepthModelSpec("Depth-Anything-V2-Large", "depth-anything/Depth-Anything-V2-Large-hf", "depth-anything-v2"),
-    DepthModelSpec("InfiniDepth-Small", "lc700x/InfiniDepth-Small", "infinidepth", "raw_disparity"),
-    DepthModelSpec("InfiniDepth-SmallPlus", "lc700x/InfiniDepth-SmallPlus", "infinidepth", "raw_disparity"),
-    DepthModelSpec("InfiniDepth-Base", "lc700x/InfiniDepth-Base", "infinidepth", "raw_disparity"),
-    DepthModelSpec("InfiniDepth-Large", "lc700x/InfiniDepth-Large", "infinidepth", "raw_disparity"),
+    DepthModelSpec(
+        "InfiniDepth-Small",
+        "lc700x/InfiniDepth-Small",
+        "infinidepth",
+        "raw_disparity",
+        depth_stabilization_strength=0.65,
+        depth_ema_history_weight=0.9,
+    ),
+    DepthModelSpec(
+        "InfiniDepth-SmallPlus",
+        "lc700x/InfiniDepth-SmallPlus",
+        "infinidepth",
+        "raw_disparity",
+        depth_stabilization_strength=0.65,
+        depth_ema_history_weight=0.9,
+    ),
+    DepthModelSpec(
+        "InfiniDepth-Base",
+        "lc700x/InfiniDepth-Base",
+        "infinidepth",
+        "raw_disparity",
+        depth_stabilization_strength=0.65,
+        depth_ema_history_weight=0.9,
+    ),
+    DepthModelSpec(
+        "InfiniDepth-Large",
+        "lc700x/InfiniDepth-Large",
+        "infinidepth",
+        "raw_disparity",
+        depth_stabilization_strength=0.65,
+        depth_ema_history_weight=0.9,
+    ),
     DepthModelSpec("ZipDepth-Base", "pablovela5620/zipdepth", "zipdepth"),
     DepthModelSpec("ZipDepth-Small", "pablovela5620/zipdepth", "zipdepth-npu"),
     DepthModelSpec("Video-Depth-Anything-Small", "depth-anything/Video-Depth-Anything-Small", "video-depth-anything"),

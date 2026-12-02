@@ -1,5 +1,6 @@
 import pytest
 
+from stereo_runtime.adapter import runtime_config_from_d2s_settings
 from stereo_runtime.depth_provider import DepthProviderConfig, InfiniDepthProvider, create_depth_provider
 from stereo_runtime.model_registry import ModelRegistry
 
@@ -37,6 +38,61 @@ def test_model_registry_contains_infinidepth_family():
     assert registry.resolve_model_id("InfiniDepth-SmallPlus") == "lc700x/InfiniDepth-SmallPlus"
     assert registry.resolve_model_id("InfiniDepth-Base") == "lc700x/InfiniDepth-Base"
     assert registry.resolve_model_id("InfiniDepth-Large") == "lc700x/InfiniDepth-Large"
+    assert registry.get("InfiniDepth-Small").depth_stabilization_strength == 0.65
+    assert registry.get("InfiniDepth-Large").depth_stabilization_strength == 0.65
+    assert registry.get("InfiniDepth-Small").depth_ema_history_weight == 0.9
+    assert registry.get("InfiniDepth-Large").depth_ema_history_weight == 0.9
+    assert registry.get("Distill-Any-Depth-Small").depth_stabilization_strength == 0.0
+    assert registry.get("Distill-Any-Depth-Small").depth_ema_history_weight == 0.0
+
+
+def test_infinidepth_keeps_depth_stabilization_when_sbs_temporal_is_disabled():
+    config = runtime_config_from_d2s_settings(
+        {
+            "Depth Model": "InfiniDepth-Small",
+            "Temporal": False,
+            "Temporal Strength": 0.0,
+            "Hole Fill Mode": "none",
+        },
+        cache_dir="/tmp/d2s-models",
+        device="cpu",
+    )
+
+    assert config.temporal is False
+    assert config.temporal_strength == 0.0
+    assert config.depth_stabilization_strength == 0.65
+    assert config.depth_ema_history_weight == 0.9
+
+
+def test_stateless_models_keep_depth_ema_when_sbs_temporal_is_disabled():
+    config = runtime_config_from_d2s_settings(
+        {
+            "Depth Model": "Distill-Any-Depth-Small",
+            "Temporal": False,
+            "Temporal Strength": 0.0,
+        },
+        cache_dir="/tmp/d2s-models",
+        device="cpu",
+    )
+
+    assert config.temporal is False
+    assert config.depth_stabilization_strength == 0.0
+    assert config.depth_ema_history_weight == 0.9
+
+
+def test_sequential_video_depth_models_keep_native_temporal_state():
+    config = runtime_config_from_d2s_settings(
+        {
+            "Depth Model": "Video-Depth-Anything-Small",
+            "Temporal": False,
+            "Temporal Strength": 0.0,
+        },
+        cache_dir="/tmp/d2s-models",
+        device="cpu",
+    )
+
+    assert config.temporal is False
+    assert config.depth_ema_history_weight == 0.0
 
 
 def test_infinidepth_onnx_provider_prepares_exported_artifact_for_first_frame_shape(monkeypatch, tmp_path):

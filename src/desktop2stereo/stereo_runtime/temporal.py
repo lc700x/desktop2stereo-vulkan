@@ -25,6 +25,9 @@ class TemporalState:
     motion_capture_frame_id: int | None = None
     motion_depth_frame_id: int | None = None
     motion_disabled: bool = False
+    ema_depth: torch.Tensor | None = None
+    ema_capture_frame_id: int | None = None
+    ema_depth_frame_id: int | None = None
 
     def reset(self) -> None:
         self.reset_stereo()
@@ -39,6 +42,7 @@ class TemporalState:
         self.right = None
         self.mask = None
         self.reset_motion_depth()
+        self.reset_ema()
 
     def reset_motion_depth(self) -> None:
         self.motion_depth = None
@@ -46,6 +50,11 @@ class TemporalState:
         self.motion_capture_frame_id = None
         self.motion_depth_frame_id = None
         self.motion_disabled = False
+
+    def reset_ema(self) -> None:
+        self.ema_depth = None
+        self.ema_capture_frame_id = None
+        self.ema_depth_frame_id = None
 
 
 def stabilize_captured_depth(
@@ -156,6 +165,92 @@ def stabilize_captured_depth(
     return stabilized, {
         "motion_depth_stabilization": 1,
         "motion_depth_backend": "triton_forward_backward_flow",
+    }
+
+
+def stabilize_depth_ema(
+    depth: torch.Tensor,
+    state: TemporalState | None,
+    *,
+    capture_frame_id: int | None,
+    depth_frame_id: int | None = None,
+    history_weight: float = 0.0,
+) -> tuple[torch.Tensor, dict[str, object]]:
+    """Apply the v2.5 depth-only EMA without blending the final eye images."""
+    weight = float(max(0.0, min(0.98, history_weight)))
+    if state is None:
+        return depth, {"depth_ema_stabilization": 0, "depth_ema_reason": "no_state"}
+    if weight <= 0.0:
+        state.ema_depth = None
+        state.ema_capture_frame_id = None
+        state.ema_depth_frame_id = None
+        return depth, {"depth_ema_stabilization": 0, "depth_ema_reason": "disabled"}
+    if capture_frame_id is None:
+        state.ema_depth = None
+        state.ema_capture_frame_id = None
+        state.ema_depth_frame_id = None
+        return depth, {"depth_ema_stabilization": 0, "depth_ema_reason": "capture_id_missing"}
+    try:
+        current_capture_id = int(capture_frame_id)
+        current_depth_id = current_capture_id if depth_frame_id is None else int(depth_frame_id)
+    except (TypeError, ValueError):
+        state.ema_depth = None
+        state.ema_capture_frame_id = None
+        state.ema_depth_frame_id = None
+        return depth, {"depth_ema_stabilization": 0, "depth_ema_reason": "invalid_frame_id"}
+    if current_depth_id != current_capture_id:
+        state.ema_depth = None
+        state.ema_capture_frame_id = None
+        state.ema_depth_frame_id = None
+        return depth, {"depth_ema_stabilization": 0, "depth_ema_reason": "depth_frame_mismatch"}
+
+    if state.ema_capture_frame_id == current_capture_id:
+        if (
+            state.ema_depth is not None
+            and state.ema_depth_frame_id == current_depth_id
+            and state.ema_depth.shape == depth.shape
+            and state.ema_depth.device == depth.device
+        ):
+            return state.ema_depth, {
+                "depth_ema_stabilization": 0,
+                "depth_ema_reason": "same_capture_reused",
+                "depth_ema_history_weight": weight,
+            }
+        state.ema_depth = None
+        state.ema_capture_frame_id = None
+        state.ema_depth_frame_id = None
+
+    previous_capture_id = state.ema_capture_frame_id
+    if previous_capture_id is not None and (
+        current_capture_id <= previous_capture_id
+        or current_capture_id - previous_capture_id > 3
+    ):
+        state.ema_depth = None
+
+    previous = state.ema_depth
+    if (
+        previous is None
+        or previous.shape != depth.shape
+        or previous.device != depth.device
+        or previous.dtype != depth.dtype
+    ):
+        state.ema_depth = depth.detach().contiguous().clone()
+        state.ema_capture_frame_id = current_capture_id
+        state.ema_depth_frame_id = current_depth_id
+        return depth, {
+            "depth_ema_stabilization": 0,
+            "depth_ema_reason": "history_seeded",
+            "depth_ema_history_weight": weight,
+        }
+
+    stabilized = torch.lerp(previous, depth, 1.0 - weight)
+    state.ema_depth = stabilized.detach()
+    state.ema_capture_frame_id = current_capture_id
+    state.ema_depth_frame_id = current_depth_id
+    return stabilized, {
+        "depth_ema_stabilization": 1,
+        "depth_ema_reason": "active",
+        "depth_ema_history_weight": weight,
     }
 
 
