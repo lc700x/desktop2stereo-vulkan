@@ -2079,6 +2079,16 @@ class VulkanProjectionScreenPass:
         )
         for draw in prepared:
             self.glow_descriptor_timelines[draw["descriptor_index"]] = int(timeline)
+            target = draw["target"]
+            self.context.register_image_state(
+                target.image,
+                ImageState(
+                    layout=self.vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    access_mask=self.vk.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    stage_mask=self.vk.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    queue_family_index=self.context.queue_family_index,
+                ),
+            )
         self._last_submit_timeline = int(timeline)
         return int(timeline)
 

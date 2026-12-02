@@ -1111,25 +1111,9 @@ class OpenXrVulkanPresenter(
             _env_flag("D2S_OPENXR_SCREEN_QUAD_SAMPLED_TEXTURE", default=True)
             and not screen_quad_full_source
         )
-        # Keep Glow on its own transparent Quad whenever the screen itself is
-        # using the Quad path. Rendering Glow inside the Projection layer would
-        # force the otherwise-empty projection swapchain to stay alive and
-        # serialize its release behind VDXR's display compositor. The legacy
-        # explicit option remains available; when it is unset, Quad Glow is
-        # enabled automatically only for the Quad screen path.
-        quad_glow_env = os.environ.get("D2S_OPENXR_QUAD_GLOW")
         self._screen_quad_glow_requested = _env_flag(
             "D2S_OPENXR_QUAD_GLOW", default=False
         )
-        self._screen_quad_glow_auto = bool(
-            self._screen_quad_reprojection_requested and quad_glow_env is None
-        )
-        try:
-            self._quad_glow_max_side = max(
-                256, int(os.environ.get("D2S_OPENXR_QUAD_GLOW_MAX_SIDE", "1536"))
-            )
-        except (TypeError, ValueError):
-            self._quad_glow_max_side = 1536
         self._screen_quad_reprojection_unavailable = False
         self._screen_quad_reprojection_active = False
         self._screen_quad_reprojection_frame_id: int | None = None
@@ -10794,6 +10778,7 @@ class OpenXrVulkanPresenter(
         filament_hdr_sources: list[Any] | tuple[Any, ...] = (),
         controller_underlay: bool = False,
         skip_screen: bool = False,
+        clear_glow_target: bool = False,
     ) -> int:
         if self.vulkan is None or len(acquired_images) not in {1, 2}:
             raise RuntimeError("Vulkan Projection Composer has no valid targets")
@@ -10923,7 +10908,7 @@ class OpenXrVulkanPresenter(
         source_crop_uv = self._screen_crop_uv()
         glow_source = (frame.metadata or {}).get("glow_vulkan_image")
         glow_state = (
-            None if self._quad_glow_active else self._projection_glow_state()
+            None if skip_screen and self._quad_glow_active else self._projection_glow_state()
         )
         if glow_source is not None:
             self._last_vulkan_glow_source = glow_source
@@ -11121,6 +11106,7 @@ class OpenXrVulkanPresenter(
                 surround_timeline = self._vulkan_projection_screen_pass.submit_stereo_glow(
                     projection_draws,
                     wait_for_timeline=int(filament_hdr_timeline),
+                    clear_target=clear_glow_target and panorama_source is None,
                 )
                 surround_active = True
                 self._last_vulkan_projection_glow_error = None
@@ -13850,20 +13836,14 @@ class OpenXrVulkanPresenter(
     def _can_skip_filament_background(self) -> bool:
         """Return whether the stable empty dark-room path is safe.
 
-        The Quad screen owns the picture. When the selected profile has no
-        environment geometry, panorama or passthrough, the Projection layer
-        still needs a stable clear for controllers, laser, Glow and tool quads,
-        but it does not need a full Filament environment pass. The decision is
-        only made after the Quad has an active layer set, so a failed Quad
-        session keeps the full fallback instead of alternating composition
-        paths from frame to frame.
+        An authored dark room has no Filament background to draw, even when
+        the screen temporarily shares Projection with Glow or the controllers.
         """
         if self._screen_quad_reprojection_requested and not (
             self._screen_quad_reprojection_active
             or self._last_screen_quad_layers
+            or self._filament_profile_data.get("dark_room_background", False)
         ):
-            # The first Quad frames keep the validated full background until
-            # the screen has successfully published its eye layers.
             return False
         profile_allows_skip = (
             not self.config.filament_profile_path
@@ -14112,9 +14092,15 @@ class OpenXrVulkanPresenter(
             and isinstance(composer_frame, VulkanStereoOutputFrame)
         )
         controller_depth_overlay = self._controller_overlay_requires_projection_screen()
+        # Glow has inner and outer bands. Veil extends toward the viewer.
+        # Keep the original shared eye target for effects crossing the screen.
         use_screen_quad_reprojection = bool(
             self._screen_quad_reprojection_requested
             and not controller_depth_overlay
+            and not (
+                self._filament_glow_mode in {"glow", "veil"}
+                and self._projection_glow_state() is not None
+            )
             and (
                 self._can_use_screen_quad_reprojection(composer_frame)
                 or bool(self._last_screen_quad_layers)
@@ -14183,6 +14169,7 @@ class OpenXrVulkanPresenter(
         # dedicated Glow Quad are the complete visible scene. Avoiding the
         # otherwise-empty Projection swapchain removes its compositor-induced
         # release stall from the XR hot path.
+        previous_quad_frame_id = self._screen_quad_reprojection_frame_id
         if use_screen_quad_reprojection:
             try:
                 if isinstance(composer_frame, VulkanStereoOutputFrame):
@@ -14199,9 +14186,12 @@ class OpenXrVulkanPresenter(
                     if self._on_breakdown_inc is not None:
                         self._on_breakdown_inc("openxr_screen_quad_projection_skip", 1)
                     if self._on_breakdown_inc is not None:
-                        if isinstance(composer_frame, VulkanStereoOutputFrame):
+                        if (
+                            isinstance(output_frame, VulkanStereoOutputFrame)
+                            and self._screen_quad_reprojection_frame_id != previous_quad_frame_id
+                        ):
                             replayed_static_frame = bool(
-                                composer_frame.metadata.get(
+                                output_frame.metadata.get(
                                     "replayed_static_frame", False
                                 )
                             )
@@ -14226,6 +14216,7 @@ class OpenXrVulkanPresenter(
                             "openxr_projection_path",
                             "screen_quad_reprojection",
                         )
+                    self._projection_busy.clear()
                     return None
             except Exception as exc:
                 use_screen_quad_reprojection = False
@@ -14418,6 +14409,7 @@ class OpenXrVulkanPresenter(
                             acquired_images,
                             composition_views,
                             skip_screen=skip_projection_screen,
+                            clear_glow_target=skip_filament_background and not skip_projection_screen,
                         )
                     # The screen submission consumes the Filament completion
                     # semaphores as a single stereo pair. Do not wait them again
@@ -14669,9 +14661,15 @@ class OpenXrVulkanPresenter(
                 or self.filament_bridge is None
             ):
                 if self._on_breakdown_inc is not None:
-                    replayed_static_frame = (
+                    new_screen_frame = (
                         isinstance(output_frame, VulkanStereoOutputFrame)
-                        and bool(output_frame.metadata.get("replayed_static_frame", False))
+                        and (
+                            not use_screen_quad_reprojection
+                            or self._screen_quad_reprojection_frame_id != previous_quad_frame_id
+                        )
+                    )
+                    replayed_static_frame = (
+                        new_screen_frame and bool(output_frame.metadata.get("replayed_static_frame", False))
                     )
                     self._on_breakdown_inc(
                         (
@@ -14679,7 +14677,7 @@ class OpenXrVulkanPresenter(
                             if replayed_static_frame
                             else "openxr_new_screen_frame"
                         )
-                        if isinstance(output_frame, VulkanStereoOutputFrame)
+                        if new_screen_frame
                         else "openxr_reused_screen_frame",
                         1,
                     )
@@ -15853,11 +15851,11 @@ class OpenXrVulkanPresenter(
                 now - float(last_move) <= self._LASER_HIDE_AFTER
             ):
                 return True
-        guide_state = (
-            "hidden"
-            if self._controller_guide_quad_fallback
-            else self._controller_guide_diagnostics.get("submit")
+        guide_state = self._controller_guide_diagnostics.get(
+            "native" if self._controller_guide_quad_fallback else "submit"
         )
+        if self._controller_guide_quad_fallback and guide_state is None:
+            return False
         return str(guide_state or "").strip().lower() not in {
             "hidden",
             "disabled",
@@ -15950,95 +15948,6 @@ class OpenXrVulkanPresenter(
                     base_array_layer=array_layer,
                 )
 
-    def _render_screen_quad_foreground_glow(
-        self,
-        frame: VulkanStereoOutputFrame,
-        views: list[Any],
-        image_indices: tuple[int, int],
-        glow_mode: int,
-        *,
-        wait_for_timeline: int,
-    ) -> int:
-        """Composite Glow/Veil into the already rendered screen Quad.
-
-        Keeping foreground effects in the same opaque Quad texture avoids an
-        additional transparent composition layer and preserves the v2.5
-        screen -> Glow/Veil ordering.
-        """
-        projection_pass = self._vulkan_projection_screen_pass
-        glow_source = (frame.metadata or {}).get("glow_vulkan_image")
-        glow_state = self._projection_glow_state()
-        if (
-            projection_pass is None
-            or glow_source is None
-            or glow_state is None
-            or int(glow_state[0]) not in {1, 2}
-            or int(glow_state[0]) != int(glow_mode)
-            or self._screen_curved
-        ):
-            return int(wait_for_timeline)
-        params = np.frombuffer(glow_state[1], dtype="<f4")
-        if params.size < 10:
-            return int(wait_for_timeline)
-        draws = []
-        for eye_index, image_index in enumerate(image_indices):
-            quad_swapchain = self._quad_swapchains[eye_index]
-            source = frame.left_eye if eye_index == 0 else frame.right_eye
-            target = quad_swapchain.resources[image_index]
-            sampling = self._projection_screen_sampling_constants(
-                source, target, use_lanczos=False
-            )
-            push_constants = self._projection_screen_push_constants(
-                views[eye_index], sampling
-            )
-            draws.append(
-                {
-                    "source": glow_source,
-                    "glow_source": glow_source,
-                    "target": target,
-                    "array_layer": 0,
-                    "target_rect": (0, 0, quad_swapchain.width, quad_swapchain.height),
-                    "eye_index": eye_index,
-                    "frame_slot": int(self.frame_count) % 3,
-                    "glow_push_constants": push_constants,
-                    "push_constants": push_constants,
-                    "glow_params": glow_state[1],
-                    "glow_mode": int(glow_mode),
-                    "glow_curved": False,
-                    "clear_color": (0.0, 0.0, 0.0, 0.0),
-                    "wait_semaphore": None,
-                }
-            )
-        try:
-            timeline = int(
-                projection_pass.submit_stereo_glow(
-                    draws,
-                    wait_for_timeline=int(wait_for_timeline),
-                    clear_target=False,
-                )
-            )
-        except Exception as exc:
-            if not getattr(self, "_quad_glow_inline_error_logged", False):
-                self._quad_glow_inline_error_logged = True
-                print(
-                    "[OpenXRViewer] Inline Quad Glow skipped: "
-                    f"{type(exc).__name__}: {exc}",
-                    flush=True,
-                )
-            return int(wait_for_timeline)
-        if timeline <= int(wait_for_timeline):
-            return int(wait_for_timeline)
-        self._quad_glow_active = True
-        if self._on_breakdown_inc is not None:
-            self._on_breakdown_inc("openxr_screen_quad_glow_inline", 1)
-        if os.environ.get("D2S_GLOW_DIAGNOSTIC"):
-            print(
-                "[OpenXRViewer] Glow draw: inline Quad foreground pass executed "
-                f"mode={int(glow_mode)} draws={len(draws)}",
-                flush=True,
-            )
-        return timeline
-
     def _render_screen_quad_glow(
         self,
         frame: VulkanStereoOutputFrame,
@@ -16048,9 +15957,8 @@ class OpenXrVulkanPresenter(
     ) -> list[Any]:
         """Render Glow into a separate transparent Quad layer.
 
-        Surround is a background emission and belongs behind the opaque
-        screen. Glow and Veil are foreground effects and must be composited
-        after the screen, otherwise the opaque screen Quad hides them.
+        This diagnostic path is opt-in. Normal playback draws the effect in
+        the Projection layer with the original per-eye geometry.
         """
         self._quad_glow_active = False
         if self._screen_curved or len(views) < 2 or self.vulkan is None:
@@ -16287,16 +16195,6 @@ class OpenXrVulkanPresenter(
         prepare_source = frame.metadata["_vulkan_source_prepare_for_sampling"]
         diagnostic = _env_flag("D2S_OPENXR_SCREEN_QUAD_EYE_DIAGNOSTIC")
         copy_timeline = 0
-        self._quad_glow_active = False
-        glow_state = None
-        glow_mode = 0
-        if views is not None and (
-            self._screen_quad_glow_requested or self._screen_quad_glow_auto
-        ):
-            glow_state = self._projection_glow_state()
-            if glow_state is not None:
-                glow_mode = int(glow_state[0])
-        foreground_glow_composited = False
 
         with _acquired_swapchain_pair(
             self.xr,
@@ -16414,53 +16312,18 @@ class OpenXrVulkanPresenter(
                                 "openxr_screen_quad_copy_wait",
                                 time.perf_counter() - wait_started,
                             )
-            if (
-                not diagnostic
-                and views is not None
-                and glow_state is not None
-                and glow_mode in {1, 2}
-            ):
-                inline_timeline = self._render_screen_quad_foreground_glow(
-                    frame,
-                    views,
-                    image_indices,
-                    glow_mode,
-                    wait_for_timeline=copy_timeline,
-                )
-                if inline_timeline > copy_timeline:
-                    copy_timeline = inline_timeline
-                    foreground_glow_composited = True
         frame.metadata["_vulkan_consumer_release_timeline"] = max(
             int(frame.metadata.get("_vulkan_consumer_release_timeline", 0)),
             copy_timeline,
         )
         screen_layers, screen_layer_types = self._build_screen_quad_layers()
-        if (
-            views is not None
-            and glow_state is not None
-            and not foreground_glow_composited
-        ):
-            glow_width, glow_height = width, height
-            if max(glow_width, glow_height) > self._quad_glow_max_side:
-                glow_scale = self._quad_glow_max_side / float(
-                    max(glow_width, glow_height)
-                )
-                glow_width = max(16, int(glow_width * glow_scale) & ~1)
-                glow_height = max(16, int(glow_height * glow_scale) & ~1)
+        if views is not None and self._screen_quad_glow_requested:
             glow_layers = self._render_screen_quad_glow(
-                frame, views, glow_width, glow_height
+                frame, views, width, height
             )
             if glow_layers:
-                glow_types = ["GlowQuad"] * len(glow_layers)
-                if glow_mode == 3:
-                    # Surround is background emission: screen occludes it.
-                    screen_layers = glow_layers + screen_layers
-                    screen_layer_types = glow_types + screen_layer_types
-                else:
-                    # Glow/Veil are foreground effects: they must cover the
-                    # opaque screen and remain visible over its content.
-                    screen_layers = screen_layers + glow_layers
-                    screen_layer_types = screen_layer_types + glow_types
+                screen_layers = glow_layers + screen_layers
+                screen_layer_types = ["GlowQuad"] * len(glow_layers) + screen_layer_types
         self._last_screen_quad_layers = screen_layers
         self._last_screen_quad_geometry = self._screen_state_signature()
         self._screen_quad_reprojection_frame_id = int(frame.frame_id)

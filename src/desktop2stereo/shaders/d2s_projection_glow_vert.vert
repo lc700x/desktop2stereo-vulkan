@@ -72,9 +72,10 @@ vec3 extended_screen_surface(float local_x, float local_y) {
 
 
 vec3 glow_band_world(vec2 uv) {
-    float local_x = (uv.x - 0.5) * screen.size_curve.x * 2.0;
-    float local_y = (uv.y - 0.5) * screen.size_curve.y * 2.0;
-    return extended_screen_surface(local_x, local_y);
+    // The band UV bounds are defined over the full Glow mesh. Converting
+    // them with the SBS extent puts the outer bands behind the opaque screen.
+    vec2 local = (uv - vec2(0.5)) * state.geometry.xy;
+    return extended_screen_surface(local.x, local.y);
 }
 
 void glow_band_range(

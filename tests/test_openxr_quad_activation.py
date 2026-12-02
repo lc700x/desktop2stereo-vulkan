@@ -3,20 +3,17 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter
 
 
-def test_quad_glow_auto_enables_only_for_screen_quad_path(monkeypatch) -> None:
+def test_quad_glow_is_opt_in(monkeypatch) -> None:
     monkeypatch.delenv("D2S_OPENXR_QUAD_GLOW", raising=False)
-    presenter = OpenXrVulkanPresenter()
-    assert presenter._screen_quad_glow_requested is False
-    assert presenter._screen_quad_glow_auto is True
+    assert not OpenXrVulkanPresenter()._screen_quad_glow_requested
 
-    monkeypatch.setenv("D2S_OPENXR_QUAD_GLOW", "0")
-    presenter = OpenXrVulkanPresenter()
-    assert presenter._screen_quad_glow_requested is False
-    assert presenter._screen_quad_glow_auto is False
+    monkeypatch.setenv("D2S_OPENXR_QUAD_GLOW", "1")
+    assert OpenXrVulkanPresenter()._screen_quad_glow_requested
 
 
 def test_nvidia_static_controller_guide_uses_openxr_quad(monkeypatch) -> None:
@@ -49,52 +46,42 @@ def test_projection_skip_ignores_tracked_grip_without_visible_overlay() -> None:
     assert presenter._can_skip_projection_layer_for_quad() is False
 
 
-def test_inline_foreground_glow_reuses_screen_quad_targets() -> None:
+@pytest.mark.parametrize(
+    ("mode", "quad_allowed"), [("off", True), ("surround", True), ("glow", False), ("veil", False)]
+)
+def test_world_glow_routes_screen_by_occlusion(mode, quad_allowed) -> None:
+    class ProjectionSelected(Exception):
+        pass
+
+    def acquire_projection(_handle):
+        raise ProjectionSelected
+
     presenter = OpenXrVulkanPresenter()
-    presenter._quad_swapchains = [
-        SimpleNamespace(
-            width=640,
-            height=360,
-            resources=[SimpleNamespace(image=object())],
-        ),
-        SimpleNamespace(
-            width=640,
-            height=360,
-            resources=[SimpleNamespace(image=object())],
-        ),
-    ]
-    presenter._quad_glow_active = False
-    presenter._projection_glow_state = lambda: (1, bytes(96))
-    presenter._projection_screen_sampling_constants = lambda *_args, **_kwargs: b""
-    presenter._projection_screen_push_constants = lambda *_args, **_kwargs: b"x" * 128
+    presenter.swapchains = [SimpleNamespace(handle=object()), SimpleNamespace(handle=object())]
+    presenter.xr = SimpleNamespace(acquire_swapchain_image=acquire_projection)
+    presenter._screen_quad_reprojection_requested = True
+    presenter._last_screen_quad_layers = [object(), object()]
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._set_filament_glow_mode(mode)
+    presenter._can_skip_projection_layer_for_quad = lambda: True
+    metrics = {}
+    presenter._on_breakdown_inc = lambda name, count: metrics.__setitem__(name, count)
 
-    class Pass:
-        def __init__(self) -> None:
-            self.calls = []
+    if quad_allowed:
+        assert presenter._render_projection_layer([object(), object()], None) is None
+        assert not presenter._projection_busy.is_set()
+        assert metrics["openxr_reused_screen_frame"] == 1
+    else:
+        with pytest.raises(ProjectionSelected):
+            presenter._render_projection_layer([object(), object()], None)
+        assert not presenter._screen_quad_reprojection_active
 
-        def submit_stereo_glow(self, draws, *, wait_for_timeline, clear_target):
-            self.calls.append((draws, wait_for_timeline, clear_target))
-            return 22
 
-    projection_pass = Pass()
-    presenter._vulkan_projection_screen_pass = projection_pass
-    frame = SimpleNamespace(
-        left_eye=SimpleNamespace(width=640, height=360),
-        right_eye=SimpleNamespace(width=640, height=360),
-        metadata={"glow_vulkan_image": object()},
-    )
+def test_authored_dark_room_skips_empty_filament_background_during_projection() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._screen_quad_reprojection_requested = True
+    presenter._filament_profile_data = {"dark_room_background": True}
+    presenter.filament_bridge = SimpleNamespace(controller_overlay_abi_available=True)
+    presenter._filament_background_frame_count = 8
 
-    timeline = presenter._render_screen_quad_foreground_glow(
-        frame,
-        [object(), object()],
-        (0, 0),
-        1,
-        wait_for_timeline=11,
-    )
-
-    assert timeline == 22
-    assert presenter._quad_glow_active is True
-    assert len(projection_pass.calls) == 1
-    _draws, wait_for_timeline, clear_target = projection_pass.calls[0]
-    assert wait_for_timeline == 11
-    assert clear_target is False
+    assert presenter._can_skip_filament_background()
