@@ -1111,8 +1111,18 @@ class OpenXrVulkanPresenter(
             _env_flag("D2S_OPENXR_SCREEN_QUAD_SAMPLED_TEXTURE", default=True)
             and not screen_quad_full_source
         )
+        # Keep Glow on its own transparent Quad whenever the screen itself is
+        # using the Quad path. Rendering Glow inside the Projection layer would
+        # force the otherwise-empty projection swapchain to stay alive and
+        # serialize its release behind VDXR's display compositor. The legacy
+        # explicit option remains available; when it is unset, Quad Glow is
+        # enabled automatically only for the Quad screen path.
+        quad_glow_env = os.environ.get("D2S_OPENXR_QUAD_GLOW")
         self._screen_quad_glow_requested = _env_flag(
             "D2S_OPENXR_QUAD_GLOW", default=False
+        )
+        self._screen_quad_glow_auto = bool(
+            self._screen_quad_reprojection_requested and quad_glow_env is None
         )
         self._screen_quad_reprojection_unavailable = False
         self._screen_quad_reprojection_active = False
@@ -2236,6 +2246,14 @@ class OpenXrVulkanPresenter(
                 # after the frame loop starts. Build the reusable pool at the
                 # session startup boundary instead.
                 self._precreate_tool_quad_swapchains()
+            elif self._controller_guide_quad_fallback:
+                # The native guide is now submitted as a pre-created OpenXR
+                # callout Quad on NVIDIA as well. Reserve just that layer here;
+                # creating it on the first tracked frame can make VDXR reject
+                # the swapchain.
+                self._precreate_tool_quad_swapchains(
+                    keys_override=("controller_proxy_callout",)
+                )
             self._initialized = True
         except Exception:
             self.close()
@@ -8738,13 +8756,17 @@ class OpenXrVulkanPresenter(
         minimum = minimum_sizes.get(key, pool_size)
         return max(pool_size[0], minimum[0]), max(pool_size[1], minimum[1])
 
-    def _precreate_tool_quad_swapchains(self) -> None:
-        """Create the pooled tool-quad swapchains before the frame loop starts."""
+    def _precreate_tool_quad_swapchains(
+        self, *, keys_override: tuple[str, ...] | None = None
+    ) -> None:
+        """Create reusable tool-quad swapchains before the frame loop starts."""
         if self.xr is None or self.session is None or self.vulkan is None:
             return
         if _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS"):
             return
-        if self._tool_quads_disabled():
+        if keys_override is not None:
+            keys = list(keys_override)
+        elif self._tool_quads_disabled():
             # VDXR rejects mid-frame swapchain creation. Reserve only the
             # controller help layers it is safe to expose in its isolated
             # ROCm path; explicit full isolation above still creates none.
@@ -11795,7 +11817,36 @@ class OpenXrVulkanPresenter(
         # does not depend on loading controller-model meshes. Keep the B-button
         # callout alive when a low-overhead ROCm run disables those meshes.
         if not self._vulkan_controller_proxy_enabled:
-            self._update_filament_controller_guide(bridge)
+            if self._controller_guide_quad_fallback:
+                # The callout is an OpenXR Quad in this mode. Hide the native
+                # Filament guide so VDXR never has to keep a Projection target
+                # alive just for a static UI panel. The Quad callout remains
+                # above the screen and still follows the right controller.
+                if (
+                    getattr(bridge, "controller_guide_abi_available", False)
+                    and hasattr(bridge, "set_controller_guide")
+                ):
+                    try:
+                        bridge.set_controller_guide(
+                            np.eye(4, dtype=np.float32), visible=False
+                        )
+                    except Exception as exc:
+                        self._report_controller_guide_state(
+                            "submit",
+                            "failed",
+                            "failed to hide native guide "
+                            f"{type(exc).__name__}: {exc}",
+                        )
+                    else:
+                        self._report_controller_guide_state(
+                            "submit", "hidden", "path=OpenXR callout Quad"
+                        )
+                else:
+                    self._report_controller_guide_state(
+                        "submit", "hidden", "path=OpenXR callout Quad"
+                    )
+            else:
+                self._update_filament_controller_guide(bridge)
         if (
             self._vulkan_controller_proxy_enabled
             or self._controller_brand is None
@@ -11973,24 +12024,37 @@ class OpenXrVulkanPresenter(
             and getattr(bridge, "controller_guide_abi_available", False)
             and hasattr(bridge, "set_controller_guide")
         )
-        if self._vulkan_controller_proxy_enabled or has_abi:
+        if self._vulkan_controller_proxy_enabled:
             self._controller_guide_quad_fallback = False
             return
-        if not self._rocm_backend:
-            return
         if _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS"):
+            self._controller_guide_quad_fallback = False
             self._report_controller_guide_state(
                 "fallback", "disabled", "explicit OpenXR overlay isolation"
             )
             return
         if self._vulkan_msdf_quad_renderer is None:
-            self._report_controller_guide_state(
-                "fallback", "unavailable", "ROCm GPU Quad renderer unavailable"
-            )
+            self._controller_guide_quad_fallback = False
+            if self._screen_quad_reprojection_requested:
+                self._report_controller_guide_state(
+                    "fallback", "unavailable", "Vulkan Quad renderer unavailable"
+                )
+            return
+        # On NVIDIA, the native Filament guide is always visible while the
+        # controller is near the headset. That permanently disables the screen
+        # Quad and forces a full Projection target for a static callout. Use
+        # the same pre-created OpenXR callout Quad that the ROCm fallback uses.
+        # ROCm keeps its native guide when that ABI is available.
+        use_quad_guide = bool(
+            self._screen_quad_reprojection_requested
+            and (not self._rocm_backend or not has_abi)
+        )
+        if not use_quad_guide:
+            self._controller_guide_quad_fallback = False
             return
         self._controller_guide_quad_fallback = True
         self._report_controller_guide_state(
-            "fallback", "enabled", "pre-created controller callout Quad"
+            "fallback", "enabled", "pre-created OpenXR callout Quad"
         )
 
     def _reset_screen_crop_hysteresis(self) -> None:
@@ -15840,8 +15904,10 @@ class OpenXrVulkanPresenter(
             or self._filament_projection_only
         ):
             return False
-        if self._grip_mat_l is not None or self._grip_mat_r is not None:
-            return False
+        # A tracked grip matrix does not mean the controller model is visible;
+        # Filament hides it after the controller idle timeout. The authoritative
+        # signal is the overlay-empty flag, which accounts for both controller
+        # visibility and the native guide state.
         if not bool(getattr(self, "_filament_controller_overlay_empty", False)):
             return False
         mode = self._normalize_filament_glow_mode(self._filament_glow_mode)
@@ -16245,7 +16311,9 @@ class OpenXrVulkanPresenter(
             copy_timeline,
         )
         screen_layers, screen_layer_types = self._build_screen_quad_layers()
-        if views is not None and self._screen_quad_glow_requested:
+        if views is not None and (
+            self._screen_quad_glow_requested or self._screen_quad_glow_auto
+        ):
             glow_layers = self._render_screen_quad_glow(
                 frame, views, width, height
             )
