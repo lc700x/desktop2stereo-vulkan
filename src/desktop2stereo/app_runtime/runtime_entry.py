@@ -775,6 +775,17 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
 
         set_per_monitor_dpi_v2()
 
+    if str(getattr(DEVICE, "type", "")).strip().casefold() == "cuda":
+        from utils.vulkan_adapter import pin_vulkan_driver_to_cuda_device
+
+        pinned_icd = pin_vulkan_driver_to_cuda_device()
+        if pinned_icd is not None:
+            print(
+                "[VulkanAdapter] Pinned Vulkan to the NVIDIA ICD for the "
+                f"selected CUDA device ({pinned_icd})",
+                flush=True,
+            )
+
     shutdown_event.clear()
     from capture.media import reset_media_playback_cadence_target
 
