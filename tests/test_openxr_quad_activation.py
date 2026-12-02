@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from app_runtime.output_contract import VulkanStereoOutputFrame
+from viewer.vulkan_resources import VulkanImageResource
 from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter
 
 
@@ -85,3 +87,23 @@ def test_authored_dark_room_skips_empty_filament_background_during_projection() 
     presenter._filament_background_frame_count = 8
 
     assert presenter._can_skip_filament_background()
+
+
+def test_quad_only_preview_uses_the_source_still_visible_in_the_headset() -> None:
+    presenter = OpenXrVulkanPresenter()
+    image = VulkanImageResource(None, object(), None, 960, 540, 43, 0, 0, 0, 0)
+    displayed = VulkanStereoOutputFrame(
+        frame_id=2, timestamp=0.0, left_eye=image, right_eye=image, metadata={},
+    )
+    skipped = VulkanStereoOutputFrame(
+        frame_id=3, timestamp=0.0, left_eye=image, right_eye=image, metadata={},
+    )
+    presenter._displayed_output = displayed
+    presenter._screen_quad_reprojection_frame_id = displayed.frame_id
+    submitted = []
+    presenter._submit_xr_left_eye_preview = lambda *args, **kwargs: submitted.append((args, kwargs))
+
+    views = [object(), object()]
+    presenter._submit_quad_only_preview(views, skipped)
+
+    assert submitted == [((displayed, None, views, 0), {"screen_in_projection": False})]

@@ -2618,6 +2618,12 @@ class OpenXrVulkanPresenter(
                                     time.perf_counter() - quad_started,
                                 )
                             if (
+                                self._preview_queue is not None
+                                and layer is None
+                                and self._screen_quad_reprojection_active
+                            ):
+                                self._submit_quad_only_preview(views, output_frame)
+                            if (
                                 output_frame is not None
                                 and not output_frame.metadata.get("_vulkan_release_attempted")
                             ):
@@ -13328,7 +13334,7 @@ class OpenXrVulkanPresenter(
     def _submit_gpu_left_eye_preview(
         self,
         frame: VulkanStereoOutputFrame,
-        projection_resource: VulkanImageResource,
+        projection_resource: VulkanImageResource | None,
         views: list[Any],
         completion_timeline: int,
         *,
@@ -13347,8 +13353,11 @@ class OpenXrVulkanPresenter(
         now = time.perf_counter()
         if now - self._preview_last_submit < self._preview_interval_s:
             return
-        projection_width = int(projection_resource.width)
-        projection_height = int(projection_resource.height)
+        if projection_resource is None and not self.swapchains:
+            return
+        eye_extent = projection_resource if projection_resource is not None else self.swapchains[0]
+        projection_width = int(eye_extent.width)
+        projection_height = int(eye_extent.height)
         projection_crop = _sixteen_by_nine_source_rect(
             projection_width, projection_height
         )
@@ -13359,7 +13368,8 @@ class OpenXrVulkanPresenter(
         scene_height = max(
             2, int(round(preview_width * projection_height / max(projection_width, 1)))
         )
-        format_value = int(self.swapchain_format or projection_resource.format)
+        source_format = projection_resource.format if projection_resource is not None else frame.left_eye.format
+        format_value = int(self.swapchain_format or source_format)
         if not self._ensure_gpu_preview_target(
             preview_width,
             preview_height,
@@ -13393,15 +13403,18 @@ class OpenXrVulkanPresenter(
         preview_semaphore = self._gpu_preview_semaphores[slot]
         if preview_image.resource is None or scene_image.resource is None:
             return
-        scene_copy_timeline = int(
-            self.vulkan.copy_image(
+        if projection_resource is None:
+            scene_copy_timeline = self.vulkan.clear_color_image(
+                scene_image.resource.image, self.config.clear_color
+            )
+        else:
+            scene_copy_timeline = self.vulkan.copy_image(
                 projection_resource,
                 scene_image.resource,
                 wait_for_timeline=int(completion_timeline) or None,
                 resize=True,
                 filter_mode=self.vulkan.vk.VK_FILTER_LINEAR,
             )
-        )
         overlay_draws: list[dict[str, Any]] = []
         if not screen_in_projection and isinstance(frame.left_eye, VulkanImageResource):
             screen_source = self._gpu_preview_image_view(frame.left_eye)
@@ -13491,6 +13504,14 @@ class OpenXrVulkanPresenter(
         else:
             overlay_timeline = scene_copy_timeline
 
+        if projection_resource is None:
+            # The displayed stereo slot can be reused after the preview's last
+            # read of the left eye completes on the graphics queue.
+            frame.metadata["_vulkan_consumer_release_timeline"] = max(
+                int(frame.metadata.get("_vulkan_consumer_release_timeline", 0)),
+                overlay_timeline,
+            )
+
         # The desktop window is 16:9, but the OpenXR eye target is taller.
         # Render the world-space overlays in the eye's full aspect first, then
         # crop/scale the finished scene. Cropping the background first made
@@ -13577,23 +13598,47 @@ class OpenXrVulkanPresenter(
                     flush=True,
                 )
 
+    def _submit_quad_only_preview(
+        self, views: list[Any], output_frame: VulkanStereoOutputFrame | None
+    ) -> None:
+        # A skipped quality update can leave the previous frame on the Quad.
+        # Mirror only a source that is still owned and matches that screen.
+        with self._output_lock:
+            displayed_frame = self._displayed_output
+        for frame in (output_frame, displayed_frame):
+            if (
+                frame is not None
+                and frame.frame_id == self._screen_quad_reprojection_frame_id
+                and isinstance(frame.left_eye, VulkanImageResource)
+            ):
+                self._submit_xr_left_eye_preview(frame, None, views, 0, screen_in_projection=False)
+                return
+
     def _submit_xr_left_eye_preview(
         self,
         frame: VulkanStereoOutputFrame,
-        projection_resource: VulkanImageResource,
+        projection_resource: VulkanImageResource | None,
         views: list[Any],
         completion_timeline: int,
         *,
         screen_in_projection: bool,
     ) -> None:
         """Submit the final XR left eye through the GPU-only preview path."""
-        self._submit_gpu_left_eye_preview(
-            frame,
-            projection_resource,
-            views,
-            completion_timeline,
-            screen_in_projection=screen_in_projection,
-        )
+        try:
+            self._submit_gpu_left_eye_preview(
+                frame,
+                projection_resource,
+                views,
+                completion_timeline,
+                screen_in_projection=screen_in_projection,
+            )
+        except Exception as exc:
+            if not self._preview_error_logged:
+                self._preview_error_logged = True
+                print(
+                    f"[OpenXRViewer] GPU preview composition failed: {type(exc).__name__}: {exc}",
+                    flush=True,
+                )
 
     def _advance_filament_multiview_layer_readback(self) -> bool:
         """Delay diagnostic capture until Filament has compiled and rendered materials."""
