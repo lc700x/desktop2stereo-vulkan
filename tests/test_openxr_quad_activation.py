@@ -47,3 +47,54 @@ def test_projection_skip_ignores_tracked_grip_without_visible_overlay() -> None:
 
     presenter._filament_controller_overlay_empty = False
     assert presenter._can_skip_projection_layer_for_quad() is False
+
+
+def test_inline_foreground_glow_reuses_screen_quad_targets() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._quad_swapchains = [
+        SimpleNamespace(
+            width=640,
+            height=360,
+            resources=[SimpleNamespace(image=object())],
+        ),
+        SimpleNamespace(
+            width=640,
+            height=360,
+            resources=[SimpleNamespace(image=object())],
+        ),
+    ]
+    presenter._quad_glow_active = False
+    presenter._projection_glow_state = lambda: (1, bytes(96))
+    presenter._projection_screen_sampling_constants = lambda *_args, **_kwargs: b""
+    presenter._projection_screen_push_constants = lambda *_args, **_kwargs: b"x" * 128
+
+    class Pass:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def submit_stereo_glow(self, draws, *, wait_for_timeline, clear_target):
+            self.calls.append((draws, wait_for_timeline, clear_target))
+            return 22
+
+    projection_pass = Pass()
+    presenter._vulkan_projection_screen_pass = projection_pass
+    frame = SimpleNamespace(
+        left_eye=SimpleNamespace(width=640, height=360),
+        right_eye=SimpleNamespace(width=640, height=360),
+        metadata={"glow_vulkan_image": object()},
+    )
+
+    timeline = presenter._render_screen_quad_foreground_glow(
+        frame,
+        [object(), object()],
+        (0, 0),
+        1,
+        wait_for_timeline=11,
+    )
+
+    assert timeline == 22
+    assert presenter._quad_glow_active is True
+    assert len(projection_pass.calls) == 1
+    _draws, wait_for_timeline, clear_target = projection_pass.calls[0]
+    assert wait_for_timeline == 11
+    assert clear_target is False
