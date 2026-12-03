@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
-from math import cos, isfinite, radians, sin
+from math import asin, atan2, cos, degrees, isfinite, radians, sin
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -11,6 +11,12 @@ MOVE_HANDLE = (4,)
 HIDE_DELAY_S = 0.23
 _BAR_DROP = 0.13
 _BAR_WIDTH = 0.16
+
+
+def _window_corner_metrics(margins: tuple[int, int], aspect: float) -> tuple[float, float]:
+    pad_x, pad_y = (step / 64.0 for step in margins)
+    size = min(1.0, pad_x * aspect / 0.09, pad_y / 0.09)
+    return 0.035 * size, size
 
 
 def window_move_handle_at(u: float, v: float, margins: tuple[int, int]) -> bool:
@@ -22,12 +28,15 @@ def window_move_handle_at(u: float, v: float, margins: tuple[int, int]) -> bool:
     )
 
 
-def window_handle_at(u: float, v: float, margins: tuple[int, int]) -> tuple[int, ...]:
+def window_handle_at(u: float, v: float, margins: tuple[int, int], *, aspect_steps: int = 57) -> tuple[int, ...]:
     if window_move_handle_at(u, v, margins):
         return MOVE_HANDLE
     pad_x, pad_y = (step / 64.0 for step in margins)
-    x = 0 if -pad_x <= u <= 0.0 else 2 if 1.0 <= u <= 1.0 + pad_x else None
-    y = 1 if 1.0 <= v <= 1.0 + pad_y else 3 if -pad_y <= v <= 0.0 else None
+    aspect = max(1, aspect_steps) / 32.0
+    gap, _ = _window_corner_metrics(margins, aspect)
+    min_x, min_y = gap / (2.0 * aspect), gap * 0.5
+    x = 0 if -pad_x <= u <= -min_x else 2 if 1.0 + min_x <= u <= 1.0 + pad_x else None
+    y = 1 if 1.0 + min_y <= v <= 1.0 + pad_y else 3 if -pad_y <= v <= -min_y else None
     return (x, y) if x is not None and y is not None else ()
 
 
@@ -51,15 +60,39 @@ class ScreenHandleGrab:
     reach: float
     resize_axis: np.ndarray
     keyboard: bool = False
+    resize_normal: np.ndarray | None = None
 
-    def apply(self, origin: np.ndarray, direction: np.ndarray, head: np.ndarray) -> tuple:
+    def apply(self, origin: np.ndarray, direction: np.ndarray, head: np.ndarray | None) -> tuple:
         position, width, height, rotation = self.screen
-        delta = (origin - self.origin) + (direction - self.direction) * self.reach
+        anchor = self.origin + self.direction * self.reach
+        reach = self.reach
+        if self.handle != MOVE_HANDLE and self.resize_normal is not None:
+            denominator = float(np.dot(self.resize_normal, direction))
+            if abs(denominator) < 1e-5:
+                return self.screen
+            reach = float(np.dot(self.resize_normal, anchor - origin)) / denominator
+            if not isfinite(reach) or reach < 0.03:
+                return self.screen
+        delta = origin + direction * reach - anchor
         if not np.all(np.isfinite(delta)):
             return self.screen
         if self.handle == MOVE_HANDLE:
             moved = np.asarray(position, dtype=np.float64) + delta
+            if not self.keyboard and head is not None:
+                radius = float(np.linalg.norm(np.asarray(position) - head))
+                radial = moved - head
+                length = float(np.linalg.norm(radial))
+                if radius <= 1e-6 or length <= 1e-6 or float(np.dot(delta, delta)) < 1e-12:
+                    return self.screen
+                unit = radial / length
+                moved = head + unit * radius
+                if float(np.linalg.norm(moved - position)) < 1e-6:
+                    return self.screen
+                x, y, z = unit
+                rotation = (degrees(atan2(-x, -z)), degrees(asin(max(-1.0, min(1.0, y)))), rotation[2])
+                return tuple(map(float, moved)), width, height, rotation
             # Keep the panel in front of the head along its initial depth axis.
+            head = np.zeros(3) if head is None else head
             forward = np.asarray(position, dtype=np.float64) - head
             norm = float(np.linalg.norm(forward))
             if norm > 1e-6:
@@ -102,12 +135,13 @@ def exterior_handles_rgba(
     aspect = max(1, aspect_steps) / 32.0
     unit_x, unit_y = w / aspect, h
     size = min(1.0, pad_x * aspect / 0.055, pad_y / 0.055)
+    corner_gap, corner_size = _window_corner_metrics(margins, aspect)
     stroke_x, stroke_y = 0.006 * unit_x * size, 0.006 * unit_y * size
 
     def color_for(key):
         if key != active:
-            return (255, 255, 255, 255)
-        return (255, 255, 255, 255) if grabbed else (247, 250, 255, 255)
+            return (255, 255, 255, 112)
+        return (255, 255, 255, 255) if grabbed else (247, 250, 255, 232)
 
     def emphasis_for(key):
         return (1.55 if grabbed else 1.25) if key == active else 1.0
@@ -126,12 +160,13 @@ def exterior_handles_rgba(
     for x_side, x, sx in corner_sides:
         for y_side, y, sy in ((1, py, -1), (3, py + h, 1)):
             key = (x_side, y_side)
-            center = (0.020 if crop else -0.032) * size
+            center = 0.020 * size if crop else corner_gap
             center_x = x + sx * unit_x * center
             center_y = y + sy * unit_y * center
-            radius = (0.020 if crop else 0.071) * size
+            radius = 0.020 * size if crop else corner_gap
             emphasis = emphasis_for(key)
-            rx, ry = stroke_x * emphasis, stroke_y * emphasis
+            s = size if crop else corner_size
+            rx, ry = 0.006 * unit_x * s * emphasis, 0.006 * unit_y * s * emphasis
             if crop:
                 # Straight arms and a rounded 90-degree bend distinguish crop from resize.
                 arm_x, arm_y = 0.022 * size * unit_x, 0.022 * size * unit_y
@@ -155,7 +190,7 @@ def exterior_handles_rgba(
             rx, ry = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key)
             pill(key, width * 0.5, y, rx, ry, min(0.08 * unit_x, 0.16 * w) - rx, 0.0)
     else:
-        active_radius = 0.0095 if move_only and grabbed else 0.008
+        active_radius = 0.0095 if grabbed else 0.008
         ry = h * (active_radius if active == MOVE_HANDLE else 0.007)
         rx = unit_x * ry / unit_y
         pill(MOVE_HANDLE, width * 0.5, py + h * (1.0 + _BAR_DROP), rx, ry, w * _BAR_WIDTH * 0.5 - rx, 0.0)

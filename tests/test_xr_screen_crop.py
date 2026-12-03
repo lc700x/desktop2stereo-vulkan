@@ -92,7 +92,7 @@ def test_cropped_screen_has_eight_white_marks_on_their_hit_targets(margins, aspe
     for ys, row in zip(y_bins, expected):
         for xs, sides in zip(x_bins, row):
             region = atlas[np.ix_(ys, xs)]
-            yy, xx = np.where(region[:, :, 3] > 128)
+            yy, xx = np.where(region[:, :, 3] > 60)
             if not sides:
                 assert not xx.size
                 continue
@@ -109,6 +109,6 @@ def test_cropped_screen_has_eight_white_marks_on_their_hit_targets(margins, aspe
 def test_crop_corner_has_two_straight_arms_and_a_rounded_bend():
     alpha = crop_handles_rgba((8, 8))[:, :, 3]
     # Top left: a horizontal run, a vertical run, no ink at the square vertex.
-    assert (alpha[14, 32:38] > 128).all()
-    assert (alpha[16:22, 31] > 128).all()
-    assert alpha[13, 30] < 64
+    assert (alpha[14, 32:38] > 60).all()
+    assert (alpha[16:22, 31] > 60).all()
+    assert alpha[13, 30] < 32

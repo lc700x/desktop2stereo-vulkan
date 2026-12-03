@@ -16,28 +16,42 @@ from xr_viewer.screen_handles import (
 def test_handle_regions_keep_move_bar_separate_from_resize():
     margins = (8, 8)
     assert window_handle_at(-0.06, 1.06, margins) == (0, 1)
+    assert window_handle_at(-0.004, 1.004, margins) == ()
     assert window_handle_at(0.5, -0.06, margins) == ()
     assert window_handle_at(0.5, -0.13, margins) == MOVE_HANDLE
     assert near_window_perimeter(0.96, 0.45, margins)
     assert not near_window_perimeter(0.5, 0.5, margins)
 
 
-def test_six_dof_ray_grab_moves_depth_and_corner_resize_preserves_center():
+def test_screen_handle_orbits_head_and_keeps_roll():
     screen = ((0.0, 1.0, -2.0), 2.4, 1.2, (0.0, 0.0, 0.0))
+    head = np.array((0.0, 1.0, 0.0))
     origin, direction = np.zeros(3), np.array([0.0, 0.0, -1.0])
     move = ScreenHandleGrab(0, "trigger", MOVE_HANDLE, screen, origin, direction, 2.0, np.zeros(3))
-    moved = move.apply(np.array([0.2, -0.1, -0.5]), direction, origin)
-    assert moved[0] == pytest.approx((0.2, 0.9, -2.5))
-    assert moved[1:] == screen[1:]
-    rotated = move.apply(origin, np.array([0.6, 0.0, -0.8]), origin)
+    assert move.apply(origin + direction * 0.5, direction, head) == screen
+    rotated = move.apply(origin, np.array([0.6, 0.0, -0.8]), head)
     assert rotated[0] == pytest.approx((1.2, 1.0, -1.6))
+    assert rotated[1:3] == screen[1:3]
+    assert rotated[3] == pytest.approx((-36.86989765, 0.0, screen[3][2]))
 
-    axis = np.array([1.2, 0.6, 0.0])
-    resize = ScreenHandleGrab(1, "grip", (2, 1), screen, origin, direction, 2.0, axis)
+
+@pytest.mark.parametrize(("x", "y"), [(-1, -1), (-1, 1), (1, -1), (1, 1)])
+def test_resize_uses_grab_plane_and_scales_all_corners_from_center(x, y):
+    screen = ((0.0, 1.0, -2.0), 2.4, 1.2, (5.0, -3.0, 0.0))
+    origin = np.zeros(3)
+    direction = np.array((0.35 * x, 0.15 * y, -1.0))
+    direction /= np.linalg.norm(direction)
+    axis = np.array((1.2 * x, 0.6 * y, 0.0))
+    resize = ScreenHandleGrab(
+        1, "grip", (0 if x < 0 else 2, 3 if y < 0 else 1), screen, origin, direction, 2.0, axis,
+        resize_normal=np.array((0.0, 0.0, 1.0)),
+    )
     resized = resize.apply(axis * 0.5, direction, origin)
     assert resized[0] == screen[0]
     assert resized[1:3] == pytest.approx((3.6, 1.8))
     assert resized[3] == screen[3]
+    assert resize.apply(direction * 0.4, direction, origin)[1:3] == pytest.approx(screen[1:3])
+    assert resize.apply(-axis * 0.25, direction, origin)[1:3] == pytest.approx((1.8, 0.9))
 
 
 def test_hover_timeout_grip_capture_and_crop_exclusion(monkeypatch):
@@ -52,7 +66,11 @@ def test_hover_timeout_grip_capture_and_crop_exclusion(monkeypatch):
     persisted = []
     monkeypatch.setattr(presenter, "_screen_crop_handle_margins", lambda _: (8, 8))
     monkeypatch.setattr(presenter, "_controller_input", lambda hand: right if hand else {})
-    monkeypatch.setattr(presenter, "_controller_interaction_ray", lambda _: (origin.copy(), direction.copy()))
+    def controller_ray(_, *, snap_to_screen=True):
+        assert not snap_to_screen
+        return origin.copy(), direction.copy()
+
+    monkeypatch.setattr(presenter, "_controller_interaction_ray", controller_ray)
     monkeypatch.setattr(presenter, "_screen_ray_hit", lambda *_, **__: tuple(hit))
     monkeypatch.setattr(presenter, "_reset_controller_interaction_state", lambda **_: None)
     monkeypatch.setattr(presenter, "_persist_screen_state", lambda **_: persisted.append(True))
@@ -92,15 +110,21 @@ def test_meta_style_marks_leave_panel_and_edge_midpoints_clear():
     atlas = window_handles_rgba((8, 8))
     alpha = atlas[:, :, 3]
     # The only marks are the four arcs and the short centered display bar.
-    for y in (slice(12, 24), slice(174, 188)):
+    for y in (slice(4, 16), slice(182, 191)):
         for x in (slice(20, 46), slice(338, 364)):
-            assert alpha[y, x].max() > 128
+            assert alpha[y, x].max() > 60
     assert not (alpha[20:176, 39:345] > 8).any()
     assert not alpha[:24, 140:244].any()
     assert not alpha[70:115, :39].any()
     assert not alpha[70:115, 345:].any()
-    assert alpha[192:204, 168:216].max() > 128
+    assert alpha[192:204, 168:216].max() > 60
     assert not alpha[192:204, :120].any()
+    hovered = window_handles_rgba((8, 8), (0, 1))[:, :, 3]
+    grabbed = window_handles_rgba((8, 8), (0, 1), True)[:, :, 3]
+    top_left = np.s_[:20, :60]
+    assert hovered[top_left].max() > alpha[top_left].max() + 80
+    assert grabbed[top_left].sum() > hovered[top_left].sum()
+    assert np.array_equal(hovered[:, 60:], alpha[:, 60:])
 
 
 @pytest.mark.parametrize(("handle", "uv", "control"), [
@@ -123,7 +147,7 @@ def test_keyboard_handles_capture_only_exterior_and_manipulate_keyboard(monkeypa
     inputs = {}
     resets = []
     monkeypatch.setattr(presenter, "_controller_input", lambda hand: inputs if hand else {})
-    monkeypatch.setattr(presenter, "_controller_interaction_ray", lambda _: (origin.copy(), direction.copy()))
+    monkeypatch.setattr(presenter, "_controller_interaction_ray", lambda _, **_kw: (origin.copy(), direction.copy()))
     monkeypatch.setattr(presenter, "_reset_controller_interaction_state", lambda **kw: resets.append(kw))
     monkeypatch.setattr(presenter, "_screen_ray_hit", lambda *a, **kw: pytest.fail("uses the keyboard plane"))
     monkeypatch.setattr(presenter, "_persist_screen_state", lambda **kw: pytest.fail("keyboard must not persist screen"))
@@ -163,3 +187,51 @@ def test_keyboard_handles_capture_only_exterior_and_manipulate_keyboard(monkeypa
     presenter._set_screen_crop_editing(True)
     assert presenter._keyboard_exterior_handle_spec(pose) is None
     assert presenter._screen_exterior_handle_spec() is not None
+
+
+@pytest.mark.parametrize("on_move_bar", [False, True])
+def test_right_keyboard_grip_stick_controls_size_and_radius_without_jumping(monkeypatch, on_move_bar):
+    presenter = OpenXrVulkanPresenter()
+    screen = ((0.0, 1.4, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._filament_screen = screen
+    presenter._head_position_w = np.array((0.0, 1.4, 0.0))
+    presenter._dispatch_controller_shortcut("toggle_keyboard")
+    presenter._aim_mat_r = presenter._grip_mat_r = np.eye(4)
+    presenter._last_frame_dt = 1 / 72
+    pose = presenter._keyboard_pose_mat4()
+    center = pose[:3, 3]
+    width = presenter._keyboard_width
+    direction = -pose[:3, 2]
+    origin = center - direction * 2.0
+    if on_move_bar:
+        origin -= pose[:3, 1] * (0.63 * presenter._keyboard_height)
+    buttons = {"grip": 0.9}
+    monkeypatch.setattr(presenter, "_controller_input", lambda hand: buttons if hand else {})
+    monkeypatch.setattr(presenter, "_controller_interaction_ray", lambda _, **_kw: (origin.copy(), direction.copy()))
+    monkeypatch.setattr(presenter, "_screen_ray_hit_for_hand", lambda _: None)
+    monkeypatch.setattr(presenter, "_physical_input_has_priority", lambda: True)
+    if on_move_bar:
+        def tick():
+            assert presenter._handle_screen_window_input(allow_hover=True)
+    else:
+        tick = presenter._handle_vulkan_pointer_input
+    tick()
+
+    buttons["joystick_x"] = 1.0
+    for _ in range(8):
+        tick()
+    enlarged_width = presenter._keyboard_width
+    assert enlarged_width > width
+    assert presenter._keyboard_pose_mat4()[:3, 3] == pytest.approx(center)
+
+    buttons.update(joystick_x=0.0, joystick_y=-1.0)
+    for _ in range(8):
+        tick()
+    new_center = presenter._keyboard_pose_mat4()[:3, 3]
+    assert np.linalg.norm(new_center - presenter._head_position_w) > np.linalg.norm(center - presenter._head_position_w)
+    assert presenter._keyboard_width == enlarged_width
+    buttons["joystick_y"] = 0.0
+    tick()
+    assert presenter._keyboard_pose_mat4()[:3, 3] == pytest.approx(new_center, abs=1e-6)
+    assert presenter._keyboard_width == enlarged_width
+    assert presenter._filament_screen == screen
