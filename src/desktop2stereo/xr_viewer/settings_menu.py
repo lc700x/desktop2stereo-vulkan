@@ -1049,6 +1049,10 @@ class OpenXrSettingsMenu:
                 return control
         return None
 
+    def reset_trigger_sample(self, hand: int) -> None:
+        self._trigger_down[hand] = False
+        self._outside_down[hand] = False
+
     def sample_trigger(self, hand: int, value: float, *, outside_targets: bool) -> bool:
         """Return True once a short outside click should open the menu."""
         hand = int(hand)
@@ -1059,8 +1063,7 @@ class OpenXrSettingsMenu:
             self._outside_down[hand] = bool(outside_targets)
         elif self._trigger_down[hand] and released:
             should_open = self._outside_down[hand] and bool(outside_targets)
-            self._trigger_down[hand] = False
-            self._outside_down[hand] = False
+            self.reset_trigger_sample(hand)
             return should_open
         return False
 

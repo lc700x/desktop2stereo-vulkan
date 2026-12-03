@@ -184,6 +184,7 @@ from utils.screen_resolution_policy import (
 
 _OPENXR_SLIDER_UPDATE_INTERVAL_SECONDS = 1.0 / 60.0
 _MENU_HANDLE_MARGINS = (8, 8)
+_CROP_BLANK_HOLD_SECONDS = 0.8
 _WINDOW_CURSOR_QUAD_KEYS = ("laser_cursor_0", "laser_cursor_1")
 # A reserved entry in the existing OpenXR screen-state persistence channel.
 _PANEL_LAYOUT_STATE_KEY = "__panel_layout__"
@@ -1365,6 +1366,9 @@ class OpenXrVulkanPresenter(
         self._window_handle_buttons = ((False, False), (False, False))
         self._window_handles_wait_for_release = False
         self._screen_crop_editing = False
+        self._blank_crop_pressed = False
+        self._blank_crop_captured = False
+        self._blank_crop_started_at: float | None = None
         self._crop_wait_for_release = False
         self._crop_hover: tuple[int, ...] = ()
         self._crop_drag: tuple[int, tuple[int, ...], tuple[float, ...], tuple[float, float]] | None = None
@@ -2306,6 +2310,9 @@ class OpenXrVulkanPresenter(
                     ctypes.byref(event),
                     ctypes.POINTER(xr.EventDataSessionStateChanged),
                 ).contents
+                focused = getattr(xr.SessionState, "FOCUSED", None)
+                if focused is not None and self.session_state == focused and changed.state != focused:
+                    self._cancel_blank_crop_trigger()
                 self.session_state = changed.state
                 if changed.state == xr.SessionState.READY and not self.session_running and allow_begin:
                     xr.begin_session(
@@ -2496,6 +2503,13 @@ class OpenXrVulkanPresenter(
             if not controller_chord_consumed:
                 self._refresh_openxr_media_state()
                 self._sync_media_controller_mode()
+                blank_crop_consumed = self._handle_blank_crop_trigger()
+            else:
+                self._cancel_blank_crop_trigger()
+                blank_crop_consumed = False
+            if blank_crop_consumed:
+                self._pointer_resume_hand = None
+            if not controller_chord_consumed and not blank_crop_consumed:
                 window_consumed = False
                 if self._screen_crop_editing and not self._settings_menu.visible:
                     crop_consumed = self._handle_screen_crop_input(allow_drag=True)
@@ -2530,6 +2544,7 @@ class OpenXrVulkanPresenter(
             error = f"{type(exc).__name__}: {exc}"
             if type(exc).__name__ == "SessionNotFocused":
                 self._reset_controller_toggle_timer()
+                self._cancel_blank_crop_trigger()
                 self._clear_screen_window_handles()
                 self._reset_settings_menu_grab()
                 self._settings_menu_handle_until = 0.0
@@ -3422,6 +3437,7 @@ class OpenXrVulkanPresenter(
         if desktop_only:
             return
 
+        self._cancel_blank_crop_trigger()
         self._media_overlay_trigger_down = [False, False]
         self._media_overlay_pending_selection = None
         self._media_overlay_scroll_drag_hand = None
@@ -5279,6 +5295,89 @@ class OpenXrVulkanPresenter(
         # Use the farthest corner as the target distance so controls remain
         # easy to acquire at the sides of a large virtual screen.
         return crop_margin_steps(width, height, distance + 0.5 * math.hypot(width, height))
+
+    def _cancel_blank_crop_trigger(self) -> None:
+        # Don't arm a held trigger after regaining focus or after a chord.
+        self._blank_crop_pressed = True
+        self._blank_crop_started_at = None
+        self._settings_menu.reset_trigger_sample(1)
+
+    def _right_trigger_is_on_crop_blank(self) -> bool:
+        screen = self._effective_filament_screen()
+        if (
+            screen is None or self._aim_mat_r is None or self._settings_menu.visible
+            or self._controller_input_disabled or self._controller_calibration_mode
+            or self._window_handle_grab is not None or self._window_handles_wait_for_release
+            or self._crop_drag is not None or self._crop_wait_for_release
+            or self._grip_l_now or self._grip_r_now or self._tool_quads_dead
+            or _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
+        ):
+            return False
+        origin, direction = self._controller_interaction_ray(1)
+        if origin is None or direction is None:
+            return False
+        hit = self._screen_ray_hit(self._aim_mat_r, origin, direction, unbounded=True)
+        if hit is not None:
+            u, v = hit
+            if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
+                return False
+            margins = self._screen_crop_handle_margins(screen)
+            if self._screen_crop_editing:
+                if crop_handle_at(u, v, margins):
+                    return False
+            elif not self._keyboard_visible and self._window_hit_blocks_blank(u, v, margins, screen[1], screen[2]):
+                return False
+        if self._keyboard_visible:
+            keyboard = self._keyboard_pose_mat4()
+            local = self._keyboard_ray_local(origin, direction, keyboard)
+            if local is not None:
+                _, x, y = local
+                width, height = self._keyboard_width, self._keyboard_height
+                u, v = x / width + 0.5, y / height + 0.5
+                if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
+                    return False
+                margins = self._screen_crop_handle_margins((keyboard[:3, 3], width, height, ()))
+                if not self._screen_crop_editing and self._window_hit_blocks_blank(u, v, margins, width, height):
+                    return False
+        return (
+            not self._media_overlay_visible()
+            or self._media_overlay_ray_hit(1, browser=bool(self._media_overlay_state.get("browser_visible"))) is None
+        )
+
+    @staticmethod
+    def _window_hit_blocks_blank(u: float, v: float, margins: tuple[int, int], width: float, height: float) -> bool:
+        aspect_steps = round(32.0 * width / height)
+        return bool(
+            window_corner_near(u, v, margins) or window_handle_at(u, v, margins, aspect_steps=aspect_steps)
+            or window_edge_gap_at(u, v, margins, aspect_steps=aspect_steps)
+        )
+
+    def _handle_blank_crop_trigger(self) -> bool:
+        """Take over a right press begun on blank space, through its release."""
+        trigger = float(self._controller_input(1).get("trigger", 0.0) or 0.0)
+        released = trigger <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
+        if not self._blank_crop_pressed and trigger >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD:
+            self._blank_crop_pressed = True
+            if not self._settings_menu_trigger_down[1] and self._right_trigger_is_on_crop_blank():
+                self._blank_crop_captured = True
+                self._blank_crop_started_at = self._shortcut_time()
+                self._settings_menu.reset_trigger_sample(1)
+                return True
+        captured = self._blank_crop_captured
+        started_at = self._blank_crop_started_at
+        if captured and started_at is not None:
+            if not self._right_trigger_is_on_crop_blank():
+                self._blank_crop_started_at = None
+            elif self._shortcut_time() - started_at >= _CROP_BLANK_HOLD_SECONDS:
+                self._blank_crop_started_at = None
+                self._set_screen_crop_editing(not self._screen_crop_editing)
+            elif released:
+                self._open_settings_menu()
+        if released:
+            self._blank_crop_pressed = False
+            self._blank_crop_captured = False
+            self._blank_crop_started_at = None
+        return captured
 
     def _handle_screen_crop_input(self, *, allow_drag: bool) -> bool:
         self._crop_hover = ()

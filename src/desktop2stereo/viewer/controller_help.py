@@ -30,6 +30,8 @@ def get_controller_help_rows(lang):
             ("右 A 键", "长按 1s", "循环显示: 隐藏/FPS左下角/FPS+快捷键指南", False),
             ("右 B 键", "短按", "切换VDXR绿屏/背景色", False),
             ("右 B 键", "长按 1s", "显示/隐藏操作指南", False),
+            ("右扳机 + 指向屏幕外空白", "短按并松开", "打开 XR 设置", False),
+            ("右扳机 + 指向屏幕外空白", "长按 0.8s", "进入／退出屏上裁切；再按扳机拖边或角", False),
             ("左右扳机", "同时长按 5s", "禁用/启用手柄；禁用时仅此组合有效", False),
             ("", "", "", False),
 
@@ -82,6 +84,8 @@ def get_controller_help_rows(lang):
             ("右 A 键", "长按 1s", "循环状态面板: 隐藏/FPS左下角/FPS+快捷键指南", False),
             ("右 B 键", "短按", "切换VDXR绿屏/背景色", False),
             ("右 B 键", "长按 1s", "显示/隐藏操作指南", False),
+            ("右扳机 + 指向屏幕外空白", "短按并松开", "打开 XR 设置", False),
+            ("右扳机 + 指向屏幕外空白", "长按 0.8s", "进入／退出屏上裁切；再按扳机拖边或角", False),
             ("左右扳机", "同时长按 5s", "禁用/启用手柄；禁用时仅此组合有效", False),
             ("", "", "", False),
 
@@ -145,6 +149,8 @@ def get_controller_help_rows(lang):
             ("Right A button", "Long press 1s", "Cycle panel: hidden/lower-left FPS/FPS + shortcut guide", False),
             ("Right B button", "Short press", "Toggle VDXR green / background", False),
             ("Right B button", "Long press 1s", "Show/hide operation guide", False),
+            ("Right trigger, aim off-screen", "Tap and release", "Open XR settings", False),
+            ("Right trigger, aim off-screen", "Hold 0.8s", "Toggle crop editing; use trigger to drag an edge or corner", False),
             ("Both triggers", "Hold together 5s", "Disable/enable controllers; only this chord works while disabled", False),
             ("", "", "", False),
 
@@ -197,6 +203,8 @@ def get_controller_help_rows(lang):
             ("Right A button", "Long press 1s", "Cycle status panel: hidden/lower-left FPS/FPS + shortcut guide", False),
             ("Right B button", "Short press", "Toggle VDXR green / background", False),
             ("Right B button", "Long press 1s", "Show/hide operation guide", False),
+            ("Right trigger, aim off-screen", "Tap and release", "Open XR settings", False),
+            ("Right trigger, aim off-screen", "Hold 0.8s", "Toggle crop editing; use trigger to drag an edge or corner", False),
             ("Both triggers", "Hold together 5s", "Disable/enable controllers; only this chord works while disabled", False),
             ("", "", "", False),
 
