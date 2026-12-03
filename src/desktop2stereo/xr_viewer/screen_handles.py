@@ -74,13 +74,20 @@ class ScreenHandleGrab:
 def window_handles_rgba(
     margins: tuple[int, int], active: tuple[int, ...] = (), grabbed: bool = False, *, aspect_steps: int = 57,
 ) -> np.ndarray:
-    """Render the Meta Windows resize arcs and display bar into the shared atlas."""
+    """Render the Meta Windows resize arcs and display bar."""
+    return exterior_handles_rgba(margins, active, grabbed, aspect_steps=aspect_steps, crop=False)
+
+
+def exterior_handles_rgba(
+    margins: tuple[int, int], active: tuple[int, ...], grabbed: bool, *, aspect_steps: int, crop: bool,
+) -> np.ndarray:
+    """Share the window-handle styling without showing move and crop controls together."""
     # Supersample thin white marks before the atlas is mapped to world space.
     width, height = 1152, 648
     image = Image.new("RGBA", (width, height))
     draw = ImageDraw.Draw(image)
     pad_x, pad_y = (step / 64.0 for step in margins)
-    w, h = width / (1.0 + 2.0 * pad_x), height / (1.0 + 3.0 * pad_y)
+    w, h = width / (1.0 + 2.0 * pad_x), height / (1.0 + (2.0 if crop else 3.0) * pad_y)
     px, py = pad_x * w, pad_y * h
     # Express the glyphs in panel-height units so strokes stay round even
     # when the panel aspect and the fixed atlas aspect differ.
@@ -94,27 +101,52 @@ def window_handles_rgba(
             return (255, 255, 255, 255)
         return (255, 255, 255, 255) if grabbed else (247, 250, 255, 255)
 
+    def emphasis_for(key):
+        return (1.55 if grabbed else 1.25) if key == active else 1.0
+
+    def pill(key, x, y, rx, ry, straight_x, straight_y):
+        color = color_for(key)
+        if straight_y:
+            draw.rectangle((x - rx, y - straight_y, x + rx, y + straight_y), fill=color)
+        else:
+            draw.rectangle((x - straight_x, y - ry, x + straight_x, y + ry), fill=color)
+        for sign in (-1, 1):
+            xx, yy = x + sign * straight_x, y + sign * straight_y
+            draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=color)
+
     for x_side, x, sx in ((0, px, -1), (2, width - px, 1)):
         for y_side, y, sy in ((1, py, -1), (3, py + h, 1)):
             key = (x_side, y_side)
-            center_x = x - sx * unit_x * 0.032 * size
-            center_y = y - sy * unit_y * 0.032 * size
-            radius = 0.071 * size
-            emphasis = (1.55 if grabbed else 1.25) if key == active else 1.0
-            for degree in range(17, 74):
+            center = (0.020 if crop else -0.032) * size
+            center_x = x + sx * unit_x * center
+            center_y = y + sy * unit_y * center
+            radius = (0.020 if crop else 0.071) * size
+            emphasis = emphasis_for(key)
+            rx, ry = stroke_x * emphasis, stroke_y * emphasis
+            if crop:
+                # Straight arms and a rounded 90-degree bend distinguish crop from resize.
+                arm_x, arm_y = 0.022 * size * unit_x, 0.022 * size * unit_y
+                pill(key, center_x - sx * arm_x, center_y + sy * radius * unit_y, rx, ry, arm_x, 0.0)
+                pill(key, center_x + sx * radius * unit_x, center_y - sy * arm_y, rx, ry, 0.0, arm_y)
+            for degree in (range(91) if crop else range(17, 74)):
                 angle = radians(degree)
                 xx = center_x + sx * unit_x * radius * cos(angle)
                 yy = center_y + sy * unit_y * radius * sin(angle)
-                rx, ry = stroke_x * emphasis, stroke_y * emphasis
                 draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=color_for(key))
 
-    bar_y = py + h * (1.0 + _BAR_DROP)
-    half_length = w * _BAR_WIDTH * 0.5
-    ry = h * (0.008 if active == MOVE_HANDLE else 0.007)
-    rx = unit_x * ry / unit_y
-    x0, x1 = width * 0.5 - half_length, width * 0.5 + half_length
-    color = color_for(MOVE_HANDLE)
-    draw.rectangle((x0 + rx, bar_y - ry, x1 - rx, bar_y + ry), fill=color)
-    draw.ellipse((x0, bar_y - ry, x0 + 2.0 * rx, bar_y + ry), fill=color)
-    draw.ellipse((x1 - 2.0 * rx, bar_y - ry, x1, bar_y + ry), fill=color)
+    if crop:
+        # Mutually independent edge controls; keep each pill wholly in its hit band.
+        gap = 0.027 * size
+        for side, x in ((0, px - unit_x * gap), (2, width - px + unit_x * gap)):
+            key = (side,)
+            rx, ry = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key)
+            pill(key, x, height * 0.5, rx, ry, 0.0, 0.08 * unit_y - ry)
+        for side, y in ((1, py - unit_y * gap), (3, height - py + unit_y * gap)):
+            key = (side,)
+            rx, ry = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key)
+            pill(key, width * 0.5, y, rx, ry, min(0.08 * unit_x, 0.16 * w) - rx, 0.0)
+    else:
+        ry = h * (0.008 if active == MOVE_HANDLE else 0.007)
+        rx = unit_x * ry / unit_y
+        pill(MOVE_HANDLE, width * 0.5, py + h * (1.0 + _BAR_DROP), rx, ry, w * _BAR_WIDTH * 0.5 - rx, 0.0)
     return np.asarray(image.resize((384, 216), Image.Resampling.LANCZOS))

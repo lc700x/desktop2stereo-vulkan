@@ -4,7 +4,8 @@ from functools import lru_cache
 import math
 
 import numpy as np
-from PIL import Image, ImageDraw
+
+from .screen_handles import exterior_handles_rgba
 
 CROP_SIDES = ("left", "top", "right", "bottom")
 MAX_CROP = 90.0  # Keep at least 10 percent of each source axis.
@@ -50,31 +51,7 @@ def drag_crop_edges(edges, sides, origin, current) -> tuple[float, float, float,
 
 @lru_cache(maxsize=40)
 def crop_handles_rgba(
-    margins: tuple[int, int] = (8, 8), highlighted: tuple[int, ...] = (), grabbed: bool = False,
+    margins: tuple[int, int] = (8, 8), highlighted: tuple[int, ...] = (), grabbed: bool = False, *, aspect_steps: int = 57,
 ) -> np.ndarray:
     """A single cached transparent overlay avoids eight compositor layers."""
-    width, height = 384, 216
-    image = Image.new("RGBA", (width, height))
-    draw = ImageDraw.Draw(image)
-    pad_x, pad_y = (step / 64.0 for step in margins)
-    screen_x = width / (1.0 + 2.0 * pad_x)
-    screen_y = height / (1.0 + 2.0 * pad_y)
-    border_x, border_y = screen_x * pad_x, screen_y * pad_y
-    left, right = border_x * 0.5, width - border_x * 0.5
-    top, bottom = border_y * 0.5, height - border_y * 0.5
-    draw.rectangle((left, top, right, bottom), outline=(214, 232, 255, 234), width=2)
-
-    def handle(sides, x, y, w, h):
-        color = (105, 243, 204) if grabbed else (136, 201, 255)
-        fill = (*color, 255) if sides == highlighted else (244, 248, 255, 255)
-        draw.rounded_rectangle((x - w / 2, y - h / 2, x + w / 2, y + h / 2),
-                               radius=4, fill=fill, outline=(34, 50, 69, 255), width=1)
-
-    for side, x in ((0, left), (2, right)):
-        handle((side,), x, height / 2, border_x * 0.7, max(border_y * 0.7, screen_y * 0.24))
-    for side, y in ((1, top), (3, bottom)):
-        handle((side,), width / 2, y, max(border_x * 0.7, screen_x * 0.24), border_y * 0.7)
-    for x_side, x in ((0, left), (2, right)):
-        for y_side, y in ((1, top), (3, bottom)):
-            handle((x_side, y_side), x, y, border_x * 0.76, border_y * 0.76)
-    return np.asarray(image)
+    return exterior_handles_rgba(margins, highlighted, grabbed, aspect_steps=aspect_steps, crop=True)

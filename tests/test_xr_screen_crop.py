@@ -75,3 +75,38 @@ def test_exterior_overlay_keeps_video_region_transparent_and_highlights_grab():
     assert not np.any(normal[top:height - top, left:width - left, 3])
     assert np.count_nonzero(normal[:, :left, 3]) > 0
     assert not np.array_equal(grabbed, normal)
+    assert np.array_equal(grabbed[:height // 4], normal[:height // 4])
+    assert np.array_equal(grabbed[:, left:], normal[:, left:])
+
+
+@pytest.mark.parametrize(("margins", "aspect_steps"), [((5, 5), 24), ((8, 8), 57), ((12, 18), 100)])
+def test_cropped_screen_has_eight_white_marks_on_their_hit_targets(margins, aspect_steps):
+    atlas = crop_handles_rgba(margins, aspect_steps=aspect_steps)
+    height, width = atlas.shape[:2]
+    pad_x, pad_y = (step / 64.0 for step in margins)
+    x_bins = np.split(np.arange(width), (width // 4, 3 * width // 4))
+    y_bins = np.split(np.arange(height), (height // 4, 3 * height // 4))
+    expected = (((0, 1), (1,), (2, 1)), ((0,), (), (2,)), ((0, 3), (3,), (2, 3)))
+    for ys, row in zip(y_bins, expected):
+        for xs, sides in zip(x_bins, row):
+            region = atlas[np.ix_(ys, xs)]
+            yy, xx = np.where(region[:, :, 3] > 128)
+            if not sides:
+                assert not xx.size
+                continue
+            assert xx.size
+            u = (np.median(xs[xx]) + 0.5) / width * (1 + 2 * pad_x) - pad_x
+            v = (1 - (np.median(ys[yy]) + 0.5) / height) * (1 + 2 * pad_y) - pad_y
+            assert crop_handle_at(u, v, margins) == sides
+            assert np.all(region[yy, xx, :3] == 255)
+    # Gaps between marks, including the four sidelines, never form an outline.
+    assert not atlas[int(height * 0.22), :, 3].any()
+    assert not atlas[:, int(width * 0.22), 3].any()
+
+
+def test_crop_corner_has_two_straight_arms_and_a_rounded_bend():
+    alpha = crop_handles_rgba((8, 8))[:, :, 3]
+    # Top left: a horizontal run, a vertical run, no ink at the square vertex.
+    assert (alpha[14, 32:38] > 128).all()
+    assert (alpha[16:22, 31] > 128).all()
+    assert alpha[13, 30] < 64

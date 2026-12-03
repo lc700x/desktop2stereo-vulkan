@@ -16988,18 +16988,16 @@ class OpenXrVulkanPresenter(
         basis = euler_to_mat4(*(math.radians(value) for value in rotation))
         margins = self._screen_crop_handle_margins(screen)
         pad_x, pad_y = (step / 64.0 for step in margins)
+        aspect_steps = max(1, round(32.0 * width / height))
         overlay_position = np.asarray(position) + basis[:3, 2] * 0.008
         if crop:
             drag = self._crop_drag
             highlighted = drag[1] if drag is not None else self._crop_hover
-            texture = crop_handles_rgba(margins, highlighted, drag is not None)
+            texture = crop_handles_rgba(margins, highlighted, drag is not None, aspect_steps=aspect_steps)
             overlay_height = height * (1.0 + 2.0 * pad_y)
         else:
             highlighted = grab.handle if grab is not None else self._window_handle_hover
-            texture = window_handles_rgba(
-                margins, highlighted, grab is not None,
-                aspect_steps=max(1, round(32.0 * width / height)),
-            )
+            texture = window_handles_rgba(margins, highlighted, grab is not None, aspect_steps=aspect_steps)
             overlay_position -= basis[:3, 1] * (height * pad_y * 0.5)
             overlay_height = height * (1.0 + 3.0 * pad_y)
         # Mutually exclusive handle modes use the same pre-created swapchain.
