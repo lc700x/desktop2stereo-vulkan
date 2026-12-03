@@ -1518,6 +1518,7 @@ class OpenXrVulkanPresenter(
         self._openxr_controls_stop = threading.Event()
         self._openxr_controls_thread = None
         self._openxr_controls_request_revision = 0
+        self._openxr_controls_pending: tuple[int, bool, float, int] | None = None
         self._openxr_controls_request_poll_at = 0.0
         self._media_state_async = _env_flag("D2S_MEDIA_STATE_ASYNC", default=True)
         self._media_state_stop = threading.Event()
@@ -2358,6 +2359,7 @@ class OpenXrVulkanPresenter(
         if self._vulkan_device_is_lost():
             self._request_fatal_device_loss()
             return False
+        self._pump_desktop_settings_actions()
         self._pump_main_gui_openxr_controls_request()
         pre_end = time.perf_counter()
         if not self.session_running:
@@ -2369,7 +2371,6 @@ class OpenXrVulkanPresenter(
         # Apply a released menu slider at the frame boundary, before the next
         # xrWaitFrame/xrBeginFrame pair. Swapchain dimensions are immutable.
         self._apply_pending_openxr_render_scale()
-        self._pump_desktop_settings_actions()
         self._publish_desktop_settings_snapshot()
         wait_started = time.perf_counter()
         frame_state = xr.wait_frame(self.session)
@@ -6246,8 +6247,11 @@ class OpenXrVulkanPresenter(
             self._settings_menu.mark_dirty()
 
     def _ensure_desktop_settings_window(self) -> None:
-        if self._desktop_settings_window is not None:
-            return
+        previous = self._desktop_settings_window
+        if previous is not None:
+            if getattr(previous, "is_running", True):
+                return
+            self._retire_desktop_settings_window()
         from .desktop_settings_menu import (
             DesktopOpenXrSettingsWindow,
             desktop_settings_menu_enabled,
@@ -6259,6 +6263,8 @@ class OpenXrVulkanPresenter(
             monitor_rect=self._target_monitor_rect()
         )
         window.start()
+        if not window.is_running:
+            return
         self._desktop_settings_window = window
         _set_alt_long_press_callback(self._desktop_settings_alt_long_press)
         print(
@@ -6267,6 +6273,12 @@ class OpenXrVulkanPresenter(
             flush=True,
         )
         self._publish_desktop_settings_snapshot(force=True)
+
+    def _retire_desktop_settings_window(self) -> None:
+        window = self._desktop_settings_window
+        self._desktop_settings_window = None
+        if window is not None:
+            threading.Thread(target=window.stop, name="xr-settings-cleanup", daemon=True).start()
 
     def _desktop_settings_alt_long_press(self) -> None:
         window = self._desktop_settings_window
@@ -6342,24 +6354,38 @@ class OpenXrVulkanPresenter(
         if revision <= last_revision:
             return
         self._openxr_controls_request_revision = revision
-        if visible and self._desktop_settings_window is None:
-            self._ensure_desktop_settings_window()
-        window = self._desktop_settings_window
-        if window is None:
-            print(
-                f"[D2S_OPENXR_CONTROLS] visible=0 revision={revision}",
-                flush=True,
-            )
-            return
+        self._send_openxr_controls_request(revision, visible, attempt=0)
+
+    def _send_openxr_controls_request(self, revision: int, visible: bool, *, attempt: int) -> None:
         if visible:
+            self._ensure_desktop_settings_window()
             self._publish_desktop_settings_snapshot(force=True)
-        if not window.set_panel_visible(visible, revision=revision):
+        window = self._desktop_settings_window
+        queued = window is not None and window.set_panel_visible(visible, revision=revision)
+        self._openxr_controls_pending = (
+            revision, visible, time.monotonic() + (8.0 if queued else 0.0), attempt,
+        )
+
+    def _service_openxr_controls_open(self) -> None:
+        pending = self._openxr_controls_pending
+        if pending is None:
+            return
+        revision, visible, deadline, attempt = pending
+        window = self._desktop_settings_window
+        if window is not None and getattr(window, "is_running", True) and time.monotonic() < deadline:
+            return
+        self._openxr_controls_pending = None
+        if visible and attempt == 0:
+            self._retire_desktop_settings_window()
+            self._send_openxr_controls_request(revision, visible, attempt=1)
+        else:
             print(
-                f"[D2S_OPENXR_CONTROLS] visible=0 revision={revision}",
+                f"[D2S_OPENXR_CONTROLS] status=failed revision={revision} reason=window_unavailable_or_timeout",
                 flush=True,
             )
 
     def _pump_main_gui_openxr_controls_request(self) -> None:
+        self._service_openxr_controls_open()
         if self._openxr_controls_async:
             self._start_openxr_controls_worker()
             with self._openxr_controls_lock:
@@ -6447,6 +6473,11 @@ class OpenXrVulkanPresenter(
                 window.stop()
                 self._desktop_settings_window = None
                 return
+            if key == "__controls_visibility__":
+                pending = self._openxr_controls_pending
+                if pending is not None and isinstance(value, int) and value >= pending[0]:
+                    self._openxr_controls_pending = None
+                continue
             if key == "__settings_menu_closed__":
                 flush_after_actions = True
                 continue

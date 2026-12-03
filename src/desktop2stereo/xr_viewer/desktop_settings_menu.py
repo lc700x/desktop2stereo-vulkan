@@ -1004,7 +1004,7 @@ def _run_flet_desktop_settings_app(
                     page.window.opacity = 0.0
                     page.window.visible = True
                 page.window.update()
-                await page.window.wait_until_ready_to_show()
+                await asyncio.wait_for(page.window.wait_until_ready_to_show(), timeout=8.0)
                 page.controls.clear()
                 if show_panel:
                     page.add(panel_view)
@@ -1030,6 +1030,7 @@ def _run_flet_desktop_settings_app(
                     if panel_position is not None:
                         page.window.left, page.window.top = panel_position
                     page.window.visible = True
+                    page.window.minimized = False
                     page.window.focused = True
                 else:
                     page.add(launcher_view)
@@ -1625,7 +1626,7 @@ def _run_flet_desktop_settings_app(
         # Configure the hidden client before showing it, so the Shell never
         # creates a taskbar button for the default drawer window.
         page.window.update()
-        await page.window.wait_until_ready_to_show()
+        await asyncio.wait_for(page.window.wait_until_ready_to_show(), timeout=8.0)
         apply_drawer_region()
         page.window.visible = True
         page.window.update()
@@ -1701,6 +1702,10 @@ def _run_flet_desktop_settings_app(
                 # Coalesce a burst of switch/close requests before touching the
                 # native window; intermediate resizes can leave its drawer clipped.
                 await set_window_mode(requested_visibility)
+            elif controls_visibility_changed and requested_visibility:
+                page.window.minimized = False
+                page.window.visible = True
+                page.window.focused = True
 
             snapshot = _drain_latest(snapshots)
             if snapshot is not None:
@@ -1736,6 +1741,7 @@ def _run_flet_desktop_settings_app(
                 page.window.update()
                 page.update()
                 if controls_visibility_changed:
+                    actions.put_nowait(("__controls_visibility__", controls_ack_revision))
                     revision_suffix = (
                         f" revision={controls_ack_revision}"
                         if controls_ack_revision is not None
@@ -1799,6 +1805,11 @@ class DesktopOpenXrSettingsWindow:
     @property
     def actions(self) -> Any:
         return self._actions
+
+    @property
+    def is_running(self) -> bool:
+        process = self._flet_process
+        return process is not None and process.is_alive() and not self._closed.is_set()
 
     def start(self) -> None:
         if not desktop_settings_menu_enabled() or self._started.is_set():
@@ -1932,7 +1943,7 @@ class DesktopOpenXrSettingsWindow:
         *,
         revision: int | None = None,
     ) -> bool:
-        if not self._started.is_set() or self._closed.is_set():
+        if not self.is_running:
             return False
         try:
             command = "__show_flet__" if visible else "__show_icon__"

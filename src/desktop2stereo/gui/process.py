@@ -784,6 +784,7 @@ class GUIProcessMixin:
             changed = True
         if not active:
             self._openxr_controls_visible = False
+            self._openxr_controls_pending = False
         if changed:
             self._safe_update(control)
 
@@ -808,14 +809,21 @@ class GUIProcessMixin:
                 request_file.write(f"{process.pid}\n{revision}\n1\n")
             os.replace(temporary_path, request_path)
             self._openxr_controls_request_revision = revision
-            self._set_openxr_controls_window_state(True)
+            self._openxr_controls_pending = True
+            self._set_xr_controls_status("xr_controls_opening")
         except OSError as exc:
+            self._openxr_controls_pending = False
             logger.warning("Could not request OpenXR controls window: %s", exc)
+            self._set_xr_controls_status("xr_controls_open_failed")
         finally:
             try:
                 os.unlink(temporary_path)
             except OSError:
                 pass
+
+    def _set_xr_controls_status(self, key: str) -> None:
+        if getattr(self, "status_text", None) is not None:
+            self.set_status(UI_MESSAGES[self.locale][key], key=key)
 
     def _stop_button_text(self):
         locale = getattr(self, "locale", "EN")
@@ -1832,6 +1840,7 @@ class GUIProcessMixin:
             child_env["D2S_STOP_REQUEST_FILE"] = STOP_REQUEST_FILE
             self._openxr_controls_request_path = None
             self._openxr_controls_visible = False
+            self._openxr_controls_pending = False
             self._openxr_controls_request_revision = 0
             self._moonlight_pairing_request_path = None
             calibration_requested = self._calibration_run_requested
@@ -1924,8 +1933,12 @@ class GUIProcessMixin:
                 else:
                     pending = ""
                 for line in lines:
+                    if "[D2S_OPENXR_CONTROLS]" in line and self.process is not proc:
+                        continue
                     self._log_child_line(line.rstrip("\r\n"))
-            if pending.strip():
+            if pending.strip() and (
+                self.process is proc or "[D2S_OPENXR_CONTROLS]" not in pending
+            ):
                 self._log_child_line(pending.strip())
         except Exception as e:
             logger.exception("_pump_child_output exception: %s", e)
@@ -2123,10 +2136,12 @@ class GUIProcessMixin:
         text = str(line or "").strip()
         if not text:
             return
-        if text.startswith("[D2S_OPENXR_CONTROLS] visible="):
+        # Native renderer stdout can split a line while the panel sends its ack.
+        _, marker, controls_message = text.partition("[D2S_OPENXR_CONTROLS] ")
+        if marker:
             fields = dict(
                 item.split("=", 1)
-                for item in text.split()[1:]
+                for item in controls_message.split()
                 if "=" in item
             )
             try:
@@ -2136,7 +2151,23 @@ class GUIProcessMixin:
             if revision < int(getattr(self, "_openxr_controls_request_revision", 0)):
                 return
             self._openxr_controls_request_revision = revision
+            if fields.get("status") == "opening":
+                return
+            if fields.get("status") == "failed":
+                self._openxr_controls_pending = False
+                self._set_openxr_controls_window_state(False)
+                self._set_xr_controls_status("xr_controls_open_failed")
+                logger.warning("OpenXR controls window: %s", fields.get("reason", "unavailable"))
+                return
             value = fields.get("visible", "").strip().lower()
+            pending = getattr(self, "_openxr_controls_pending", False)
+            if value in {"0", "1", "true", "false", "yes", "no", "on", "off"}:
+                self._openxr_controls_pending = False
+                if pending:
+                    self._set_xr_controls_status(
+                        "xr_controls_opened" if value in {"1", "true", "yes", "on"}
+                        else "xr_controls_open_failed"
+                    )
             if value in {"1", "true", "yes", "on"}:
                 self._set_openxr_controls_window_state(True)
             elif value in {"0", "false", "no", "off"}:

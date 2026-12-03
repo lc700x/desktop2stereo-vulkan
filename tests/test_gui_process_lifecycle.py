@@ -90,7 +90,11 @@ def test_openxr_controls_button_opens_window_request(tmp_path):
     assert int(request_revision) > 0
     assert request_visible == "1"
     assert gui._openxr_controls_request_revision == int(request_revision)
+    assert gui._openxr_controls_pending is True
+    assert gui._openxr_controls_visible is False
+    gui._log_child_line(f"native-prefix[D2S_OPENXR_CONTROLS] visible=1 revision={request_revision}")
     assert gui._openxr_controls_visible is True
+    assert gui._openxr_controls_pending is False
     assert list(tmp_path.glob("*.tmp")) == []
 
 

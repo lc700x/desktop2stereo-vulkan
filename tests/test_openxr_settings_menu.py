@@ -34,6 +34,7 @@ def test_desktop_launcher_returns_when_settings_panel_closes():
     window._closed = threading.Event()
     window._flet_commands = queue.Queue()
     window._icon_visible = True
+    window._flet_process = type("RunningProcess", (), {"is_alive": lambda self: True})()
 
     assert window.set_panel_visible(True) is True
     assert window._icon_visible is False
