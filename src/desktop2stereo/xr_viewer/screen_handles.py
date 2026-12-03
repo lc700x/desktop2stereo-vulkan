@@ -11,12 +11,15 @@ MOVE_HANDLE = (4,)
 HIDE_DELAY_S = 0.23
 _BAR_DROP = 0.13
 _BAR_WIDTH = 0.16
+_EDGE_FEEDBACK_STEPS = 12
 
 
-def _window_corner_metrics(margins: tuple[int, int], aspect: float) -> tuple[float, float]:
+def _window_corner_metrics(margins: tuple[int, int], aspect: float) -> tuple[float, float, float]:
     pad_x, pad_y = (step / 64.0 for step in margins)
-    size = min(1.0, pad_x * aspect / 0.09, pad_y / 0.09)
-    return 0.035 * size, size
+    room = min(pad_x * aspect, pad_y)
+    size = min(1.0, room / 0.09)
+    gap = 0.035 * size
+    return gap, min(0.064 * size, room - gap - 0.011 * size), size
 
 
 def window_move_handle_at(u: float, v: float, margins: tuple[int, int]) -> bool:
@@ -33,11 +36,16 @@ def window_handle_at(u: float, v: float, margins: tuple[int, int], *, aspect_ste
         return MOVE_HANDLE
     pad_x, pad_y = (step / 64.0 for step in margins)
     aspect = max(1, aspect_steps) / 32.0
-    gap, _ = _window_corner_metrics(margins, aspect)
-    min_x, min_y = gap / (2.0 * aspect), gap * 0.5
+    gap, radius, _ = _window_corner_metrics(margins, aspect)
+    min_x, min_y = gap * 0.75 / aspect, gap * 0.75
     x = 0 if -pad_x <= u <= -min_x else 2 if 1.0 + min_x <= u <= 1.0 + pad_x else None
     y = 1 if 1.0 + min_y <= v <= 1.0 + pad_y else 3 if -pad_y <= v <= -min_y else None
-    return (x, y) if x is not None and y is not None else ()
+    if x is None or y is None:
+        return ()
+    # Don't highlight the resize arc until the ray leaves the visual gap.
+    dx = max(0.0, max(-u, u - 1.0) * aspect - gap)
+    dy = max(0.0, max(-v, v - 1.0) - gap)
+    return (x, y) if dx * dx + dy * dy >= (radius * 0.5) ** 2 else ()
 
 
 def near_window_perimeter(u: float, v: float, margins: tuple[int, int]) -> bool:
@@ -47,6 +55,36 @@ def near_window_perimeter(u: float, v: float, margins: tuple[int, int]) -> bool:
         and -pad_y * 2.25 <= v <= 1.0 + pad_y * 1.35
         and (min(u, 1.0 - u) <= 0.10 or min(v, 1.0 - v) <= 0.10)
     )
+
+
+def window_corner_near(u: float, v: float, margins: tuple[int, int]) -> tuple[int, ...]:
+    """Reveal only the corner nearest the ray, without enlarging its grab target."""
+    pad_x, pad_y = (step / 64.0 for step in margins)
+    x = 0 if -1.35 * pad_x <= u <= 0.055 else 2 if 0.945 <= u <= 1.0 + 1.35 * pad_x else None
+    y = 1 if 0.945 <= v <= 1.0 + 1.35 * pad_y else 3 if -1.35 * pad_y <= v <= 0.055 else None
+    return (x, y) if x is not None and y is not None else ()
+
+
+def window_edge_feedback_at(
+    u: float, v: float, margins: tuple[int, int], *, aspect_steps: int = 57,
+) -> tuple[int, int] | None:
+    """Find the nearest exterior gap and quantize the cue along that edge."""
+    aspect = max(1, aspect_steps) / 32.0
+    pad_x, pad_y = (step / 64.0 for step in margins)
+    gap_x, gap_y = min(0.067 / aspect, pad_x), min(0.067, pad_y)
+    candidates = (
+        (0, -u, gap_x, v, gap_y), (1, v - 1.0, gap_y, u, gap_x),
+        (2, u - 1.0, gap_x, v, gap_y), (3, -v, gap_y, u, gap_x),
+    )
+    nearest = min(
+        ((distance / span, side, along) for side, distance, span, along, cross in candidates
+         if 0.0 < distance <= span and -cross <= along <= 1.0 + cross),
+        default=None,
+    )
+    if nearest is None:
+        return None
+    _, side, along = nearest
+    return side, round(_EDGE_FEEDBACK_STEPS * min(0.98, max(0.02, along)))
 
 
 @dataclass(slots=True)
@@ -112,15 +150,46 @@ class ScreenHandleGrab:
 @lru_cache(maxsize=40)
 def window_handles_rgba(
     margins: tuple[int, int], active: tuple[int, ...] = (), grabbed: bool = False, *, aspect_steps: int = 57,
-    move_only: bool = False,
+    visible_corners: tuple[tuple[int, ...], ...] = (), edge_feedback: tuple[int, int] | None = None,
 ) -> np.ndarray:
     """Render the Meta Windows resize arcs and display bar."""
-    return exterior_handles_rgba(margins, active, grabbed, aspect_steps=aspect_steps, crop=False, move_only=move_only)
+    return exterior_handles_rgba(
+        margins, active, grabbed, aspect_steps=aspect_steps, crop=False,
+        visible_corners=visible_corners, edge_feedback=edge_feedback,
+    )
+
+
+def _draw_edge_feedback(image, cue, px, py, w, h, unit_x, unit_y):
+    side, step = cue
+    along = step / _EDGE_FEEDBACK_STEPS
+    vertical = side in (0, 2)
+    if vertical:
+        offset = min(px * 0.65, unit_x * 0.045)
+        x = px - offset if side == 0 else px + w + offset
+        y = py + h * (1.0 - along)
+        cross, length = min(offset / 3, (px - offset) / 3), unit_y * 0.085
+        rx, ry = cross, length
+    else:
+        offset = min(py * 0.65, unit_y * 0.045)
+        x = px + w * along
+        y = py - offset if side == 1 else py + h + offset
+        cross, length = min(offset / 3, (py - offset) / 3), unit_x * 0.085
+        rx, ry = length, cross
+    if cross <= 0.0:
+        return
+    x0, y0 = max(0, int(x - 3 * rx)), max(0, int(y - 3 * ry))
+    x1, y1 = min(image.width, int(x + 3 * rx) + 1), min(image.height, int(y + 3 * ry) + 1)
+    xx, yy = np.meshgrid((np.arange(x0, x1) - x) / rx, (np.arange(y0, y1) - y) / ry, sparse=True)
+    narrow, long = (xx, yy) if vertical else (yy, xx)
+    alpha = (147.0 * np.exp(-9.0 * narrow**2) + 24.0 * np.exp(-0.5 * narrow**2)) * np.exp(-0.5 * long**2)
+    patch = np.full((y1 - y0, x1 - x0, 4), 255, dtype=np.uint8)
+    patch[:, :, 3] = alpha.astype(np.uint8)
+    image.alpha_composite(Image.fromarray(patch), (x0, y0))
 
 
 def exterior_handles_rgba(
     margins: tuple[int, int], active: tuple[int, ...], grabbed: bool, *, aspect_steps: int, crop: bool,
-    move_only: bool = False,
+    visible_corners: tuple[tuple[int, ...], ...] = (), edge_feedback: tuple[int, int] | None = None,
 ) -> np.ndarray:
     """Share the window-handle styling without showing move and crop controls together."""
     # Supersample thin white marks before the atlas is mapped to world space.
@@ -135,7 +204,7 @@ def exterior_handles_rgba(
     aspect = max(1, aspect_steps) / 32.0
     unit_x, unit_y = w / aspect, h
     size = min(1.0, pad_x * aspect / 0.055, pad_y / 0.055)
-    corner_gap, corner_size = _window_corner_metrics(margins, aspect)
+    corner_gap, corner_radius, corner_size = _window_corner_metrics(margins, aspect)
     stroke_x, stroke_y = 0.006 * unit_x * size, 0.006 * unit_y * size
 
     def color_for(key):
@@ -156,14 +225,15 @@ def exterior_handles_rgba(
             xx, yy = x + sign * straight_x, y + sign * straight_y
             draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=color)
 
-    corner_sides = () if move_only else ((0, px, -1), (2, width - px, 1))
-    for x_side, x, sx in corner_sides:
+    for x_side, x, sx in ((0, px, -1), (2, width - px, 1)):
         for y_side, y, sy in ((1, py, -1), (3, py + h, 1)):
             key = (x_side, y_side)
+            if not crop and key != active and key not in visible_corners:
+                continue
             center = 0.020 * size if crop else corner_gap
             center_x = x + sx * unit_x * center
             center_y = y + sy * unit_y * center
-            radius = 0.020 * size if crop else corner_gap
+            radius = 0.020 * size if crop else corner_radius
             emphasis = emphasis_for(key)
             s = size if crop else corner_size
             rx, ry = 0.006 * unit_x * s * emphasis, 0.006 * unit_y * s * emphasis
@@ -172,7 +242,7 @@ def exterior_handles_rgba(
                 arm_x, arm_y = 0.022 * size * unit_x, 0.022 * size * unit_y
                 pill(key, center_x - sx * arm_x, center_y + sy * radius * unit_y, rx, ry, arm_x, 0.0)
                 pill(key, center_x + sx * radius * unit_x, center_y - sy * arm_y, rx, ry, 0.0, arm_y)
-            for degree in (range(91) if crop else range(17, 74)):
+            for degree in (range(91) if crop else range(4, 87)):
                 angle = radians(degree)
                 xx = center_x + sx * unit_x * radius * cos(angle)
                 yy = center_y + sy * unit_y * radius * sin(angle)
@@ -190,6 +260,8 @@ def exterior_handles_rgba(
             rx, ry = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key)
             pill(key, width * 0.5, y, rx, ry, min(0.08 * unit_x, 0.16 * w) - rx, 0.0)
     else:
+        if edge_feedback is not None:
+            _draw_edge_feedback(image, edge_feedback, px, py, w, h, unit_x, unit_y)
         active_radius = 0.0095 if grabbed else 0.008
         ry = h * (active_radius if active == MOVE_HANDLE else 0.007)
         rx = unit_x * ry / unit_y

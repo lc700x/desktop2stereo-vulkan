@@ -8,6 +8,8 @@ from xr_viewer.screen_handles import (
     MOVE_HANDLE,
     ScreenHandleGrab,
     near_window_perimeter,
+    window_corner_near,
+    window_edge_feedback_at,
     window_handle_at,
     window_handles_rgba,
 )
@@ -17,6 +19,8 @@ def test_handle_regions_keep_move_bar_separate_from_resize():
     margins = (8, 8)
     assert window_handle_at(-0.06, 1.06, margins) == (0, 1)
     assert window_handle_at(-0.004, 1.004, margins) == ()
+    assert window_corner_near(-0.004, 1.004, margins) == (0, 1)
+    assert window_corner_near(1.025, 0.5, margins) == ()
     assert window_handle_at(0.5, -0.06, margins) == ()
     assert window_handle_at(0.5, -0.13, margins) == MOVE_HANDLE
     assert near_window_perimeter(0.96, 0.45, margins)
@@ -107,10 +111,12 @@ def test_hover_timeout_grip_capture_and_crop_exclusion(monkeypatch):
 
 
 def test_meta_style_marks_leave_panel_and_edge_midpoints_clear():
-    atlas = window_handles_rgba((8, 8))
+    margins = (8, 8)
+    corners = ((0, 1), (2, 1), (0, 3), (2, 3))
+    atlas = window_handles_rgba(margins, visible_corners=corners)
     alpha = atlas[:, :, 3]
     # The only marks are the four arcs and the short centered display bar.
-    for y in (slice(4, 16), slice(182, 191)):
+    for y in (slice(3, 16), slice(182, 192)):
         for x in (slice(20, 46), slice(338, 364)):
             assert alpha[y, x].max() > 60
     assert not (alpha[20:176, 39:345] > 8).any()
@@ -118,13 +124,60 @@ def test_meta_style_marks_leave_panel_and_edge_midpoints_clear():
     assert not alpha[70:115, :39].any()
     assert not alpha[70:115, 345:].any()
     assert alpha[192:204, 168:216].max() > 60
-    assert not alpha[192:204, :120].any()
-    hovered = window_handles_rgba((8, 8), (0, 1))[:, :, 3]
-    grabbed = window_handles_rgba((8, 8), (0, 1), True)[:, :, 3]
+    assert not alpha[192:204, 65:120].any()
+    hovered = window_handles_rgba(margins, (0, 1), visible_corners=corners)[:, :, 3]
+    grabbed = window_handles_rgba(margins, (0, 1), True, visible_corners=corners)[:, :, 3]
     top_left = np.s_[:20, :60]
     assert hovered[top_left].max() > alpha[top_left].max() + 80
     assert grabbed[top_left].sum() > hovered[top_left].sum()
     assert np.array_equal(hovered[:, 60:], alpha[:, 60:])
+    ys, xs = np.where(alpha[top_left] > 60)
+    assert np.ptp(xs) >= 10 and np.ptp(ys) >= 9
+
+
+def test_side_gap_glint_stays_outside_panel_and_leaves_move_bar_unchanged():
+    margins = (8, 8)
+    assert window_edge_feedback_at(0.99, 0.5, margins) is None
+    assert window_edge_feedback_at(1.09, 0.5, margins) is None
+    cue = window_edge_feedback_at(1.025, 0.5, margins)
+    assert cue == (2, 6)
+    plain = window_handles_rgba(margins)
+    glint = window_handles_rgba(margins, edge_feedback=cue)
+    assert glint[78:115, 346:, 3].max() >= 130
+    assert not glint[:150, :346, 3].any()
+    assert np.array_equal(glint[150:], plain[150:])
+    hot = glint[:, 346:, 3].max(axis=1)
+    assert hot[98] > hot[80] > hot[65]
+
+
+def test_screen_reveals_only_nearby_corner_or_gap_feedback(monkeypatch):
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 1.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._aim_mat_r = np.eye(4)
+    presenter._frame_now = 1.0
+    hits = [1.024, 0.5]
+    monkeypatch.setattr(presenter, "_screen_crop_handle_margins", lambda _: (8, 8))
+    monkeypatch.setattr(presenter, "_controller_interaction_ray", lambda *_a, **_kw: (np.zeros(3), np.ones(3)))
+    monkeypatch.setattr(presenter, "_screen_ray_hit", lambda *_a, **_kw: tuple(hits))
+
+    assert not presenter._handle_screen_window_input(allow_hover=True)
+    rgba = presenter._screen_exterior_handle_spec()[1]
+    assert rgba[75:115, 345:, 3].any()
+    assert not rgba[:25, :, 3].any()
+
+    hits[:] = [0.02, 0.98]
+    assert not presenter._handle_screen_window_input(allow_hover=True)
+    rgba = presenter._screen_exterior_handle_spec()[1]
+    assert rgba[:18, :60, 3].any()
+    assert not rgba[:25, 60:, 3].any()
+    assert not rgba[75:115, 345:, 3].any()
+    assert presenter._window_handle_hover == ()
+
+    hits[:] = [0.5, 0.5]
+    assert not presenter._handle_screen_window_input(allow_hover=True)
+    rgba = presenter._screen_exterior_handle_spec()[1]
+    assert not rgba[:150, :, 3].any()
+    assert rgba[192:204, 168:216, 3].any()
 
 
 @pytest.mark.parametrize(("handle", "uv", "control"), [

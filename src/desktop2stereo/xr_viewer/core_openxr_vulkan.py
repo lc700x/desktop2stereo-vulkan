@@ -111,7 +111,7 @@ from .xr_math import (
 from .panel_placement import panel_view_rect, recall_panel, view_rect
 from .screen_handles import (
     HIDE_DELAY_S, MOVE_HANDLE, ScreenHandleGrab, near_window_perimeter, window_handle_at, window_handles_rgba,
-    window_move_handle_at,
+    window_corner_near, window_edge_feedback_at, window_move_handle_at,
 )
 from .screen_crop import (
     CROP_SIDES, crop_handle_at, crop_handles_rgba, crop_margin_steps, crop_percent, drag_crop_edges,
@@ -1357,6 +1357,8 @@ class OpenXrVulkanPresenter(
         self._screen_crop_edges: tuple[float, float, float, float] | None = None
         self._window_handles_until = 0.0
         self._window_handle_hover: tuple[int, ...] = ()
+        self._window_near_corners: tuple[tuple[int, ...], ...] = ()
+        self._window_edge_feedback: tuple[int, int] | None = None
         self._window_handle_grab: ScreenHandleGrab | None = None
         self._window_handle_buttons = ((False, False), (False, False))
         self._window_handles_wait_for_release = False
@@ -4061,6 +4063,7 @@ class OpenXrVulkanPresenter(
             snap_to_screen and has_smoothed_ray and not self._settings_menu.visible and not self._screen_crop_editing
             and not self._keyboard_visible
             and not self._window_handle_hover and self._window_handle_grab is None
+            and self._window_edge_feedback is None
         ):
             # The smoothed ray may leave the finite screen by a small amount
             # while the unsmoothed hand pose is still close to an edge. Copy
@@ -5035,6 +5038,8 @@ class OpenXrVulkanPresenter(
     def _clear_screen_window_handles(self) -> None:
         self._window_handles_until = 0.0
         self._window_handle_hover = ()
+        self._window_near_corners = ()
+        self._window_edge_feedback = None
         grab = self._window_handle_grab
         if grab is not None:
             self._window_handle_grab = None
@@ -5121,6 +5126,8 @@ class OpenXrVulkanPresenter(
         margins = self._screen_crop_handle_margins(panel if keyboard else screen)
         aspect_steps = round(32.0 * width / height)
         next_hover = ()
+        nearby = set()
+        edge_feedback = None
         for hand, aim in enumerate((self._aim_mat_l, self._aim_mat_r)):
             if aim is None:
                 continue
@@ -5139,7 +5146,12 @@ class OpenXrVulkanPresenter(
                 continue
             self._window_handles_until = self._frame_now + HIDE_DELAY_S
             handle = window_handle_at(*hit, margins, aspect_steps=aspect_steps)
+            corner = window_corner_near(*hit, margins)
+            if corner:
+                nearby.add(corner)
             if not handle:
+                if edge_feedback is None:
+                    edge_feedback = window_edge_feedback_at(*hit, margins, aspect_steps=aspect_steps)
                 continue
             next_hover = handle
             control = next((name for name, down, was_down in zip(
@@ -5164,6 +5176,8 @@ class OpenXrVulkanPresenter(
                 resize_normal=basis[:3, 2].copy(),
             )
             self._window_handle_hover = handle
+            self._window_near_corners = ()
+            self._window_edge_feedback = None
             self._reset_screen_control_axis()
             self._reset_controller_interaction_state(desktop_only=True)
             if keyboard:
@@ -5171,6 +5185,8 @@ class OpenXrVulkanPresenter(
             self._pulse_haptic("/user/hand/left" if hand == 0 else "/user/hand/right")
             return True
         self._window_handle_hover = next_hover
+        self._window_near_corners = tuple(sorted(nearby))
+        self._window_edge_feedback = edge_feedback
         return False
 
     def _set_screen_crop_editing(self, enabled: bool) -> None:
@@ -17158,8 +17174,7 @@ class OpenXrVulkanPresenter(
             texture = crop_handles_rgba(margins, highlighted, drag is not None, aspect_steps=aspect_steps)
             overlay_height = height * (1.0 + 2.0 * pad_y)
         else:
-            highlighted = grab.handle if grab is not None else self._window_handle_hover
-            texture = window_handles_rgba(margins, highlighted, grab is not None, aspect_steps=aspect_steps)
+            texture = self._window_handle_texture(margins, aspect_steps, grab)
             overlay_position -= basis[:3, 1] * (height * pad_y * 0.5)
             overlay_height = height * (1.0 + 3.0 * pad_y)
         # Mutually exclusive handle modes use the same pre-created swapchain.
@@ -17180,8 +17195,16 @@ class OpenXrVulkanPresenter(
             return None
         width, height = self._keyboard_width, self._keyboard_height
         margins = self._screen_crop_handle_margins((pose[:3, 3], width, height, ()))
-        highlighted = grab.handle if grab is not None else self._window_handle_hover
-        return self._flat_window_handles_spec(pose, width, height, margins, highlighted, grab is not None)
+        texture = self._window_handle_texture(margins, round(32.0 * width / height), grab)
+        return self._flat_window_handles_spec(pose, width, height, margins, texture)
+
+    def _window_handle_texture(self, margins, aspect_steps, grab):
+        if grab is not None:
+            return window_handles_rgba(margins, grab.handle, True, aspect_steps=aspect_steps)
+        return window_handles_rgba(
+            margins, self._window_handle_hover, aspect_steps=aspect_steps,
+            visible_corners=self._window_near_corners, edge_feedback=self._window_edge_feedback,
+        )
 
     def _settings_menu_handle_spec(self) -> tuple | None:
         if (
@@ -17198,18 +17221,17 @@ class OpenXrVulkanPresenter(
             return None
         hovered = any(hit is not None and hit[1] > 1.0 for hit in self._settings_menu_cursor_hits)
         active = MOVE_HANDLE if grabbed or hovered else ()
+        width, height = SETTINGS_MENU_WORLD_SIZE
+        texture = window_handles_rgba(_MENU_HANDLE_MARGINS, active, grabbed, aspect_steps=round(32.0 * width / height))
         return self._flat_window_handles_spec(
-            pose, *SETTINGS_MENU_WORLD_SIZE, _MENU_HANDLE_MARGINS, active, grabbed, move_only=True,
+            pose, width, height, _MENU_HANDLE_MARGINS, texture,
         )
 
     def _flat_window_handles_spec(
         self, pose: np.ndarray, width: float, height: float, margins: tuple[int, int],
-        active: tuple[int, ...], grabbed: bool, *, move_only: bool = False,
+        texture: np.ndarray,
     ) -> tuple:
         pad_x, pad_y = (step / 64.0 for step in margins)
-        texture = window_handles_rgba(
-            margins, active, grabbed, aspect_steps=round(32.0 * width / height), move_only=move_only,
-        )
         overlay = pose.copy()
         overlay[:3, 3] += pose[:3, 2] * 0.008 - pose[:3, 1] * (height * pad_y * 0.5)
         position, quaternion = self._overlay_pose_from_matrix(overlay)
