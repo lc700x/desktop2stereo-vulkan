@@ -52,6 +52,18 @@ vec3 screen_surface(float u, float v) {
         + screen_forward() * local_z;
 }
 
+vec3 soft_edge_support_surface(vec2 uv) {
+    if (state.reserved.x > 0.5) {
+        // The image fades over 5.5% of its shorter dimension. Let the
+        // existing light surface reach just past that band on the inside.
+        // Its colour UV stays on the light mesh; never duplicate the image.
+        vec2 half_size = max(screen.size_curve.xy, vec2(0.00001));
+        vec2 inset = 0.062 * min(half_size.x, half_size.y) / half_size;
+        uv = mix(inset, vec2(1.0) - inset, uv);
+    }
+    return screen_surface(uv.x, uv.y);
+}
+
 vec3 extended_screen_surface(float local_x, float local_y) {
     float half_width = max(screen.size_curve.x, 0.00001);
     float half_height = max(screen.size_curve.y, 0.00001);
@@ -197,7 +209,7 @@ vec3 spherical_interpolate(vec3 start, vec3 end, float amount) {
 
 vec3 shell_surface(int side, float radial_t, float along, out vec2 source_uv) {
     source_uv = shell_edge_uv(side, along);
-    vec3 source_position = screen_surface(source_uv.x, source_uv.y);
+    vec3 source_position = soft_edge_support_surface(source_uv);
     vec3 shell_forward = screen.center.xyz - state.head_mode.xyz;
     if (length(shell_forward) <= 0.00001) {
         shell_forward = -screen_forward();
@@ -392,7 +404,7 @@ void main() {
                 v = high_s ? 1.0 : 0.0;
             }
         }
-        vec3 rear = screen_surface(u, v);
+        vec3 rear = soft_edge_support_surface(vec2(u, v));
         vec3 front = veil_front(u, v);
         position = mix(rear, front, depth);
         texture_uv = vec2(u, v);
