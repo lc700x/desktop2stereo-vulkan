@@ -108,6 +108,7 @@ from .xr_math import (
     euler_to_mat4,
     mat4_to_xr_posef,
 )
+from .panel_placement import panel_view_rect, recall_panel, view_rect
 from .screen_handles import (
     HIDE_DELAY_S, MOVE_HANDLE, ScreenHandleGrab, near_window_perimeter, window_handle_at, window_handles_rgba,
     window_move_handle_at,
@@ -183,6 +184,8 @@ from utils.screen_resolution_policy import (
 
 _OPENXR_SLIDER_UPDATE_INTERVAL_SECONDS = 1.0 / 60.0
 _MENU_HANDLE_MARGINS = (8, 8)
+# A reserved entry in the existing OpenXR screen-state persistence channel.
+_PANEL_LAYOUT_STATE_KEY = "__panel_layout__"
 _OPENXR_SETTINGS_SAVE_DEBOUNCE_SECONDS = 0.25
 _OPENXR_MEDIA_STATE_POLL_INTERVAL_SECONDS = 0.1
 _OPENXR_MEDIA_VOLUME_UPDATE_INTERVAL_SECONDS = 0.1
@@ -1209,6 +1212,7 @@ class OpenXrVulkanPresenter(
         self._head_position_w: np.ndarray | None = None
         self._head_forward_w: np.ndarray | None = None
         self._head_model_matrix: np.ndarray | None = None
+        self._head_fovs: tuple = ()
         self._initial_head_y = 0.0
         self._profile_near_plane = 0.05
         self._profile_far_plane = 1000.0
@@ -1692,8 +1696,9 @@ class OpenXrVulkanPresenter(
         self._right_grab_anchor = None
         self._screen_hit_grab_anchor_l = None
         self._screen_hit_grab_anchor_r = None
-        self._keyboard_position_offset = np.zeros(3, dtype=np.float64)
+        self._keyboard_world_position: np.ndarray | None = None
         self._keyboard_rotation_offset = np.zeros(2, dtype=np.float64)
+        self._load_panel_layout()
         self._keyboard_grab_anchor = None
         self._kb_grab_local_l = None
         self._kb_grab_local_r = None
@@ -3332,7 +3337,7 @@ class OpenXrVulkanPresenter(
         self._preset_name_overlay = "Screen Recentered"
         self._preset_osd_show_t = time.perf_counter()
         if self._keyboard_visible:
-            self._anchor_keyboard_below_screen()
+            self._recall_keyboard_layout()
 
     def _controller_callback_depth_strength(self) -> float | None:
         """Read the synchronously updated runtime value when available."""
@@ -3454,6 +3459,8 @@ class OpenXrVulkanPresenter(
             # Release only injected desktop holds, not player/menu trigger state.
             self._reset_controller_interaction_state(desktop_only=True)
             self._release_locked_modifiers()
+            if self._keyboard_visible:
+                self._persist_panel_layout()
             self._keyboard_visible = False
             self._kb_hover_l = None
             self._kb_hover_r = None
@@ -3491,17 +3498,20 @@ class OpenXrVulkanPresenter(
         elif action == "toggle_keyboard":
             self._clear_screen_window_handles()
             self._keyboard_visible = not self._keyboard_visible
-            self._keyboard_position_offset[:] = 0.0
             self._keyboard_grab_anchor = None
             self._kb_grab_local_l = None
             self._kb_grab_local_r = None
             if self._keyboard_visible:
-                screen = self._effective_filament_screen()
-                screen_width = float(screen[1]) if screen is not None else 2.4
-                self._keyboard_width = max(0.3, screen_width * 0.8)
-                self._keyboard_height = self._keyboard_width * _KB_TEX_H / float(_KB_TEX_W)
+                if self._keyboard_world_position is None:
+                    screen = self._effective_filament_screen()
+                    screen_width = float(screen[1]) if screen is not None else 2.4
+                    self._keyboard_width = max(0.3, min(4.0, screen_width * 0.8))
+                    self._keyboard_height = self._keyboard_width * _KB_TEX_H / float(_KB_TEX_W)
+                self._recall_keyboard_layout()
                 self._keyboard_keys = []
                 self._keyboard_texture_key = None
+            else:
+                self._persist_panel_layout()
         elif action == "reset_screen":
             if self._filament_screen_initial is not None and self._filament_screen is not None:
                 initial = self._filament_screen_initial
@@ -3588,8 +3598,9 @@ class OpenXrVulkanPresenter(
                 dtype=np.float64,
             )
         elif action == "orbit_keyboard":
-            self._keyboard_position_offset[0] += float(values.get("horizontal", 0.0)) * 0.4
-            self._keyboard_position_offset[1] += float(values.get("vertical", 0.0)) * 0.4
+            self._set_keyboard_world_position(self._keyboard_pose_mat4()[:3, 3] + np.asarray((
+                float(values.get("horizontal", 0.0)) * 0.4, float(values.get("vertical", 0.0)) * 0.4, 0.0,
+            )))
         elif action == "resize_keyboard":
             self._adjust_shortcut_keyboard(
                 float(values.get("width_delta", 0.0)),
@@ -3949,7 +3960,9 @@ class OpenXrVulkanPresenter(
 
     def _keyboard_pose_mat4(self) -> np.ndarray:
         screen_pose = self._filament_screen_pose_mat4()
-        keyboard_position = self._keyboard_base_position(screen_pose) + self._keyboard_position_offset
+        keyboard_position = self._keyboard_world_position
+        if keyboard_position is None:
+            keyboard_position = self._keyboard_base_position(screen_pose)
         # The legacy keyboard is independently head-facing. Do not inherit a
         # room/profile screen rotation when that rotation is not head-facing.
         head = self._head_position_w
@@ -4328,9 +4341,7 @@ class OpenXrVulkanPresenter(
         self._filament_screen = (tuple(float(value) for value in position), width, height, pose_rotation)
 
     def _set_keyboard_world_position(self, position) -> None:
-        self._keyboard_position_offset = (
-            np.asarray(position, dtype=np.float64) - self._keyboard_base_position(self._filament_screen_pose_mat4())
-        )
+        self._keyboard_world_position = np.asarray(position, dtype=np.float64).copy()
 
     @staticmethod
     def _rotation_delta_euler_degrees(rotation: np.ndarray) -> tuple[float, float, float]:
@@ -5176,7 +5187,7 @@ class OpenXrVulkanPresenter(
             self._shortcut_pressed_at[button] = 0.0
             self._shortcut_long_fired[button] = False
         if enabled:
-            self._settings_menu.close()
+            self._close_settings_menu()
         else:
             self._persist_screen_state(force=True)
         self._refresh_crop_menu_values()
@@ -5591,21 +5602,111 @@ class OpenXrVulkanPresenter(
             return
         self._reset_settings_menu_grab()
         self._settings_menu_handle_until = 0.0
-        head_basis = np.asarray(self._head_model_matrix[:3, :3], dtype=np.float64)
-        right = head_basis[:, 0]
-        up = head_basis[:, 1]
-        panel_normal = head_basis[:, 2]
-        forward = -panel_normal
-        basis = np.column_stack((right, up, panel_normal))
-        position = np.asarray(self._head_position_w, dtype=np.float64) + forward * 1.1
-        position -= up * 0.12
-        self._settings_menu_pose = (
-            tuple(float(value) for value in position),
-            tuple(float(value) for value in _mat3_to_quat_xyzw(basis)),
-        )
+        pose = self._settings_menu_matrix()
+        first_open = pose is None
+        if first_open:
+            pose = self._head_panel_view_matrix()
+            pose[:3, 3] -= pose[:3, 2] * 1.1 + pose[:3, 1] * 0.12
+        recalled = self._recall_tool_panel(pose, SETTINGS_MENU_WORLD_SIZE, prefer_below=False, first_open=first_open)
+        if first_open or recalled is not pose:
+            self._set_settings_menu_matrix(recalled)
         self._refresh_settings_menu_values()
         self._refresh_openxr_media_state(force=True)
         self._settings_menu.open()
+
+    def _close_settings_menu(self) -> None:
+        self._settings_menu.close()
+        self._persist_panel_layout()
+
+    def _head_panel_view_matrix(self) -> np.ndarray:
+        head = self._head_model_matrix.copy()
+        head[:3, 3] = self._head_position_w
+        return head
+
+    def _recall_tool_panel(self, pose, size, *, prefer_below: bool, first_open: bool = False):
+        frustum = view_rect(self._head_fovs)
+        if frustum is None or self._head_model_matrix is None or self._head_position_w is None:
+            return pose
+        head = self._head_panel_view_matrix()
+        screen = self._effective_filament_screen()
+        occluder = None
+        if screen is not None:
+            position, width, height, rotation = screen
+            screen_pose = euler_to_mat4(*(math.radians(value) for value in rotation)).astype(np.float64)
+            screen_pose[:3, 3] = position
+            occluder = panel_view_rect(head, screen_pose, (width, height))
+        return recall_panel(
+            head, frustum, pose, size, occluder=occluder, prefer_below=prefer_below, keep_visible=not first_open,
+        )
+
+    def _recall_keyboard_layout(self) -> None:
+        pose = self._keyboard_pose_mat4()
+        recalled = self._recall_tool_panel(pose, (self._keyboard_width, self._keyboard_height), prefer_below=True)
+        if recalled is not pose:
+            self._keyboard_rotation_offset[:] = 0.0
+        self._set_keyboard_world_position(recalled[:3, 3])
+
+    def _load_panel_layout(self) -> None:
+        self._panel_layout_last_saved = {}
+        states = self.config.filament_screen_states
+        state = states.get(_PANEL_LAYOUT_STATE_KEY) if isinstance(states, dict) else None
+        if not isinstance(state, dict):
+            return
+
+        def vector(data, key, length):
+            result = np.asarray(data[key], dtype=np.float64)
+            if result.shape != (length,) or not np.isfinite(result).all():
+                raise ValueError(key)
+            return result
+
+        try:
+            keyboard = state["keyboard"]
+            position = vector(keyboard, "position", 3)
+            rotation = vector(keyboard, "rotation_offset", 2)
+            width = float(keyboard["width"])
+            if not math.isfinite(width) or not 0.3 <= width <= 4.0:
+                raise ValueError("keyboard width")
+            self._keyboard_world_position = position
+            self._keyboard_rotation_offset = rotation
+            self._keyboard_width = width
+            self._keyboard_height = width * _KB_TEX_H / float(_KB_TEX_W)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+        try:
+            menu = state["menu"]
+            position = vector(menu, "position", 3)
+            quaternion = vector(menu, "quaternion", 4)
+            norm = float(np.linalg.norm(quaternion))
+            if not math.isfinite(norm) or norm < 1e-6:
+                raise ValueError("menu quaternion")
+            self._settings_menu_pose = tuple(map(float, position)), tuple(map(float, quaternion / norm))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+        self._panel_layout_last_saved = self._panel_layout_payload()
+
+    def _panel_layout_payload(self) -> dict:
+        state = {}
+        if self._keyboard_world_position is not None:
+            state["keyboard"] = {
+                "position": self._keyboard_world_position.tolist(),
+                "width": float(self._keyboard_width),
+                "rotation_offset": self._keyboard_rotation_offset.tolist(),
+            }
+        if self._settings_menu_pose is not None:
+            position, quaternion = self._settings_menu_pose
+            state["menu"] = {"position": list(position), "quaternion": list(quaternion)}
+        return state
+
+    def _persist_panel_layout(self) -> None:
+        if not callable(self._on_controller_shortcut):
+            return
+        state = self._panel_layout_payload()
+        if state and state != self._panel_layout_last_saved and self._on_controller_shortcut(
+            "persist_openxr_screen_state", environment=_PANEL_LAYOUT_STATE_KEY, state=state,
+        ):
+            self._panel_layout_last_saved = state
+            if isinstance(self.config.filament_screen_states, dict):
+                self.config.filament_screen_states[_PANEL_LAYOUT_STATE_KEY] = state
 
     def _settings_menu_matrix(self) -> np.ndarray | None:
         if self._settings_menu_pose is None:
@@ -7517,7 +7618,7 @@ class OpenXrVulkanPresenter(
         if key == "close":
             self._reset_settings_menu_grab()
             self._flush_openxr_settings_and_screen_state()
-            self._settings_menu.close()
+            self._close_settings_menu()
             return
         if key.startswith("reset:"):
             self._reset_settings_menu_card(key)
@@ -7989,7 +8090,7 @@ class OpenXrVulkanPresenter(
                     if hits[hand] is None:
                         self._reset_settings_menu_grab()
                         self._flush_openxr_settings_and_screen_state()
-                        self._settings_menu.close()
+                        self._close_settings_menu()
                     elif control_for_hand is not None:
                         self._apply_settings_menu_control(control_for_hand, hits[hand])
             elif (
@@ -8321,6 +8422,7 @@ class OpenXrVulkanPresenter(
         if thumbnail_cache is not None:
             thumbnail_cache.close()
         self._flush_openxr_settings_and_screen_state()
+        self._persist_panel_layout()
         self._reset_settings_menu_grab()
         if _TOUCH_AVAILABLE and _touch_injector is not None:
             try:
@@ -17950,7 +18052,9 @@ class OpenXrVulkanPresenter(
             self._head_position_w = None
             self._head_forward_w = None
             self._head_model_matrix = None
+            self._head_fovs = ()
             return
+        self._head_fovs = (getattr(views[0], "fov", None), getattr(views[1], "fov", None))
         eye_positions = [
             np.asarray(
                 (view.pose.position.x, view.pose.position.y, view.pose.position.z),
@@ -18009,6 +18113,22 @@ class OpenXrVulkanPresenter(
             or not np.all(np.isfinite(forward))
         ):
             return screen_pose
+
+        frustum = view_rect(self._head_fovs)
+        if frustum is not None and self._head_model_matrix is not None:
+            pose = euler_to_mat4(*(math.radians(value) for value in _rotation)).astype(np.float64)
+            pose[:3, 3] = position
+            recalled = recall_panel(self._head_panel_view_matrix(), frustum, pose, (width, height))
+            if recalled is pose:
+                return screen_pose
+            radial = recalled[:3, 3] - head
+            dx, dy, dz = radial / np.linalg.norm(radial)
+            rotation = (
+                math.degrees(math.atan2(-float(dx), -float(dz))),
+                math.degrees(math.asin(max(-1.0, min(1.0, float(dy))))),
+                _rotation[2],
+            )
+            return tuple(map(float, recalled[:3, 3])), width, height, rotation
 
         forward_xz = forward[[0, 2]].copy()
         forward_length = float(np.linalg.norm(forward_xz))
