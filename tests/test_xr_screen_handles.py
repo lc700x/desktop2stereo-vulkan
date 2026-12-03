@@ -284,8 +284,13 @@ def test_right_keyboard_grip_stick_controls_size_and_radius_without_jumping(monk
     assert presenter._keyboard_pose_mat4()[:3, 3] == pytest.approx(center)
 
     buttons.update(joystick_x=0.0, joystick_y=-1.0)
+    radii = [np.linalg.norm(center - presenter._head_position_w)]
     for _ in range(8):
         tick()
+        radii.append(np.linalg.norm(presenter._keyboard_pose_mat4()[:3, 3] - presenter._head_position_w))
+    steps = np.diff(radii)
+    assert steps[0] > 0.0
+    assert steps[-1] > steps[0]
     new_center = presenter._keyboard_pose_mat4()[:3, 3]
     assert np.linalg.norm(new_center - presenter._head_position_w) > np.linalg.norm(center - presenter._head_position_w)
     assert presenter._keyboard_width == enlarged_width
@@ -294,3 +299,68 @@ def test_right_keyboard_grip_stick_controls_size_and_radius_without_jumping(monk
     assert presenter._keyboard_pose_mat4()[:3, 3] == pytest.approx(new_center, abs=1e-6)
     assert presenter._keyboard_width == enlarged_width
     assert presenter._filament_screen == screen
+    assert presenter._screen_distance_hold_seconds == 0.0
+
+
+@pytest.mark.parametrize("button", ["trigger", "grip"])
+def test_main_screen_bar_uses_the_grabbing_hands_stick_for_size_and_distance(monkeypatch, button):
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 1.4, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._head_position_w = np.array((0.0, 1.4, 0.0))
+    presenter._aim_mat_l = np.eye(4)
+    presenter._last_frame_dt = 1 / 72
+    presenter._frame_now = 1.0
+    aim_at = presenter._screen_uv_to_world(0.5, -0.13)
+    ray = aim_at - presenter._head_position_w
+    ray /= np.linalg.norm(ray)
+    buttons = {button: 0.95}
+    monkeypatch.setattr(presenter, "_controller_input", lambda hand: buttons if hand == 0 else {})
+    monkeypatch.setattr(
+        presenter, "_controller_interaction_ray", lambda *_args, **_kwargs: (presenter._head_position_w, ray.copy()),
+    )
+    monkeypatch.setattr(presenter, "_screen_crop_handle_margins", lambda _: (8, 8))
+    monkeypatch.setattr(presenter, "_reset_controller_interaction_state", lambda **_: None)
+
+    assert presenter._handle_screen_window_input(allow_hover=True)
+    assert presenter._window_handle_grab.control == button
+    buttons["joystick_x"] = 1.0
+    for _ in range(6):
+        assert presenter._handle_screen_window_input(allow_hover=True)
+    position, width, height, _ = presenter._filament_screen
+    assert width > 2.4
+    assert height / width == pytest.approx(1.35 / 2.4)
+    assert presenter._screen_uv_to_world(0.5, -0.13) == pytest.approx(aim_at)
+
+    buttons.update(joystick_x=0.0, joystick_y=-1.0)
+    for _ in range(6):
+        assert presenter._handle_screen_window_input(allow_hover=True)
+    after_distance = presenter._filament_screen
+    assert np.linalg.norm(after_distance[0] - presenter._head_position_w) > (
+        np.linalg.norm(position - presenter._head_position_w)
+    )
+    assert after_distance[1:3] == (width, height)
+    buttons["joystick_y"] = 0.0
+    assert presenter._handle_screen_window_input(allow_hover=True)
+    assert presenter._filament_screen == after_distance
+
+
+@pytest.mark.parametrize("glow_mode", ["off", "glow", "surround", "veil"])
+def test_adjustment_overlays_composite_above_lighting_and_controller_layers(monkeypatch, glow_mode):
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 1.4, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._filament_glow_mode = glow_mode
+    presenter._frame_now = presenter._screen_osd_show_t = 1.0
+    presenter._window_handles_until = 1.2
+    presenter._window_cursor_hits = (None, (0.5, -0.13))
+    presenter._screen_quad_reprojection_active = True
+    lighting = [glow_mode] if glow_mode != "off" else []
+    presenter._last_screen_quad_layers = [*lighting, "screen-left", "screen-right"]
+    presenter.xr = presenter.session = presenter.vulkan = object()
+    monkeypatch.delenv("D2S_OPENXR_DISABLE_TOOL_QUADS", raising=False)
+    monkeypatch.setattr(presenter, "_upload_tool_quad", lambda key, *_: key)
+
+    presenter._last_quad_layers = presenter._render_quad_layers(None)
+    assert presenter._order_quad_and_controller_layers("controller", "controller-proxy") == [
+        *lighting, "screen-left", "screen-right", "controller", "controller-proxy",
+        "screen_osd", "screen_crop_handles", "laser_cursor_1",
+    ]

@@ -1494,6 +1494,7 @@ class OpenXrVulkanPresenter(
         self._source_frame_wait_logged = False
         self._has_presented_frame = False
         self._last_quad_layers: list[Any] = []
+        self._foreground_quad_count = 0
         self._last_screen_quad_layers: list[Any] = []
         self._last_screen_quad_geometry: tuple[Any, ...] | None = None
         self._last_screen_layer_mode: tuple[tuple[str, ...], int, int] | None = None
@@ -2281,7 +2282,10 @@ class OpenXrVulkanPresenter(
                 )
             else:
                 self._precreate_tool_quad_swapchains(keys_override=("screen_crop_handles",))
-            self._precreate_tool_quad_swapchains(keys_override=_WINDOW_CURSOR_QUAD_KEYS)
+            adjustment_keys = _WINDOW_CURSOR_QUAD_KEYS
+            if not self._tool_quads_disabled():
+                adjustment_keys += ("screen_osd",)
+            self._precreate_tool_quad_swapchains(keys_override=adjustment_keys)
             self._initialized = True
         except Exception:
             self.close()
@@ -2698,22 +2702,19 @@ class OpenXrVulkanPresenter(
                             raise
                         self._has_presented_frame = True
                         layer_pointers_started = time.perf_counter()
-                        layer_structures.extend(self._last_quad_layers)
-                        layer_pointers.extend(
-                            ctypes.pointer(item) for item in self._last_quad_layers
-                        )
                         controller_layer = self._render_controller_composition_layer(
                             views
                         )
-                        if controller_layer is not None:
-                            layer_structures.append(controller_layer)
-                            layer_pointers.append(ctypes.pointer(controller_layer))
                         controller_proxy_layer = self._render_vulkan_controller_proxy_layer(
                             views
                         )
-                        if controller_proxy_layer is not None:
-                            layer_structures.append(controller_proxy_layer)
-                            layer_pointers.append(ctypes.pointer(controller_proxy_layer))
+                        ordered_layers = self._order_quad_and_controller_layers(controller_layer, controller_proxy_layer)
+                        # Retain the ctypes payloads; composition order comes from layer_pointers.
+                        layer_structures.extend(self._last_quad_layers)
+                        layer_structures.extend(
+                            item for item in (controller_layer, controller_proxy_layer) if item is not None
+                        )
+                        layer_pointers.extend(ctypes.pointer(item) for item in ordered_layers)
                         if self._on_breakdown_add_time is not None:
                             self._on_breakdown_add_time(
                                 "openxr_layer_pointers",
@@ -3806,14 +3807,19 @@ class OpenXrVulkanPresenter(
         axis, value = self._screen_control_stick_axis(
             float(inputs.get("joystick_x", 0.0) or 0.0), float(inputs.get("joystick_y", 0.0) or 0.0),
         )
-        if axis is None:
-            return False
-        step = self._screen_control_axis_value(value) * min(0.1, max(0.001, self._last_frame_dt))
-        if not step:
-            return False
-        # Vulkan Y is inverted: pushing forward moves the keyboard away.
-        self._adjust_shortcut_keyboard(step * 0.75 if axis == "size" else 0.0, -step if axis == "distance" else 0.0)
-        return True
+        dt = self._screen_stick_dt()
+        strength = self._screen_control_axis_value(value)
+        if axis == "distance" and strength:
+            # Vulkan Y is inverted. Use the same hold acceleration as the main screen.
+            strength = -strength
+            speed = self._screen_hold_speed(strength, dt=dt, control="distance")
+            self._adjust_shortcut_keyboard(0.0, math.copysign(speed * dt, strength))
+            return True
+        self._reset_screen_control_hold("distance")
+        if axis == "size" and strength:
+            self._adjust_shortcut_keyboard(0.75 * strength * dt, 0.0)
+            return True
+        return False
 
     def _switch_shortcut_controller_brand(self) -> None:
         if (
@@ -4404,6 +4410,29 @@ class OpenXrVulkanPresenter(
 
     def _reset_screen_control_axis(self) -> None:
         self._screen_control_axis = None
+
+    def _reset_screen_stick_motion(self) -> None:
+        self._reset_screen_control_hold("distance")
+        self._reset_screen_control_hold("size")
+        self._reset_screen_control_axis()
+
+    def _screen_stick_dt(self) -> float:
+        return max(0.001, min(0.1, float(self._last_frame_dt)))
+
+    def _apply_screen_grip_stick(self, inputs, laser_hit) -> bool:
+        axis, value = self._screen_control_stick_axis(
+            float(inputs.get("joystick_x", 0.0) or 0.0), float(inputs.get("joystick_y", 0.0) or 0.0),
+        )
+        before = self._filament_screen
+        if axis == "size":
+            self._apply_right_grip_screen_resize(value, dt=self._screen_stick_dt(), laser_hit=laser_hit)
+        else:
+            self._reset_screen_control_hold("size")
+        if axis == "distance":
+            self._apply_right_grip_screen_distance(value, dt=self._screen_stick_dt(), laser_hit=laser_hit)
+        else:
+            self._reset_screen_control_hold("distance")
+        return self._filament_screen is not before
 
     def _screen_control_axis_value(self, value: float) -> float:
         """Apply the screen-control deadzone while retaining full range."""
@@ -5050,6 +5079,7 @@ class OpenXrVulkanPresenter(
         if grab is not None:
             self._window_handle_grab = None
             self._window_handles_wait_for_release = True
+            self._reset_screen_stick_motion()
             if grab.keyboard:
                 if grab.screen[1] != self._keyboard_width:
                     self._keyboard_keys = []
@@ -5099,16 +5129,22 @@ class OpenXrVulkanPresenter(
                 if aim is not None:
                     self._window_handles_until = self._frame_now + HIDE_DELAY_S
                 return True
-            if (
-                grab.keyboard and grab.handle == MOVE_HANDLE and grab.hand == 1 and grab.control == "grip"
-                and self._apply_keyboard_grip_stick(inputs[1])
-            ):
-                # Rebase on stick motion, so releasing the stick can't undo the adjustment.
-                position = self._keyboard_pose_mat4()[:3, 3]
-                grab.screen = (position, self._keyboard_width, self._keyboard_height, ())
-                grab.origin, grab.direction = origin.copy(), direction.copy()
-                self._window_handles_until = self._frame_now + HIDE_DELAY_S
-                return True
+            if grab.handle == MOVE_HANDLE:
+                hand_input = inputs[grab.hand]
+                if grab.keyboard:
+                    adjusted = self._apply_keyboard_grip_stick(hand_input)
+                    if adjusted:
+                        position = self._keyboard_pose_mat4()[:3, 3]
+                        grab.screen = (position, self._keyboard_width, self._keyboard_height, ())
+                else:
+                    adjusted = self._apply_screen_grip_stick(hand_input, self._window_cursor_hits[grab.hand])
+                    if adjusted:
+                        grab.screen = self._filament_screen
+                if adjusted:
+                    # Rebase on stick motion so releasing the stick doesn't undo the adjustment.
+                    grab.origin, grab.direction = origin.copy(), direction.copy()
+                    self._window_handles_until = self._frame_now + HIDE_DELAY_S
+                    return True
             head = None if self._head_position_w is None else np.asarray(self._head_position_w)
             result = grab.apply(origin, direction, head)
             if grab.keyboard:
@@ -5187,7 +5223,7 @@ class OpenXrVulkanPresenter(
             self._window_handle_hover = handle
             self._window_near_corners = ()
             self._window_cursor_hits = (hit, None) if hand == 0 else (None, hit)
-            self._reset_screen_control_axis()
+            self._reset_screen_stick_motion()
             self._reset_controller_interaction_state(desktop_only=True)
             if keyboard:
                 self._kb_hover_l = self._kb_hover_r = None
@@ -5311,9 +5347,7 @@ class OpenXrVulkanPresenter(
             and not left_grip
             and (self._grip_target_r == "keyboard" or (self._grip_target_r == "screen" and hits[1] is not None))
         ):
-            self._reset_screen_control_hold("distance")
-            self._reset_screen_control_hold("size")
-            self._reset_screen_control_axis()
+            self._reset_screen_stick_motion()
         stick_active = (
             abs(float(inputs[0].get("joystick_x", 0.0))) > 0.04
             or abs(float(inputs[0].get("joystick_y", 0.0))) > 0.04,
@@ -5526,28 +5560,7 @@ class OpenXrVulkanPresenter(
             and self._filament_screen is not None
         ):
             self._right_grip_screen_pointer_applied = True
-            input_dt = max(0.001, min(0.1, float(self._last_frame_dt)))
-            screen_axis, screen_axis_value = self._screen_control_stick_axis(
-                float(inputs[1].get("joystick_x", 0.0) or 0.0),
-                float(inputs[1].get("joystick_y", 0.0) or 0.0),
-            )
-            if screen_axis == "size":
-                self._apply_right_grip_screen_resize(
-                    screen_axis_value,
-                    dt=input_dt,
-                    laser_hit=hits[1],
-                )
-                self._reset_screen_control_hold("distance")
-            elif screen_axis == "distance":
-                self._apply_right_grip_screen_distance(
-                    screen_axis_value,
-                    dt=input_dt,
-                    laser_hit=hits[1],
-                )
-                self._reset_screen_control_hold("size")
-            else:
-                self._reset_screen_control_hold("distance")
-                self._reset_screen_control_hold("size")
+            self._apply_screen_grip_stick(inputs[1], hits[1])
         if right_grip and not left_grip and self._grip_target_r == "keyboard":
             self._apply_keyboard_grip_stick(inputs[1])
         # Screen/keyboard panel transforms remain available during physical
@@ -16338,6 +16351,7 @@ class OpenXrVulkanPresenter(
         )
         # A panel/guide render error must not take down the XR session or hide
         # the screen, so tool quads are isolated from the screen layers.
+        self._foreground_quad_count = 0
         try:
             tool_layers = self._render_tool_quad_layers(output_frame)
         except Exception:
@@ -16350,6 +16364,15 @@ class OpenXrVulkanPresenter(
             )
             tool_layers = []
         return screen_layers + tool_layers
+
+    def _order_quad_and_controller_layers(self, *controllers) -> list[Any]:
+        """Composite adjustment UI after the screen, lighting and controller projections."""
+        split = len(self._last_quad_layers) - self._foreground_quad_count
+        return [
+            *self._last_quad_layers[:split],
+            *(layer for layer in controllers if layer is not None),
+            *self._last_quad_layers[split:],
+        ]
 
     def _tool_quads_disabled(self) -> bool:
         """Return whether optional OpenXR tool quads must stay out of VDXR."""
@@ -17274,6 +17297,7 @@ class OpenXrVulkanPresenter(
         self, output_frame: VulkanStereoOutputFrame | None = None
     ) -> list[Any]:
         """Submit the legacy keyboard and overlay quads with legacy poses."""
+        self._foreground_quad_count = 0
         if self.xr is None or self.session is None or self.vulkan is None:
             return []
         if (
@@ -17999,6 +18023,7 @@ class OpenXrVulkanPresenter(
                 )
             )
 
+        menu_handle = None
         if self._settings_menu.visible and self._settings_menu_pose is not None:
             menu_now = time.perf_counter()
             menu_rgba = self._tool_quad_texture_cache.get("settings_menu")
@@ -18062,6 +18087,14 @@ class OpenXrVulkanPresenter(
             return []
         layers = []
         accepted_specs = []
+        foreground = []
+        foreground_order = {"screen_crop_handles": 1}
+        if screen_osd_active:
+            foreground_order["screen_osd"] = 0
+        foreground_order.update(
+            (key, 2) for key, hit in zip(_WINDOW_CURSOR_QUAD_KEYS, self._window_cursor_hits)
+            if hit is not None or menu_handle is not None
+        )
         for spec in specs:
             try:
                 layer = self._upload_tool_quad(*spec)
@@ -18089,11 +18122,20 @@ class OpenXrVulkanPresenter(
                         content_size = tuple(
                             entry.get("content_size") or entry.get("size") or (0, 0)
                         )
-                accepted_specs.append((*spec, source, content_size))
-                if isinstance(layer, list):
-                    layers.extend(item for item in layer if item is not None)
+                preview_spec = (*spec, source, content_size)
+                submitted = [item for item in layer if item is not None] if isinstance(layer, list) else [layer]
+                rank = foreground_order.get(spec[0])
+                if rank is not None:
+                    foreground.append((rank, submitted, preview_spec))
                 else:
-                    layers.append(layer)
+                    layers.extend(submitted)
+                    accepted_specs.append(preview_spec)
+        foreground.sort(key=lambda item: item[0])
+        regular_count = len(layers)
+        for _, submitted, preview_spec in foreground:
+            layers.extend(submitted)
+            accepted_specs.append(preview_spec)
+        self._foreground_quad_count = len(layers) - regular_count
         self._last_tool_quad_preview_specs = accepted_specs
         if self._on_breakdown_add_time is not None:
             self._on_breakdown_add_time(
