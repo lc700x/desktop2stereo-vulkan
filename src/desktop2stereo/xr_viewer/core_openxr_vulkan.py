@@ -108,6 +108,9 @@ from .xr_math import (
     euler_to_mat4,
     mat4_to_xr_posef,
 )
+from .screen_handles import (
+    HIDE_DELAY_S, ScreenHandleGrab, near_window_perimeter, window_handle_at, window_handles_rgba,
+)
 from .screen_crop import (
     CROP_SIDES, crop_handle_at, crop_handles_rgba, crop_margin_steps, crop_percent, drag_crop_edges,
 )
@@ -1346,6 +1349,11 @@ class OpenXrVulkanPresenter(
         self._screen_crop_width_percent = 0.0
         self._screen_crop_height_percent = 0.0
         self._screen_crop_edges: tuple[float, float, float, float] | None = None
+        self._window_handles_until = 0.0
+        self._window_handle_hover: tuple[int, ...] = ()
+        self._window_handle_grab: ScreenHandleGrab | None = None
+        self._window_handle_buttons = ((False, False), (False, False))
+        self._window_handles_wait_for_release = False
         self._screen_crop_editing = False
         self._crop_wait_for_release = False
         self._crop_hover: tuple[int, ...] = ()
@@ -2470,6 +2478,7 @@ class OpenXrVulkanPresenter(
             if not controller_chord_consumed:
                 self._refresh_openxr_media_state()
                 self._sync_media_controller_mode()
+                window_consumed = False
                 if self._screen_crop_editing and not self._settings_menu.visible:
                     crop_consumed = self._handle_screen_crop_input(allow_drag=True)
                     menu_consumed = (
@@ -2477,19 +2486,22 @@ class OpenXrVulkanPresenter(
                         and not self._crop_wait_for_release and self._handle_settings_menu_input()
                     )
                 else:
-                    media_consumed = self._handle_media_overlay_input()
+                    media_consumed = self._window_handle_grab is None and self._handle_media_overlay_input()
                     can_open_menu = self._settings_menu.visible or not self._crop_wait_for_release
-                    menu_consumed = media_consumed or (can_open_menu and self._handle_settings_menu_input())
+                    window_consumed = self._handle_screen_window_input(allow_hover=not media_consumed)
+                    menu_consumed = media_consumed or (
+                        not window_consumed and can_open_menu and self._handle_settings_menu_input()
+                    )
                     crop_consumed = self._handle_screen_crop_input(allow_drag=False)
-                if menu_consumed or crop_consumed:
+                if menu_consumed or crop_consumed or window_consumed:
                     self._pointer_resume_hand = None
                 else:
                     self._handle_keyboard_input()
                     self._handle_vulkan_pointer_input()
-                if not crop_consumed:
+                if not crop_consumed and not window_consumed:
                     self._handle_controller_shortcuts(controller_toggle_checked=True)
                     self._handle_controller_guide_input(self._last_frame_dt)
-            if self._crop_drag is None:
+            if self._crop_drag is None and self._window_handle_grab is None:
                 self._persist_screen_state_if_changed()
             self._persist_openxr_settings_if_due()
             self._last_controller_input_error = None
@@ -2500,6 +2512,7 @@ class OpenXrVulkanPresenter(
             error = f"{type(exc).__name__}: {exc}"
             if type(exc).__name__ == "SessionNotFocused":
                 self._reset_controller_toggle_timer()
+                self._clear_screen_window_handles()
             if error != self._last_controller_input_error:
                 self._last_controller_input_error = error
                 if type(exc).__name__ == "SessionNotFocused":
@@ -4004,7 +4017,10 @@ class OpenXrVulkanPresenter(
             * float(np.dot(right_axis, direction))
             * (1.0 - math.cos(angle))
         )
-        if has_smoothed_ray and not self._settings_menu.visible and not self._screen_crop_editing:
+        if (
+            has_smoothed_ray and not self._settings_menu.visible and not self._screen_crop_editing
+            and not self._window_handle_hover and self._window_handle_grab is None
+        ):
             # The smoothed ray may leave the finite screen by a small amount
             # while the unsmoothed hand pose is still close to an edge. Copy
             # the legacy edge constraint so the visible laser and interaction
@@ -5000,9 +5016,106 @@ class OpenXrVulkanPresenter(
             self._pointer_resume_hand = self._pointer_control_hand
         return self._physical_input_override
 
+    def _clear_screen_window_handles(self) -> None:
+        self._window_handles_until = 0.0
+        self._window_handle_hover = ()
+        if self._window_handle_grab is not None:
+            self._window_handle_grab = None
+            self._window_handles_wait_for_release = True
+            self._persist_screen_state(force=True)
+
+    def _handle_screen_window_input(self, *, allow_hover: bool) -> bool:
+        previous = self._window_handle_buttons
+        controls = ("trigger", "grip")
+        press = (SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD, 0.58)
+        release = (SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD, 0.40)
+        buttons = tuple(
+            tuple(
+                float(self._controller_input(hand).get(control, 0.0) or 0.0)
+                > (release[index] if previous[hand][index] else press[index])
+                for index, control in enumerate(controls)
+            )
+            for hand in (0, 1)
+        )
+        self._window_handle_buttons = buttons
+        screen = self._effective_filament_screen()
+        available = (
+            screen is not None and allow_hover and not self._screen_crop_editing
+            and not self._settings_menu.visible and not self._keyboard_visible
+            and not self._controller_input_disabled and not self._crop_wait_for_release
+            and not self._tool_quads_dead and not _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
+        )
+        if not available:
+            self._clear_screen_window_handles()
+        if self._window_handles_wait_for_release:
+            if not any(any(pair) for pair in buttons):
+                self._window_handles_wait_for_release = False
+            return True
+        if not available:
+            return False
+
+        grab = self._window_handle_grab
+        if grab is not None:
+            aim = self._aim_mat_l if grab.hand == 0 else self._aim_mat_r
+            origin, direction = self._controller_interaction_ray(grab.hand)
+            held = buttons[grab.hand][controls.index(grab.control)]
+            if not held or aim is None or origin is None or direction is None:
+                self._clear_screen_window_handles()
+                if aim is not None:
+                    self._window_handles_until = self._frame_now + HIDE_DELAY_S
+                return True
+            head = np.asarray(self._head_position_w if self._head_position_w is not None else (0.0, 0.0, 0.0))
+            self._filament_screen = grab.apply(origin, direction, head)
+            self._window_handles_until = self._frame_now + HIDE_DELAY_S
+            return True
+
+        margins = self._screen_crop_handle_margins(screen)
+        next_hover = ()
+        for hand, aim in enumerate((self._aim_mat_l, self._aim_mat_r)):
+            if aim is None:
+                continue
+            origin, direction = self._controller_interaction_ray(hand)
+            if origin is None or direction is None:
+                continue
+            hit = self._screen_ray_hit(aim, origin, direction, unbounded=True)
+            if hit is None or not near_window_perimeter(*hit, margins):
+                continue
+            self._window_handles_until = self._frame_now + HIDE_DELAY_S
+            handle = window_handle_at(*hit, margins)
+            if not handle:
+                continue
+            next_hover = handle
+            control = next((name for name, down, was_down in zip(
+                controls, buttons[hand], previous[hand], strict=True
+            ) if down and not was_down), None)
+            if control is None:
+                continue
+            world_hit = self._screen_uv_to_world(*hit)
+            if world_hit is None:
+                continue
+            reach = float(np.dot(world_hit - origin, direction))
+            if not math.isfinite(reach) or reach < 0.03:
+                continue
+            _position, width, height, rotation = screen
+            basis = euler_to_mat4(*(math.radians(value) for value in rotation))
+            axis = (
+                basis[:3, 0] * (width * 0.5 * ((2 in handle) - (0 in handle)))
+                + basis[:3, 1] * (height * 0.5 * ((1 in handle) - (3 in handle)))
+            )
+            self._window_handle_grab = ScreenHandleGrab(
+                hand, control, handle, self._filament_screen, origin.copy(), direction.copy(), reach, axis,
+            )
+            self._window_handle_hover = handle
+            self._reset_controller_interaction_state(desktop_only=True)
+            self._pulse_haptic("/user/hand/left" if hand == 0 else "/user/hand/right")
+            return True
+        self._window_handle_hover = next_hover
+        return False
+
     def _set_screen_crop_editing(self, enabled: bool) -> None:
         if enabled and (self._tool_quads_dead or _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")):
             return
+        self._clear_screen_window_handles()
         self._screen_crop_editing = enabled
         self._crop_hover = ()
         self._crop_drag = None
@@ -8133,6 +8246,7 @@ class OpenXrVulkanPresenter(
         # worker thread and can otherwise enqueue another Vulkan submission
         # while teardown is destroying the adapter/device.
         self._accept_output = False
+        self._clear_screen_window_handles()
         for stop_event, thread in (
             (self._openxr_controls_stop, self._openxr_controls_thread),
             (self._media_state_stop, self._media_state_thread),
@@ -16857,6 +16971,40 @@ class OpenXrVulkanPresenter(
             )
         return specs
 
+    def _screen_exterior_handle_spec(self) -> tuple | None:
+        if self._settings_menu.visible:
+            return None
+        crop = self._screen_crop_editing
+        grab = self._window_handle_grab
+        if not crop and (
+            self._keyboard_visible or self._controller_input_disabled
+            or (grab is None and not 0.0 < self._frame_now <= self._window_handles_until)
+        ):
+            return None
+        screen = self._effective_filament_screen()
+        if screen is None:
+            return None
+        position, width, height, rotation = screen
+        basis = euler_to_mat4(*(math.radians(value) for value in rotation))
+        margins = self._screen_crop_handle_margins(screen)
+        pad_x, pad_y = (step / 64.0 for step in margins)
+        overlay_position = np.asarray(position) + basis[:3, 2] * 0.008
+        if crop:
+            drag = self._crop_drag
+            highlighted = drag[1] if drag is not None else self._crop_hover
+            texture = crop_handles_rgba(margins, highlighted, drag is not None)
+            overlay_height = height * (1.0 + 2.0 * pad_y)
+        else:
+            highlighted = grab.handle if grab is not None else self._window_handle_hover
+            texture = window_handles_rgba(margins, highlighted, grab is not None)
+            overlay_position -= basis[:3, 1] * (height * pad_y * 0.5)
+            overlay_height = height * (1.0 + 3.0 * pad_y)
+        # Mutually exclusive handle modes use the same pre-created swapchain.
+        return (
+            "screen_crop_handles", texture, tuple(map(float, overlay_position)),
+            (width * (1.0 + 2.0 * pad_x), overlay_height), rotation,
+        )
+
     def _render_tool_quad_layers(
         self, output_frame: VulkanStereoOutputFrame | None = None
     ) -> list[Any]:
@@ -16882,19 +17030,9 @@ class OpenXrVulkanPresenter(
         specs = []
         self._last_tool_quad_preview_specs = []
 
-        if self._screen_crop_editing and not self._settings_menu.visible:
-            screen = self._effective_filament_screen()
-            if screen is not None:
-                position, crop_width, crop_height, rotation = screen
-                normal = euler_to_mat4(*(math.radians(value) for value in rotation))[:3, 2]
-                in_front = tuple(float(value) for value in np.asarray(position) + normal * 0.008)
-                margins = self._screen_crop_handle_margins(screen)
-                highlighted = self._crop_drag[1] if self._crop_drag is not None else self._crop_hover
-                specs.append((
-                    "screen_crop_handles", crop_handles_rgba(margins, highlighted, self._crop_drag is not None),
-                    in_front, (crop_width * (1.0 + margins[0] / 32.0), crop_height * (1.0 + margins[1] / 32.0)),
-                    rotation,
-                ))
+        screen_handles = self._screen_exterior_handle_spec()
+        if screen_handles is not None:
+            specs.append(screen_handles)
 
         if self._keyboard_visible:
             keyboard_width = float(self._keyboard_width)
