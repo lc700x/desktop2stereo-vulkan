@@ -6,17 +6,20 @@ vec4 screen_light_curtain(
     float t = min(distance_to_edge.x, distance_to_edge.y);
     if (t >= 1.0) return vec4(sharp_color, 1.0);
 
-    // Sample inside the visible image. Exact edge texels can be black bars,
-    // capture borders, or rounded window corners.
-    vec2 inset = band * mix(0.6, 1.35, 1.0 - clamp(t, 0.0, 1.0));
-    vec2 center = crop.xy + clamp(uv, inset, vec2(1.0) - inset) * crop.zw;
-    // Keep the taps local to avoid repeating text or sharp lines in the fade.
-    vec2 spread = min(band * crop.zw * 0.21, vec2(4.0) / vec2(textureSize(image, 0)));
-    vec3 blurred = textureLod(image, center, 0.0).rgb * 0.50;
-    blurred += textureLod(image, center + spread, 0.0).rgb * 0.125;
-    blurred += textureLod(image, center - spread, 0.0).rgb * 0.125;
-    blurred += textureLod(image, center + vec2(spread.x, -spread.y), 0.0).rgb * 0.125;
-    blurred += textureLod(image, center + vec2(-spread.x, spread.y), 0.0).rgb * 0.125;
+    if (t <= 0.0) return vec4(sharp_color, 0.0);
+
+    // Blur at the original image coordinate. Shifting taps inward repeated
+    // features around the edges (for example, a second copy of the taskbar).
+    vec2 half_texel = 0.5 / vec2(textureSize(image, 0));
+    vec2 first = crop.xy + half_texel;
+    vec2 last = max(first, crop.xy + crop.zw - half_texel);
+    vec2 center = crop.xy + uv * crop.zw;
+    vec2 spread = min(band * crop.zw * 0.16, 6.0 * half_texel);
+    vec3 blurred = textureLod(image, clamp(center, first, last), 0.0).rgb * 0.50;
+    blurred += textureLod(image, clamp(center + spread, first, last), 0.0).rgb * 0.125;
+    blurred += textureLod(image, clamp(center - spread, first, last), 0.0).rgb * 0.125;
+    blurred += textureLod(image, clamp(center + vec2(spread.x, -spread.y), first, last), 0.0).rgb * 0.125;
+    blurred += textureLod(image, clamp(center + vec2(-spread.x, spread.y), first, last), 0.0).rgb * 0.125;
 
     float core = smoothstep(0.10, 1.0, t);
     float luminance = dot(blurred, vec3(0.2126, 0.7152, 0.0722));

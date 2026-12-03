@@ -164,9 +164,9 @@ def test_glow_shader_and_spirv_are_checked_in_together() -> None:
     assert "vec4 source_crop;" in source
     assert "detect_letterbox_crop" in source
     assert "vec2 grid = vec2(8.0, 6.0);" in source
-    assert "float edge_band_pixels = clamp(" in source
-    assert "/ 270.0)" in source
-    assert "4.0, 16.0" in source
+    assert "visible_size = crop_size * source_size" in source
+    assert "min(visible_size.x, visible_size.y)" in source
+    assert "edge_center_pixels = edge_band_pixels * 0.68" in source
     assert "if (region.x < 0.5)" in source
     assert "region.x > grid.x - 1.5" in source
     assert "if (region.y < 0.5)" in source

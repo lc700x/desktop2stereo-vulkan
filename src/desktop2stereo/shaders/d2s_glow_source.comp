@@ -224,36 +224,36 @@ void main() {
     vec2 footprint = max(base_footprint, vec2(max(params.prefilter_scale, 1.0)));
 
     // Surround uses one average color for each 8 x 6 screen-edge segment. Keep
-    // the 320 x 180 external image so the zero-copy ABI remains unchanged, but
-    // sample the outer row / column from a narrow inward pixel band instead of
-    // averaging an entire 1/8 x 1/6 screen block. Scale the band with source
-    // resolution: about 4 px at 1080p, 8 px at 4K and 16 px at 8K.
+    // the 320 x 180 external image and the existing tap count. Read a band
+    // just inside the crop: the outermost pixels are often black padding,
+    // window trim or a taskbar, not a representative lighting colour.
     if (params.surround_region_average != 0u) {
         vec2 grid = vec2(8.0, 6.0);
         vec2 region = floor(clamp(output_uv, vec2(0.0), vec2(0.999999)) * grid);
         vec2 region_uv = (region + vec2(0.5)) / grid;
         source_uv = crop_minimum + vec2(region_uv.x, 1.0 - region_uv.y) * crop_size;
-        source_center = source_uv * vec2(params.source_width, params.source_height);
-        footprint = crop_size * vec2(params.source_width, params.source_height) / grid;
+        vec2 source_size = vec2(params.source_width, params.source_height);
+        vec2 visible_size = crop_size * source_size;
+        source_center = source_uv * source_size;
+        footprint = visible_size / grid;
 
-        float edge_band_pixels = clamp(
-                round(float(min(params.source_width, params.source_height)) / 270.0),
-                4.0, 16.0);
+        float edge_band_pixels = max(1.0, 0.075 * min(visible_size.x, visible_size.y));
+        float edge_center_pixels = edge_band_pixels * 0.68;
         if (region.x < 0.5) {
-            source_center.x = crop_minimum.x * float(params.source_width) + edge_band_pixels * 0.5;
+            source_center.x = crop_minimum.x * source_size.x + edge_center_pixels;
             footprint.x = edge_band_pixels;
         } else if (region.x > grid.x - 1.5) {
-            source_center.x = (crop_minimum.x + crop_size.x) * float(params.source_width) - edge_band_pixels * 0.5;
+            source_center.x = (crop_minimum.x + crop_size.x) * source_size.x - edge_center_pixels;
             footprint.x = edge_band_pixels;
         }
         // output_uv is top-left based while the external Glow image follows
         // Filament's bottom-left convention, so the first output row samples
         // the source's bottom edge and the last row samples its top edge.
         if (region.y < 0.5) {
-            source_center.y = (crop_minimum.y + crop_size.y) * float(params.source_height) - edge_band_pixels * 0.5;
+            source_center.y = (crop_minimum.y + crop_size.y) * source_size.y - edge_center_pixels;
             footprint.y = edge_band_pixels;
         } else if (region.y > grid.y - 1.5) {
-            source_center.y = crop_minimum.y * float(params.source_height) + edge_band_pixels * 0.5;
+            source_center.y = crop_minimum.y * source_size.y + edge_center_pixels;
             footprint.y = edge_band_pixels;
         }
     }

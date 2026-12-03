@@ -106,18 +106,19 @@ void screen_glow() {
 void veil_glow() {
     vec2 uv = clamp(texture_uv, vec2(0.0), vec2(1.0));
     float depth = clamp(effect_uv.x, 0.0, 1.0);
-    float thickness = 3.0;
-    float beam = exp(-depth / 0.34);
-    beam = pow(max(beam, 0.0), 1.0 / thickness);
+    float beam = 1.0 - smoothstep(0.0, 1.0, depth);
     float inset = 0.02;
     float edge_distance = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
     float edge = 1.0 - smoothstep(inset, inset * 4.0, edge_distance);
     vec2 sample_uv = uv;
-    vec3 source = textureLod(glow_texture, sample_uv, 0.0).rgb;
+    // Low-frequency screen colour, not a stretched repeat of the picture.
+    vec3 source = sample_region_average(mix(sample_uv, vec2(0.5), 0.12));
     float alpha = edge * beam * state.veil.y * state.veil.x * state.glow.z;
     if (alpha <= 0.002) discard;
     alpha = min(alpha, 1.0);
-    output_color = vec4(source * alpha, 1.0);
+    // The ONE / ONE_MINUS_SRC_ALPHA pipeline expects premultiplied alpha.
+    // Writing opaque alpha here painted black where the veil was only faint.
+    output_color = vec4(source * alpha, alpha);
 }
 
 void surround_glow() {
@@ -126,8 +127,12 @@ void surround_glow() {
         * (1.0 - smoothstep(0.88, 1.0, radial_distance));
     float amount = edge_field * state.glow.x * state.glow.w * state.veil.y;
     if (amount <= 0.002) discard;
-    vec3 shell_color = sample_region_average(texture_uv);
-    output_color = vec4(shell_color * min(amount, 1.0), 1.0);
+    // Let dark trim borrow a little colour from the same region just inside
+    // the image. The curve lifts dim light without colouring a black source.
+    vec3 shell_color = sample_region_average(mix(texture_uv, vec2(0.5), 0.16));
+    shell_color = mix(shell_color, sqrt(max(shell_color, vec3(0.0))), 0.30);
+    float alpha = min(amount, 1.0);
+    output_color = vec4(shell_color * alpha, alpha);
 }
 
 void main() {
