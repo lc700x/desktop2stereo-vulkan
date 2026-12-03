@@ -109,7 +109,7 @@ from .xr_math import (
     mat4_to_xr_posef,
 )
 from .screen_handles import (
-    HIDE_DELAY_S, ScreenHandleGrab, near_window_perimeter, window_handle_at, window_handles_rgba,
+    HIDE_DELAY_S, MOVE_HANDLE, ScreenHandleGrab, near_window_perimeter, window_handle_at, window_handles_rgba,
 )
 from .screen_crop import (
     CROP_SIDES, crop_handle_at, crop_handles_rgba, crop_margin_steps, crop_percent, drag_crop_edges,
@@ -3483,6 +3483,7 @@ class OpenXrVulkanPresenter(
                 flush=True,
             )
         elif action == "toggle_keyboard":
+            self._clear_screen_window_handles()
             self._keyboard_visible = not self._keyboard_visible
             self._keyboard_position_offset[:] = 0.0
             self._keyboard_grab_anchor = None
@@ -3914,21 +3915,20 @@ class OpenXrVulkanPresenter(
         # Tool quads rebuild their RGBA payload from the current state each XR tick.
         return None
 
-    def _keyboard_pose_mat4(self) -> np.ndarray:
+    def _keyboard_base_position(self, screen_pose: np.ndarray) -> np.ndarray:
         _position, _screen_width, screen_height, _rotation = self._filament_screen or (
             (0.0, 1.2, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0)
         )
-        screen_pose = self._filament_screen_pose_mat4()
         local_position = np.asarray(
             (0.0, -float(screen_height) / 2.0 - float(screen_height) * 0.15
              - float(self._keyboard_height) / 2.0, 0.0),
             dtype=np.float64,
         )
-        keyboard_position = (
-            screen_pose[:3, 3]
-            + screen_pose[:3, :3] @ local_position
-            + self._keyboard_position_offset
-        )
+        return screen_pose[:3, 3] + screen_pose[:3, :3] @ local_position
+
+    def _keyboard_pose_mat4(self) -> np.ndarray:
+        screen_pose = self._filament_screen_pose_mat4()
+        keyboard_position = self._keyboard_base_position(screen_pose) + self._keyboard_position_offset
         # The legacy keyboard is independently head-facing. Do not inherit a
         # room/profile screen rotation when that rotation is not head-facing.
         head = self._head_position_w
@@ -3965,20 +3965,26 @@ class OpenXrVulkanPresenter(
             _rgba, self._keyboard_keys = build_keyboard_rgba(
                 self._kb_show_shifted, self._keyboard_width, self._keyboard_height
             )
-        pose = self._keyboard_pose_mat4()
-        normal = pose[:3, 2]
-        denominator = float(np.dot(normal, direction))
-        if abs(denominator) < 1e-6:
+        hit = self._keyboard_ray_local(origin, direction, self._keyboard_pose_mat4())
+        if hit is None:
             return None, None
-        distance = float(np.dot(normal, pose[:3, 3] - origin) / denominator)
-        if distance <= 0.0:
-            return None, None
-        hit = np.asarray(origin, dtype=np.float64) + np.asarray(direction, dtype=np.float64) * distance
-        local = np.linalg.inv(pose) @ np.append(hit, 1.0)
-        x, y = float(local[0]), float(local[1])
+        _, x, y = hit
         if abs(x) > self._keyboard_width / 2.0 or abs(y) > self._keyboard_height / 2.0:
             return None, None
         return x, y
+
+    @staticmethod
+    def _keyboard_ray_local(origin, direction, pose) -> tuple[float, float, float] | None:
+        normal = pose[:3, 2]
+        denominator = float(np.dot(normal, direction))
+        if abs(denominator) < 1e-6:
+            return None
+        delta = np.asarray(origin, dtype=np.float64) - pose[:3, 3]
+        distance = -float(np.dot(normal, delta) / denominator)
+        if not math.isfinite(distance) or distance <= 0.0:
+            return None
+        local = (delta + np.asarray(direction, dtype=np.float64) * distance) @ pose[:3, :2]
+        return distance, float(local[0]), float(local[1])
 
     def _controller_interaction_ray(self, hand):
         """Return the legacy-calibrated ray used by the visible laser."""
@@ -4019,6 +4025,7 @@ class OpenXrVulkanPresenter(
         )
         if (
             has_smoothed_ray and not self._settings_menu.visible and not self._screen_crop_editing
+            and not self._keyboard_visible
             and not self._window_handle_hover and self._window_handle_grab is None
         ):
             # The smoothed ray may leave the finite screen by a small amount
@@ -4300,31 +4307,8 @@ class OpenXrVulkanPresenter(
         self._filament_screen = (tuple(float(value) for value in position), width, height, pose_rotation)
 
     def _set_keyboard_world_position(self, position) -> None:
-        _screen_position, _width, screen_height, _rotation = self._effective_filament_screen() or (
-            (0.0, 1.2, -2.0),
-            2.4,
-            1.35,
-            (0.0, 0.0, 0.0),
-        )
-        # Keep the legacy absolute-position setter compatible with the new
-        # screen-relative keyboard anchor.  The caller-provided world
-        # position is converted to an offset from the current anchor, so the
-        # next pose evaluation reproduces it exactly.
-        local_position = np.asarray(
-            (
-                0.0,
-                -float(screen_height) / 2.0
-                - float(screen_height) * 0.15
-                - float(self._keyboard_height) / 2.0,
-                0.0,
-            ),
-            dtype=np.float64,
-        )
-        base_position = self._filament_screen_pose_mat4()[:3, 3] + (
-            self._filament_screen_pose_mat4()[:3, :3] @ local_position
-        )
         self._keyboard_position_offset = (
-            np.asarray(position, dtype=np.float64) - base_position
+            np.asarray(position, dtype=np.float64) - self._keyboard_base_position(self._filament_screen_pose_mat4())
         )
 
     @staticmethod
@@ -5019,15 +5003,21 @@ class OpenXrVulkanPresenter(
     def _clear_screen_window_handles(self) -> None:
         self._window_handles_until = 0.0
         self._window_handle_hover = ()
-        if self._window_handle_grab is not None:
+        grab = self._window_handle_grab
+        if grab is not None:
             self._window_handle_grab = None
             self._window_handles_wait_for_release = True
-            self._persist_screen_state(force=True)
+            if grab.keyboard:
+                if grab.screen[1] != self._keyboard_width:
+                    self._keyboard_keys = []
+            else:
+                self._persist_screen_state(force=True)
 
     def _handle_screen_window_input(self, *, allow_hover: bool) -> bool:
+        keyboard = self._keyboard_visible
         previous = self._window_handle_buttons
         controls = ("trigger", "grip")
-        press = (SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD, 0.58)
+        press = (self._TRIGGER_PRESS_THRESHOLD if keyboard else SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD, 0.58)
         release = (SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD, 0.40)
         buttons = tuple(
             tuple(
@@ -5038,14 +5028,15 @@ class OpenXrVulkanPresenter(
             for hand in (0, 1)
         )
         self._window_handle_buttons = buttons
-        screen = self._effective_filament_screen()
+        screen = None if keyboard else self._effective_filament_screen()
+        grab = self._window_handle_grab
         available = (
-            screen is not None and allow_hover and not self._screen_crop_editing
-            and not self._settings_menu.visible and not self._keyboard_visible
+            (not self._tool_quads_disabled() if keyboard else screen is not None)
+            and allow_hover and not self._screen_crop_editing and not self._settings_menu.visible
             and not self._controller_input_disabled and not self._crop_wait_for_release
             and not self._tool_quads_dead and not _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
         )
-        if not available:
+        if not available or (grab is not None and grab.keyboard != keyboard):
             self._clear_screen_window_handles()
         if self._window_handles_wait_for_release:
             if not any(any(pair) for pair in buttons):
@@ -5065,11 +5056,25 @@ class OpenXrVulkanPresenter(
                     self._window_handles_until = self._frame_now + HIDE_DELAY_S
                 return True
             head = np.asarray(self._head_position_w if self._head_position_w is not None else (0.0, 0.0, 0.0))
-            self._filament_screen = grab.apply(origin, direction, head)
+            result = grab.apply(origin, direction, head)
+            if grab.keyboard:
+                position, width, _, _ = result
+                if grab.handle != MOVE_HANDLE:
+                    self._keyboard_width = max(0.3, min(4.0, width))
+                    self._keyboard_height = self._keyboard_width * _KB_TEX_H / float(_KB_TEX_W)
+                self._set_keyboard_world_position(position)
+            else:
+                self._filament_screen = result
             self._window_handles_until = self._frame_now + HIDE_DELAY_S
             return True
 
-        margins = self._screen_crop_handle_margins(screen)
+        if keyboard:
+            basis = self._keyboard_pose_mat4()
+            width, height = self._keyboard_width, self._keyboard_height
+            panel = (basis[:3, 3].copy(), width, height, ())
+        else:
+            panel = self._filament_screen
+        margins = self._screen_crop_handle_margins(panel if keyboard else screen)
         next_hover = ()
         for hand, aim in enumerate((self._aim_mat_l, self._aim_mat_r)):
             if aim is None:
@@ -5077,7 +5082,14 @@ class OpenXrVulkanPresenter(
             origin, direction = self._controller_interaction_ray(hand)
             if origin is None or direction is None:
                 continue
-            hit = self._screen_ray_hit(aim, origin, direction, unbounded=True)
+            if keyboard:
+                local = self._keyboard_ray_local(origin, direction, basis)
+                if local is None:
+                    continue
+                reach, x, y = local
+                hit = (x / width + 0.5, y / height + 0.5)
+            else:
+                hit = self._screen_ray_hit(aim, origin, direction, unbounded=True)
             if hit is None or not near_window_perimeter(*hit, margins):
                 continue
             self._window_handles_until = self._frame_now + HIDE_DELAY_S
@@ -5090,23 +5102,27 @@ class OpenXrVulkanPresenter(
             ) if down and not was_down), None)
             if control is None:
                 continue
-            world_hit = self._screen_uv_to_world(*hit)
-            if world_hit is None:
-                continue
-            reach = float(np.dot(world_hit - origin, direction))
+            if not keyboard:
+                world_hit = self._screen_uv_to_world(*hit)
+                if world_hit is None:
+                    continue
+                reach = float(np.dot(world_hit - origin, direction))
             if not math.isfinite(reach) or reach < 0.03:
                 continue
-            _position, width, height, rotation = screen
-            basis = euler_to_mat4(*(math.radians(value) for value in rotation))
+            if not keyboard:
+                _position, width, height, rotation = screen
+                basis = euler_to_mat4(*(math.radians(value) for value in rotation))
             axis = (
                 basis[:3, 0] * (width * 0.5 * ((2 in handle) - (0 in handle)))
                 + basis[:3, 1] * (height * 0.5 * ((1 in handle) - (3 in handle)))
             )
             self._window_handle_grab = ScreenHandleGrab(
-                hand, control, handle, self._filament_screen, origin.copy(), direction.copy(), reach, axis,
+                hand, control, handle, panel, origin.copy(), direction.copy(), reach, axis, keyboard=keyboard,
             )
             self._window_handle_hover = handle
             self._reset_controller_interaction_state(desktop_only=True)
+            if keyboard:
+                self._kb_hover_l = self._kb_hover_r = None
             self._pulse_haptic("/user/hand/left" if hand == 0 else "/user/hand/right")
             return True
         self._window_handle_hover = next_hover
@@ -17006,6 +17022,27 @@ class OpenXrVulkanPresenter(
             (width * (1.0 + 2.0 * pad_x), overlay_height), rotation,
         )
 
+    def _keyboard_exterior_handle_spec(self, pose: np.ndarray) -> tuple | None:
+        grab = self._window_handle_grab
+        if (
+            not self._keyboard_visible or self._settings_menu.visible or self._screen_crop_editing
+            or self._controller_input_disabled
+            or self._tool_quads_dead or self._tool_quads_disabled() or self._window_handles_wait_for_release
+            or (grab is None and not 0.0 < self._frame_now <= self._window_handles_until)
+            or (grab is not None and not grab.keyboard)
+        ):
+            return None
+        width, height = self._keyboard_width, self._keyboard_height
+        margins = self._screen_crop_handle_margins((pose[:3, 3], width, height, ()))
+        pad_x, pad_y = (step / 64.0 for step in margins)
+        highlighted = grab.handle if grab is not None else self._window_handle_hover
+        texture = window_handles_rgba(margins, highlighted, grab is not None, aspect_steps=round(32.0 * width / height))
+        overlay = pose.copy()
+        overlay[:3, 3] += pose[:3, 2] * 0.008 - pose[:3, 1] * (height * pad_y * 0.5)
+        position, quaternion = self._overlay_pose_from_matrix(overlay)
+        # Keyboard, window and crop handles are exclusive; reuse the small swapchain.
+        return ("screen_crop_handles", texture, position, (width * (1 + 2 * pad_x), height * (1 + 3 * pad_y)), quaternion)
+
     def _render_tool_quad_layers(
         self, output_frame: VulkanStereoOutputFrame | None = None
     ) -> list[Any]:
@@ -17071,11 +17108,18 @@ class OpenXrVulkanPresenter(
                 hover_indices, held_indices, locked_indices,
             )
             rgba = self._tool_quad_texture_cache.get("keyboard")
-            if rgba is None or self._tool_quad_texture_keys.get("keyboard") != keyboard_cache_key:
+            grab = self._window_handle_grab
+            resizing = grab is not None and grab.keyboard and grab.handle != MOVE_HANDLE
+            old_key = self._tool_quad_texture_keys.get("keyboard")
+            if resizing and old_key is not None:
+                # The texture is independent of metres. Keep it resident during
+                # resize; refresh key hit rectangles once controller input resumes.
+                keyboard_cache_key = (keyboard_cache_key[0], *old_key[1:3], *keyboard_cache_key[3:])
+            if rgba is None or old_key != keyboard_cache_key or not self._keyboard_keys:
                 rgba, self._keyboard_keys = build_keyboard_rgba(
                     self._kb_show_shifted,
-                    keyboard_width,
-                    keyboard_height,
+                    keyboard_cache_key[1],
+                    keyboard_cache_key[2],
                     hover_indices=hover_indices,
                     held_indices=held_indices,
                     locked_indices=locked_indices,
@@ -17092,6 +17136,9 @@ class OpenXrVulkanPresenter(
                     (keyboard_width, keyboard_height), keyboard_quaternion,
                 )
             )
+            keyboard_handles = self._keyboard_exterior_handle_spec(keyboard_pose)
+            if keyboard_handles is not None:
+                specs.append(keyboard_handles)
 
         head = np.asarray(
             self._head_position_w if self._head_position_w is not None else (0, 0, 0),
@@ -18193,7 +18240,8 @@ class OpenXrVulkanPresenter(
         position, size, rotation, *, key: str | None = None,
         sub_image_rect: tuple[int, int, int, int] | None = None,
     ):
-        if key == "screen_crop_handles" and self._screen_curved:
+        # Keyboard poses carry a quaternion; only screen handles follow the cylinder.
+        if key == "screen_crop_handles" and self._screen_curved and len(rotation) == 3:
             cylinder = self._screen_fps_cylinder_layer(
                 entry, width, height, position, size, exterior=True, sub_image_rect=sub_image_rect,
             )

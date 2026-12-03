@@ -101,3 +101,65 @@ def test_meta_style_marks_leave_panel_and_edge_midpoints_clear():
     assert not alpha[70:115, 345:].any()
     assert alpha[192:204, 168:216].max() > 128
     assert not alpha[192:204, :120].any()
+
+
+@pytest.mark.parametrize(("handle", "uv", "control"), [
+    (MOVE_HANDLE, (0.5, -0.13), "trigger"), ((2, 1), (1.05, 1.05), "grip"),
+])
+def test_keyboard_handles_capture_only_exterior_and_manipulate_keyboard(monkeypatch, handle, uv, control):
+    presenter = OpenXrVulkanPresenter()
+    screen = ((0.0, 1.4, -2.0), 2.4, 1.35, (12.0, -6.0, 0.0))
+    presenter._filament_screen = screen
+    presenter._set_manual_crop_edges((10.0, 4.0, 0.0, 8.0))
+    presenter._screen_curved = True
+    presenter._dispatch_controller_shortcut("toggle_keyboard")
+    presenter._aim_mat_r = np.eye(4)
+    presenter._frame_now = 1.0
+    pose = presenter._keyboard_pose_mat4()
+    width, height = presenter._keyboard_width, presenter._keyboard_height
+    basis = pose[:3, :3]
+    center = pose[:3, 3]
+    origin, direction = center + 2.0 * basis[:, 2], -basis[:, 2]
+    inputs = {}
+    resets = []
+    monkeypatch.setattr(presenter, "_controller_input", lambda hand: inputs if hand else {})
+    monkeypatch.setattr(presenter, "_controller_interaction_ray", lambda _: (origin.copy(), direction.copy()))
+    monkeypatch.setattr(presenter, "_reset_controller_interaction_state", lambda **kw: resets.append(kw))
+    monkeypatch.setattr(presenter, "_screen_ray_hit", lambda *a, **kw: pytest.fail("uses the keyboard plane"))
+    monkeypatch.setattr(presenter, "_persist_screen_state", lambda **kw: pytest.fail("keyboard must not persist screen"))
+
+    inputs[control] = 0.82
+    assert not presenter._handle_screen_window_input(allow_hover=True)  # ordinary key presses pass through
+    assert presenter._keyboard_exterior_handle_spec(pose) is None
+    assert presenter._keyboard_plane_hit(origin, direction) == pytest.approx((0.0, 0.0), abs=1e-6)
+    inputs[control] = 0.0
+    origin += basis @ np.array(((uv[0] - 0.5) * width, (uv[1] - 0.5) * height, 0.0))
+    assert not presenter._handle_screen_window_input(allow_hover=True)
+    spec = presenter._keyboard_exterior_handle_spec(pose)
+    assert spec is not None and len(spec[4]) == 4  # stays planar even on a curved screen
+    assert presenter._screen_exterior_handle_spec() is None
+    assert presenter._window_handle_hover == handle
+
+    inputs[control] = 0.82
+    assert presenter._handle_screen_window_input(allow_hover=True)
+    assert presenter._window_handle_grab.keyboard
+    assert resets == [{"desktop_only": True}]
+    delta = basis @ np.array((0.25, 0.12, -0.30))
+    origin += delta
+    assert presenter._handle_screen_window_input(allow_hover=True)
+    if handle == MOVE_HANDLE:
+        assert presenter._keyboard_pose_mat4()[:3, 3] == pytest.approx(center + delta)
+        assert presenter._keyboard_width == width
+    else:
+        assert presenter._keyboard_pose_mat4()[:3, 3] == pytest.approx(center)
+        assert presenter._keyboard_width > width
+        assert presenter._keyboard_height / presenter._keyboard_width == pytest.approx(height / width)
+    assert presenter._filament_screen == screen
+
+    inputs[control] = 0.0
+    assert presenter._handle_screen_window_input(allow_hover=True)
+    assert presenter._handle_screen_window_input(allow_hover=True)  # release can't click through
+    assert presenter._window_handle_grab is None
+    presenter._set_screen_crop_editing(True)
+    assert presenter._keyboard_exterior_handle_spec(pose) is None
+    assert presenter._screen_exterior_handle_spec() is not None

@@ -45,6 +45,7 @@ class ScreenHandleGrab:
     direction: np.ndarray
     reach: float
     resize_axis: np.ndarray
+    keyboard: bool = False
 
     def apply(self, origin: np.ndarray, direction: np.ndarray, head: np.ndarray) -> tuple:
         position, width, height, rotation = self.screen
