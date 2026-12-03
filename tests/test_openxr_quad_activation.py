@@ -107,3 +107,38 @@ def test_quad_only_preview_uses_the_source_still_visible_in_the_headset() -> Non
     presenter._submit_quad_only_preview(views, skipped)
 
     assert submitted == [((displayed, None, views, 0), {"screen_in_projection": False})]
+
+
+def test_quad_keeps_sampled_extent_when_screen_temporarily_leaves_view() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._can_use_screen_quad_reprojection = lambda _frame: True
+    presenter._screen_quad_sampled_texture_requested = True
+    presenter._screen_quad_texture_extent = (3072, 1728)
+    presenter._screen_quad_sampling_mode = "downsample_lanczos_rcas"
+    presenter._active_screen_sampling_plan = SimpleNamespace(quality_size=None)
+    presenter._quad_swapchains = [SimpleNamespace(handle=eye, resources=[object()]) for eye in (0, 1)]
+    presenter.xr = SimpleNamespace(
+        acquire_swapchain_image=lambda _handle: 0,
+        wait_swapchain_image=lambda *_args: None,
+        release_swapchain_image=lambda _handle: None,
+        SwapchainImageWaitInfo=lambda **kwargs: kwargs,
+        INFINITE_DURATION=1,
+    )
+    ensured = []
+    presenter._ensure_quad_swapchains = lambda width, height, **_kwargs: ensured.append((width, height))
+    presenter._build_screen_quad_layers = lambda: ([object(), object()], ["Quad", "Quad"])
+    presenter._vulkan_projection_screen_pass = SimpleNamespace(
+        target_format=43,
+        supports_stereo_quality_image=lambda *_args, **_kwargs: True,
+        try_submit_stereo_quality_image=lambda *_args, **_kwargs: 7,
+    )
+    image = SimpleNamespace(width=3840, height=2160)
+    frame = VulkanStereoOutputFrame(
+        frame_id=1, timestamp=0.0, left_eye=image, right_eye=image,
+        metadata={"_vulkan_source_prepare_for_sampling": lambda *_args: None},
+    )
+
+    presenter._render_screen_quad_reprojection(frame)
+
+    assert ensured == [(3072, 1728)]
+    assert frame.metadata["_vulkan_consumer_release_timeline"] == 7

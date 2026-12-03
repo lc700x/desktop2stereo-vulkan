@@ -16188,10 +16188,16 @@ class OpenXrVulkanPresenter(
             if projection_pass is not None
             else None
         )
+        # A transient off-screen footprint has no quality_size. Keep using
+        # the published sampled texture when the headset turns away and back.
+        has_sampled_extent = (
+            self._screen_quad_texture_extent is not None
+            and self._screen_quad_sampling_mode != "full_source"
+        )
         sampled_texture = bool(
             self._screen_quad_sampled_texture_requested
             and not self._screen_quad_full_source_requested
-            and quality_size is not None
+            and (quality_size is not None or has_sampled_extent)
             and projection_pass is not None
         )
         if sampled_texture:

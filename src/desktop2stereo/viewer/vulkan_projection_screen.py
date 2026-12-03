@@ -2705,6 +2705,13 @@ class VulkanProjectionScreenPass:
             )
             & ~1,
         )
+        # The Quad copy has no scale, crop or color conversion at this extent.
+        # Let RCAS write straight into the acquired eye images in that case.
+        direct_quad = final_copy and use_rcas and all(
+            (int(item["target"].width), int(item["target"].height)) == (quality_width, quality_height)
+            and item.get("target_rect") in (None, (0, 0, quality_width, quality_height))
+            for item in draws
+        )
         if self._quality_chain_oom_active:
             return None
         if (self._max_quality_pixels > 0
@@ -2722,12 +2729,13 @@ class VulkanProjectionScreenPass:
         in_use.extend(self.quality_descriptor_timelines[index] for index in descriptor_indices)
         if any(int(value) > int(completed) for value in in_use):
             return None
-        if key not in self.quality_images or key not in self.mip_images:
+        if (self.quality_images and key not in self.quality_images) or (
+            self.mip_images and key not in self.mip_images
+        ):
             # The projected footprint can move by a few pixels every frame.
             # Keep one completed extent alive instead of accumulating a full
             # pair of six-image eye/slot caches for every jittered extent.
-            if self.quality_images or self.mip_images:
-                self._close_quality_image_cache()
+            self._close_quality_image_cache()
         quality_images = self.quality_images.get(key)
         if quality_images is None:
             created_quality_images: list[VulkanTransientImage] = []
@@ -2749,7 +2757,7 @@ class VulkanProjectionScreenPass:
             quality_images = created_quality_images
             self.quality_images[key] = quality_images
         mip_images = self.mip_images.get(key)
-        if mip_images is None:
+        if mip_images is None and not direct_quad:
             # The quality pass already converts to the projected screen
             # footprint and RCAS follows that conversion. A second mip chain
             # would only blur the final sample; native-mip mode owns mipmaps.
@@ -2784,7 +2792,10 @@ class VulkanProjectionScreenPass:
         for item, descriptor_index in zip(draws, descriptor_indices):
             eye_index = int(item["eye_index"])
             quality = quality_images[eye_index * self._QUALITY_SLOT_COUNT + frame_slot].resource
-            mip = mip_images[eye_index * self._QUALITY_SLOT_COUNT + frame_slot].resource
+            mip = (
+                item["target"] if direct_quad
+                else mip_images[eye_index * self._QUALITY_SLOT_COUNT + frame_slot].resource
+            )
             if quality is None or mip is None:
                 return None
             quality_draws.append(self._prepare_quality_draw(
@@ -2811,6 +2822,8 @@ class VulkanProjectionScreenPass:
                         descriptor_sets=self.rcas_descriptor_sets,
                     )
                 )
+            if direct_quad:
+                continue
             if final_copy:
                 # Quad layers need a finished, quality-filtered image rather
                 # than the projection geometry pass.  Use the dedicated copy
@@ -2866,6 +2879,8 @@ class VulkanProjectionScreenPass:
                     self._record_rcas_draw(command_buffer, mip_draw)
                 else:
                     self._record_copy_draw(command_buffer, mip_draw)
+                if direct_quad:
+                    continue
                 # With one mip level this is only the color-attachment to
                 # shader-read barrier; no mip generation is performed.
                 self._record_generate_mips(
@@ -2904,14 +2919,19 @@ class VulkanProjectionScreenPass:
             self._image_barrier_template_misses - image_barrier_template_misses
         )
         self.last_submit_profile = submit_profile
-        if use_rcas:
+        if direct_quad:
+            for quality, rcas in zip(quality_draws, rcas_draws, strict=True):
+                self._complete_rcas_draw(rcas, timeline)
+                self.quality_descriptor_timelines[quality["descriptor_index"]] = int(timeline)
+        elif use_rcas:
             for quality, rcas, screen in zip(quality_draws, rcas_draws, screen_draws):
                 self._complete_quality_mip_draw(quality, rcas, screen, timeline)
         else:
             for quality, copy_draw, screen in zip(quality_draws, rcas_draws, screen_draws):
                 self._complete_quality_mip_draw(quality, copy_draw, screen, timeline)
         self.quality_slot_timelines[frame_slot] = int(timeline)
-        self.mip_slot_timelines[frame_slot] = int(timeline)
+        if not direct_quad:
+            self.mip_slot_timelines[frame_slot] = int(timeline)
         self._last_submit_timeline = int(timeline)
         return int(timeline)
 
