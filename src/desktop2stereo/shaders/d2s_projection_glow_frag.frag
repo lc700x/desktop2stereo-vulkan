@@ -55,16 +55,21 @@ void screen_glow() {
     vec2 centered = texture_uv - vec2(0.5);
     vec2 p = abs(centered) - screen_half;
     float signed_distance = max(p.x, p.y);
-    float inner = min(screen_half.x, screen_half.y) * 0.075;
+    bool soft_screen = state.reserved.x > 0.5;
+    float half_short = min(screen_half.x, screen_half.y);
+    float inner = half_short * (soft_screen ? 0.16 : 0.075);
+    float overlap = soft_screen ? half_short * 0.05 : 0.0;
     bool inner_pass = effect_uv.x >= 0.5;
     if (inner_pass) {
-        if (inner <= 0.0 || signed_distance > 0.0 || signed_distance < -inner) {
+        if (inner <= 0.0 || signed_distance > overlap || signed_distance < -inner) {
             discard;
         }
     } else if (signed_distance <= 0.0) {
         discard;
     }
-    float edge_position = inner_pass ? signed_distance + inner : signed_distance;
+    // The legacy inner and outer meshes met exactly at the silhouette.
+    // Bleed the inner colour through that join when the screen isn't opaque.
+    float edge_position = inner_pass ? (soft_screen ? 0.0 : signed_distance + inner) : signed_distance;
     float glow_inverse_range = max(glow_size.x, glow_size.y) / max(range, 0.0001);
     float edge_t = clamp(edge_position * glow_inverse_range, 0.0, 1.0);
     float amount = pow(max(1.0 - smoothstep(0.0, 1.0, edge_t), 0.0), 0.58);
@@ -72,6 +77,9 @@ void screen_glow() {
         float density = smoothstep(0.0, max(inner, 0.000001), signed_distance + inner);
         density = density * density * (3.0 - 2.0 * density);
         amount *= density;
+        if (overlap > 0.0) {
+            amount *= 1.0 - smoothstep(0.0, overlap, signed_distance);
+        }
     }
     amount *= state.glow.x * state.glow.z * state.veil.y;
     if (amount <= 0.001) discard;

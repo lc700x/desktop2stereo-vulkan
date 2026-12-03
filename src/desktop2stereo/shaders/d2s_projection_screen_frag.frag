@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "d2s_screen_light_curtain.glsl"
 
 layout(constant_id = 0) const bool screen_underlay = false;
 
@@ -213,8 +215,7 @@ void main() {
     vec2 dx = dFdx(texture_uv);
     vec2 dy = dFdy(texture_uv);
     vec2 pixel_width = max(sqrt(dx * dx + dy * dy), vec2(1e-6));
-    float inner_width = mix(0.85, 6.0, crop_state.target_viewport.z);
-    vec2 edge_coverage = smoothstep(vec2(-0.85), vec2(inner_width), edge_distance / pixel_width);
+    vec2 edge_coverage = smoothstep(vec2(-0.85), vec2(0.85), edge_distance / pixel_width);
     float coverage = edge_coverage.x * edge_coverage.y;
     vec4 color = params.center.w < 0.0
         ? vec4(sample_easu(texture_uv), 1.0)
@@ -224,6 +225,17 @@ void main() {
     float opacity = params.size_curve.w < -0.5
         ? clamp(dot(color.rgb, vec3(0.299, 0.587, 0.114)) * 0.35, 0.0, 0.35)
         : 1.0;
+    if (crop_state.target_viewport.z > 0.5 && params.size_curve.w >= -0.5) {
+        vec2 crop_min = crop_min_uv();
+        vec2 crop_span = crop_max_uv() - crop_min;
+        // The two axes share the same world-scale edge width based on panel height.
+        vec2 band = 0.055 * min(params.size_curve.x, params.size_curve.y) / params.size_curve.xy;
+        vec4 curtain = screen_light_curtain(
+            screen_texture, texture_uv, vec4(crop_min, crop_span), band, color.rgb
+        );
+        color.rgb = curtain.rgb;
+        coverage = curtain.a;
+    }
     float alpha = opacity * coverage;
     output_color = vec4(screen_underlay ? color.rgb * alpha : color.rgb, alpha);
 }

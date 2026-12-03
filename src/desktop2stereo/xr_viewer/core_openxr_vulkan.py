@@ -1137,6 +1137,7 @@ class OpenXrVulkanPresenter(
         self._screen_quad_sampling_mode = "full_source"
         self._screen_quad_edge_alpha = False
         self._screen_quad_soft_edges = bool(self.config.screen_edge_softening)
+        self._screen_quad_edge_crop: tuple[float, float, float, float] | None = None
         self._screen_edge_softening = bool(self.config.screen_edge_softening)
         self._last_screen_quad_reprojection_status: tuple[Any, ...] | None = None
         if self._on_breakdown_set_latest is not None:
@@ -10996,7 +10997,7 @@ class OpenXrVulkanPresenter(
                 min(1.0, max(0.0, float(self._veil_alpha))),
                 0.0,
                 0.0,
-                0.0,
+                float(self._screen_edge_softening),
                 0.0,
                 0.0,
                 0.0,
@@ -16710,9 +16711,11 @@ class OpenXrVulkanPresenter(
     ) -> None:
         if not self._can_use_screen_quad_reprojection(frame):
             raise RuntimeError("screen Quad prerequisites are unavailable")
+        edge_crop = self._screen_crop_uv()
         if (
             self._screen_quad_reprojection_frame_id == int(frame.frame_id)
             and self._screen_quad_soft_edges == self._screen_edge_softening
+            and (not self._screen_edge_softening or self._screen_quad_edge_crop == edge_crop)
         ):
             self._reuse_screen_quad_layers()
             return
@@ -16788,8 +16791,9 @@ class OpenXrVulkanPresenter(
                 if sampled_texture:
                     sampling_mode = "native_mip"
 
+        # Negative width selects the colour curtain; positive retains the old AA.
         edge_pixels = (
-            max(2.0, min(12.0, min(width, height) * 0.008))
+            -0.055 * min(width * edge_crop[2], height * edge_crop[3])
             if self._screen_edge_softening else 1.5
         )
         previous_texture_extent = self._screen_quad_texture_extent
@@ -16862,6 +16866,7 @@ class OpenXrVulkanPresenter(
                             .resources[image_index],
                             "target_rect": (0, 0, width, height),
                             "edge_pixels": edge_pixels,
+                            "edge_crop": edge_crop,
                             "eye_index": eye_index,
                             "frame_slot": frame_slot,
                             "wait_semaphore": prepare_source(
@@ -16932,6 +16937,7 @@ class OpenXrVulkanPresenter(
         )
         self._screen_quad_edge_alpha = sampled_texture and not diagnostic
         self._screen_quad_soft_edges = self._screen_edge_softening
+        self._screen_quad_edge_crop = edge_crop
         screen_layers, screen_layer_types = self._build_screen_quad_layers()
         if views is not None and self._screen_quad_glow_requested:
             glow_layers = self._render_screen_quad_glow(

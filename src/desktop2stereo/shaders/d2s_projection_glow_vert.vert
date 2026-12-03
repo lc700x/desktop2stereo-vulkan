@@ -105,7 +105,9 @@ void glow_band_range(
     float uo1 = min(1.0, u1 + uv_glow_range);
     float vo0 = max(0.0, v0 - uv_glow_range);
     float vo1 = min(1.0, v1 + uv_glow_range);
-    float inner_uv = min(screen_half_x, screen_half_y) * 0.075;
+    float half_short = min(screen_half_x, screen_half_y);
+    float inner_overlap = state.reserved.x > 0.5 ? half_short * 0.05 : 0.0;
+    float inner_uv = half_short * (state.reserved.x > 0.5 ? 0.16 : 0.075);
     float u0i = min(0.5, u0 + inner_uv);
     float u1i = max(0.5, u1 - inner_uv);
     float v0i = min(0.5, v0 + inner_uv);
@@ -135,13 +137,13 @@ void glow_band_range(
     } else if (band == 7) {
         s0 = u1; s1 = uo1; t0 = v0; t1 = v1;
     } else if (band == 8) {
-        s0 = u0; s1 = u1; t0 = v0; t1 = v0i;
+        s0 = u0 - inner_overlap; s1 = u1 + inner_overlap; t0 = v0 - inner_overlap; t1 = v0i;
     } else if (band == 9) {
-        s0 = u0; s1 = u1; t0 = v1i; t1 = v1;
+        s0 = u0 - inner_overlap; s1 = u1 + inner_overlap; t0 = v1i; t1 = v1 + inner_overlap;
     } else if (band == 10) {
-        s0 = u0; s1 = u0i; t0 = v0i; t1 = v1i;
+        s0 = u0 - inner_overlap; s1 = u0i; t0 = v0i; t1 = v1i;
     } else {
-        s0 = u1i; s1 = u1; t0 = v0i; t1 = v1i;
+        s0 = u1i; s1 = u1 + inner_overlap; t0 = v0i; t1 = v1i;
     }
 }
 
@@ -254,7 +256,9 @@ void main() {
         float u1 = 0.5 + screen_half_x;
         float v0 = 0.5 - screen_half_y;
         float v1 = 0.5 + screen_half_y;
-        float inner_uv = min(screen_half_x, screen_half_y) * 0.075;
+        float half_short = min(screen_half_x, screen_half_y);
+        float inner_overlap = state.reserved.x > 0.5 ? half_short * 0.05 : 0.0;
+        float inner_uv = half_short * (state.reserved.x > 0.5 ? 0.16 : 0.075);
         float u0i = min(0.5, u0 + inner_uv);
         float u1i = max(0.5, u1 - inner_uv);
         float v0i = min(0.5, v0 + inner_uv);
@@ -277,16 +281,16 @@ void main() {
                 u = high_s ? 1.0 : u1; v = high_t ? v1 : v0;
                 inner_flag = 0.0;
             } else if (quad == 4) {
-                u = high_s ? u1 : u0; v = high_t ? v0i : v0;
+                u = high_s ? u1 + inner_overlap : u0 - inner_overlap; v = high_t ? v0i : v0 - inner_overlap;
                 inner_flag = 1.0;
             } else if (quad == 5) {
-                u = high_s ? u1 : u0; v = high_t ? v1 : v1i;
+                u = high_s ? u1 + inner_overlap : u0 - inner_overlap; v = high_t ? v1 + inner_overlap : v1i;
                 inner_flag = 1.0;
             } else if (quad == 6) {
-                u = high_s ? u0i : u0; v = high_t ? v1i : v0i;
+                u = high_s ? u0i : u0 - inner_overlap; v = high_t ? v1i : v0i;
                 inner_flag = 1.0;
             } else {
-                u = high_s ? u1 : u1i; v = high_t ? v1i : v0i;
+                u = high_s ? u1 + inner_overlap : u1i; v = high_t ? v1i : v0i;
                 inner_flag = 1.0;
             }
             position = glow_band_world(vec2(u, v));

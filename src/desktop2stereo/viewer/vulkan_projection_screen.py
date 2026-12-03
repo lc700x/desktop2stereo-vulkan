@@ -1247,7 +1247,7 @@ class VulkanProjectionScreenPass:
                     vk.VkPushConstantRange(
                         stageFlags=vk.VK_SHADER_STAGE_FRAGMENT_BIT,
                         offset=0,
-                        size=16,
+                        size=32,
                     )
                 ],
             ),
@@ -1340,7 +1340,7 @@ class VulkanProjectionScreenPass:
                 pSetLayouts=[self.descriptor_set_layout],
                 pushConstantRangeCount=1,
                 pPushConstantRanges=[vk.VkPushConstantRange(
-                    stageFlags=vk.VK_SHADER_STAGE_FRAGMENT_BIT, offset=0, size=16,
+                    stageFlags=vk.VK_SHADER_STAGE_FRAGMENT_BIT, offset=0, size=32,
                 )],
             ),
             None,
@@ -2600,6 +2600,7 @@ class VulkanProjectionScreenPass:
                         descriptor_sets=self.descriptor_sets,
                         target_rect=item.get("target_rect"),
                         edge_pixels=float(item.get("edge_pixels", 0.0)),
+                        edge_crop=item.get("edge_crop", (0.0, 0.0, 1.0, 1.0)),
                     )
                 )
             except ValueError:
@@ -2835,6 +2836,7 @@ class VulkanProjectionScreenPass:
                     quality, mip, array_layer=0, eye_index=eye_index,
                     frame_slot=int(item["frame_slot"]), sharpness=self.rcas_sharpness,
                     edge_pixels=float(item.get("edge_pixels", 0.0)) if direct_quad else 0.0,
+                    edge_crop=item.get("edge_crop", (0.0, 0.0, 1.0, 1.0)),
                 )
                 rcas["target_old_layout"] = self.context.image_state(mip.image).layout
                 rcas_draws.append(rcas)
@@ -2866,6 +2868,7 @@ class VulkanProjectionScreenPass:
                     descriptor_sets=self.descriptor_sets,
                     target_rect=item.get("target_rect"),
                     edge_pixels=float(item.get("edge_pixels", 0.0)),
+                    edge_crop=item.get("edge_crop", (0.0, 0.0, 1.0, 1.0)),
                 )
             else:
                 screen_draw = self._prepare_draw(
@@ -3177,6 +3180,7 @@ class VulkanProjectionScreenPass:
         descriptor_sets: list[Any] | None = None,
         target_rect: tuple[int, int, int, int] | None = None,
         edge_pixels: float = 0.0,
+        edge_crop: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
     ) -> dict[str, Any]:
         if self.copy_pipeline is None or self.copy_pipeline_layout is None:
             raise RuntimeError("Vulkan projection mip copy pass is unavailable")
@@ -3224,8 +3228,9 @@ class VulkanProjectionScreenPass:
             "target_old_layout": self.context.image_state(target.image).layout,
             "source_ready_in_submission": bool(source_ready_in_submission),
             "payload": self.vk.ffi.new("char[]", struct.pack(
-                "<4f", float(target.width), float(target.height), edge_pixels, 0.0,
+                "<8f", float(target.width), float(target.height), edge_pixels, 0.0, *edge_crop,
             )),
+            "payload_size": 32,
         }
 
     def _prepare_quality_draw(
@@ -3453,7 +3458,7 @@ class VulkanProjectionScreenPass:
         if "payload" in draw:
             self.vk.vkCmdPushConstants(
                 command_buffer, pipeline_layout, self.vk.VK_SHADER_STAGE_FRAGMENT_BIT,
-                0, 16, draw["payload"],
+                0, draw.get("payload_size", 16), draw["payload"],
             )
         self.vk.vkCmdDraw(command_buffer, 3, 1, 0, 0)
         self.vk.vkCmdEndRenderPass(command_buffer)
@@ -3896,6 +3901,7 @@ class VulkanProjectionScreenPass:
         frame_slot: int,
         sharpness: float,
         edge_pixels: float = 0.0,
+        edge_crop: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
     ) -> dict[str, Any]:
         if self.rcas_pipeline is None or self.rcas_pipeline_layout is None:
             raise RuntimeError("Vulkan projection RCAS pass is unavailable")
@@ -3926,11 +3932,12 @@ class VulkanProjectionScreenPass:
         )
         _view, framebuffer = self._target_view_and_framebuffer(target, array_layer)
         payload = struct.pack(
-            "<4f",
+            "<8f",
             1.0 / float(source.width),
             1.0 / float(source.height),
             float(sharpness),
             edge_pixels,
+            *edge_crop,
         )
         return {
             "source": source,
@@ -3987,7 +3994,7 @@ class VulkanProjectionScreenPass:
         self.vk.vkCmdSetScissor(command_buffer, 0, 1, render_template["scissor"])
         self.vk.vkCmdBindPipeline(command_buffer, self.vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.rcas_pipeline)
         self.vk.vkCmdBindDescriptorSets(command_buffer, self.vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.rcas_pipeline_layout, 0, 1, [draw["descriptor_set"]], 0, None)
-        self.vk.vkCmdPushConstants(command_buffer, self.rcas_pipeline_layout, self.vk.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, draw["payload"])
+        self.vk.vkCmdPushConstants(command_buffer, self.rcas_pipeline_layout, self.vk.VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, draw["payload"])
         self.vk.vkCmdDraw(command_buffer, 3, 1, 0, 0)
         self.vk.vkCmdEndRenderPass(command_buffer)
 
