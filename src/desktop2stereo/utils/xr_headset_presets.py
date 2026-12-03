@@ -49,6 +49,8 @@ XR_HEADSET_PRESETS = (
     # Neo 3's 1832x1920 panel/eye and ~1500x1500 default buffer give a
     # geometric-mean scale of about 1.25.
     XRHeadsetPreset("Pico Neo 3", "vr", "Pico Neo 3", 1.5, 4, 1.25),
+    # PICO lists 3840x3552 per eye, but not a default OpenXR eye buffer.
+    XRHeadsetPreset("Pico Space Pro", "vr", "PICO Space Pro", 1.5, 8),
     XRHeadsetPreset("HTC VIVE XR Elite", "vr", "HTC VIVE XR Elite", 20.0, 4),
     XRHeadsetPreset("HTC VIVE Focus 3 / Vision", "vr", "HTC VIVE Focus 3 / Vision", 1.5, 4),
     XRHeadsetPreset("HTC VIVE Pro / Cosmos", "vr", "HTC VIVE Pro / Cosmos", 1.5, 2),
@@ -89,6 +91,7 @@ _SYSTEM_NAME_PRESETS = (
     (("quest3",), "Meta Quest 3"),
     (("questpro",), "Meta Quest Pro"),
     (("quest2",), "Meta Quest 2"),
+    (("picospacepro",), "Pico Space Pro"),
     (("pico4",), "Pico 4 / 4 Ultra"),
     (("piconeo3",), "Pico Neo 3"),
     (("vivexrelite",), "HTC VIVE XR Elite"),
