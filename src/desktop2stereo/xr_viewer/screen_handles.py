@@ -13,14 +13,19 @@ _BAR_DROP = 0.13
 _BAR_WIDTH = 0.16
 
 
-def window_handle_at(u: float, v: float, margins: tuple[int, int]) -> tuple[int, ...]:
+def window_move_handle_at(u: float, v: float, margins: tuple[int, int]) -> bool:
     pad_x, pad_y = (step / 64.0 for step in margins)
-    if (
+    return (
         -2.0 * pad_y <= v < -0.032
         and abs(v + _BAR_DROP) <= max(0.05, pad_y * 0.5)
         and abs(u - 0.5) <= min(0.45, max(_BAR_WIDTH * 0.75, pad_x * 0.5))
-    ):
+    )
+
+
+def window_handle_at(u: float, v: float, margins: tuple[int, int]) -> tuple[int, ...]:
+    if window_move_handle_at(u, v, margins):
         return MOVE_HANDLE
+    pad_x, pad_y = (step / 64.0 for step in margins)
     x = 0 if -pad_x <= u <= 0.0 else 2 if 1.0 <= u <= 1.0 + pad_x else None
     y = 1 if 1.0 <= v <= 1.0 + pad_y else 3 if -pad_y <= v <= 0.0 else None
     return (x, y) if x is not None and y is not None else ()
@@ -74,13 +79,15 @@ class ScreenHandleGrab:
 @lru_cache(maxsize=40)
 def window_handles_rgba(
     margins: tuple[int, int], active: tuple[int, ...] = (), grabbed: bool = False, *, aspect_steps: int = 57,
+    move_only: bool = False,
 ) -> np.ndarray:
     """Render the Meta Windows resize arcs and display bar."""
-    return exterior_handles_rgba(margins, active, grabbed, aspect_steps=aspect_steps, crop=False)
+    return exterior_handles_rgba(margins, active, grabbed, aspect_steps=aspect_steps, crop=False, move_only=move_only)
 
 
 def exterior_handles_rgba(
     margins: tuple[int, int], active: tuple[int, ...], grabbed: bool, *, aspect_steps: int, crop: bool,
+    move_only: bool = False,
 ) -> np.ndarray:
     """Share the window-handle styling without showing move and crop controls together."""
     # Supersample thin white marks before the atlas is mapped to world space.
@@ -115,7 +122,8 @@ def exterior_handles_rgba(
             xx, yy = x + sign * straight_x, y + sign * straight_y
             draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=color)
 
-    for x_side, x, sx in ((0, px, -1), (2, width - px, 1)):
+    corner_sides = () if move_only else ((0, px, -1), (2, width - px, 1))
+    for x_side, x, sx in corner_sides:
         for y_side, y, sy in ((1, py, -1), (3, py + h, 1)):
             key = (x_side, y_side)
             center = (0.020 if crop else -0.032) * size
@@ -147,7 +155,8 @@ def exterior_handles_rgba(
             rx, ry = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key)
             pill(key, width * 0.5, y, rx, ry, min(0.08 * unit_x, 0.16 * w) - rx, 0.0)
     else:
-        ry = h * (0.008 if active == MOVE_HANDLE else 0.007)
+        active_radius = 0.0095 if move_only and grabbed else 0.008
+        ry = h * (active_radius if active == MOVE_HANDLE else 0.007)
         rx = unit_x * ry / unit_y
         pill(MOVE_HANDLE, width * 0.5, py + h * (1.0 + _BAR_DROP), rx, ry, w * _BAR_WIDTH * 0.5 - rx, 0.0)
     return np.asarray(image.resize((384, 216), Image.Resampling.LANCZOS))

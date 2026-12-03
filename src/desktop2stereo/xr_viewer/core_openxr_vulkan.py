@@ -110,6 +110,7 @@ from .xr_math import (
 )
 from .screen_handles import (
     HIDE_DELAY_S, MOVE_HANDLE, ScreenHandleGrab, near_window_perimeter, window_handle_at, window_handles_rgba,
+    window_move_handle_at,
 )
 from .screen_crop import (
     CROP_SIDES, crop_handle_at, crop_handles_rgba, crop_margin_steps, crop_percent, drag_crop_edges,
@@ -181,6 +182,7 @@ from utils.screen_resolution_policy import (
 
 
 _OPENXR_SLIDER_UPDATE_INTERVAL_SECONDS = 1.0 / 60.0
+_MENU_HANDLE_MARGINS = (8, 8)
 _OPENXR_SETTINGS_SAVE_DEBOUNCE_SECONDS = 0.25
 _OPENXR_MEDIA_STATE_POLL_INTERVAL_SECONDS = 0.1
 _OPENXR_MEDIA_VOLUME_UPDATE_INTERVAL_SECONDS = 0.1
@@ -1579,6 +1581,8 @@ class OpenXrVulkanPresenter(
         self._settings_menu_grab_local_uv: tuple[float, float] | None = None
         self._settings_menu_grab_anchor_w: np.ndarray | None = None
         self._settings_menu_grip_down = [False, False]
+        self._settings_menu_grab_with_trigger = False
+        self._settings_menu_handle_until = 0.0
         self._openxr_render_scale_auto = bool(self.config.render_scale_auto)
         self._openxr_render_scale = max(
             OPENXR_RENDER_SCALE_MIN,
@@ -2513,6 +2517,8 @@ class OpenXrVulkanPresenter(
             if type(exc).__name__ == "SessionNotFocused":
                 self._reset_controller_toggle_timer()
                 self._clear_screen_window_handles()
+                self._reset_settings_menu_grab()
+                self._settings_menu_handle_until = 0.0
             if error != self._last_controller_input_error:
                 self._last_controller_input_error = error
                 if type(exc).__name__ == "SessionNotFocused":
@@ -5555,6 +5561,7 @@ class OpenXrVulkanPresenter(
         if self._head_position_w is None or self._head_model_matrix is None:
             return
         self._reset_settings_menu_grab()
+        self._settings_menu_handle_until = 0.0
         head_basis = np.asarray(self._head_model_matrix[:3, :3], dtype=np.float64)
         right = head_basis[:, 0]
         up = head_basis[:, 1]
@@ -6107,6 +6114,7 @@ class OpenXrVulkanPresenter(
         self._settings_menu_grab_filtered_pose = None
         self._settings_menu_grab_local_uv = None
         self._settings_menu_grab_anchor_w = None
+        self._settings_menu_grab_with_trigger = False
         self._settings_menu_cursor_hits = (None, None)
 
     def _settings_menu_point_world(
@@ -6134,30 +6142,34 @@ class OpenXrVulkanPresenter(
             self._reset_settings_menu_grab()
         for hand in (0, 1):
             pressed = float(inputs[hand].get("grip", 0.0) or 0.0) > 0.5
-            if pressed and not self._settings_menu_grip_down[hand]:
-                self._settings_menu_grip_down[hand] = True
-                if (
-                    self._settings_menu_grab_hand is None
-                    and hits[hand] is not None
-                    and grip_matrices[hand] is not None
-                ):
-                    menu_matrix = self._settings_menu_matrix()
-                    if menu_matrix is not None:
-                        self._settings_menu_grab_hand = hand
-                        self._settings_menu_grab_local_uv = (
-                            float(hits[hand][0]), float(hits[hand][1])
-                        )
-                        self._settings_menu_grab_filtered_pose = np.asarray(
-                            grip_matrices[hand], dtype=np.float64
-                        ).copy()
-                        self._settings_menu_grab_relative = (
-                            np.linalg.inv(np.asarray(grip_matrices[hand], dtype=np.float64))
-                            @ menu_matrix
-                        )
-            elif not pressed and self._settings_menu_grip_down[hand]:
-                self._settings_menu_grip_down[hand] = False
-                if self._settings_menu_grab_hand == hand:
+            new_grip = pressed and not self._settings_menu_grip_down[hand]
+            self._settings_menu_grip_down[hand] = pressed
+            trigger = float(inputs[hand].get("trigger", 0.0) or 0.0)
+            if self._settings_menu_grab_hand == hand:
+                held = (
+                    trigger > SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
+                    if self._settings_menu_grab_with_trigger else pressed
+                )
+                if not held:
                     self._reset_settings_menu_grab()
+                continue
+            hit = hits[hand]
+            if self._settings_menu_grab_hand is not None or hit is None or grip_matrices[hand] is None:
+                continue
+            new_trigger = (
+                hit[1] > 1.0 and trigger >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD
+                and not self._settings_menu_trigger_down[hand] and self._settings_menu.active_hand is None
+            )
+            if not new_grip and not new_trigger:
+                continue
+            menu_matrix = self._settings_menu_matrix()
+            if menu_matrix is not None:
+                grip = np.asarray(grip_matrices[hand], dtype=np.float64)
+                self._settings_menu_grab_hand = hand
+                self._settings_menu_grab_with_trigger = new_trigger and not new_grip
+                self._settings_menu_grab_local_uv = (float(hit[0]), float(hit[1]))
+                self._settings_menu_grab_filtered_pose = grip.copy()
+                self._settings_menu_grab_relative = np.linalg.inv(grip) @ menu_matrix
         hand = self._settings_menu_grab_hand
         if (
             hand is not None
@@ -6902,7 +6914,9 @@ class OpenXrVulkanPresenter(
         local = basis4[:3, :3].T @ (world - np.asarray(position))
         u = float(local[0]) / SETTINGS_MENU_WORLD_SIZE[0] + 0.5
         v = 0.5 - float(local[1]) / SETTINGS_MENU_WORLD_SIZE[1]
-        if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
+        if (0.0 <= u <= 1.0 and 0.0 <= v <= 1.0) or (
+            not self._tool_quads_disabled() and window_move_handle_at(u, 1.0 - v, _MENU_HANDLE_MARGINS)
+        ):
             return u, v
         return None
 
@@ -7888,11 +7902,10 @@ class OpenXrVulkanPresenter(
         if not media_slider_active:
             self._refresh_openxr_media_state()
 
-        starting_hits = (self._settings_menu_grab_hand is None)
-        if starting_hits:
+        if self._settings_menu_grab_hand is None:
             grip_hits = (self._settings_menu_ray_hit(0), self._settings_menu_ray_hit(1))
         else:
-            grip_hits = (self._settings_menu_grab_local_uv, None)
+            grip_hits = (None, None)
         self._handle_settings_menu_grip_drag(inputs, grip_hits)
         grab_hand = self._settings_menu_grab_hand
         hits = tuple(
@@ -7902,9 +7915,10 @@ class OpenXrVulkanPresenter(
             for hand in (0, 1)
         )
         self._settings_menu_cursor_hits = hits
+        if any(hit is not None and hit[1] >= 0.94 and abs(hit[0] - 0.5) <= 0.16 for hit in hits):
+            self._settings_menu_handle_until = self._frame_now + HIDE_DELAY_S
         controls_by_hand = tuple(
-            None if hand == grab_hand and float(inputs[hand].get("grip", 0.0) or 0.0) > 0.5
-            or hits[hand] is None
+            None if hand == grab_hand or hits[hand] is None or hits[hand][1] > 1.0
             else self._settings_menu.hit_test(
                 hits[hand], allow_curve=self._settings_menu_allow_curve,
                 show_glow=self._filament_glow_environment_enabled,
@@ -7923,10 +7937,11 @@ class OpenXrVulkanPresenter(
             self._settings_menu.mark_dirty()
         for hand in (0, 1):
             trigger = float(inputs[hand].get("trigger", 0.0) or 0.0)
-            if grab_hand == hand and float(inputs[hand].get("grip", 0.0) or 0.0) > 0.5:
-                self._settings_menu_trigger_down[hand] = (
-                    trigger >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD
-                )
+            if grab_hand == hand:
+                if trigger >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD:
+                    self._settings_menu_trigger_down[hand] = True
+                elif trigger <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD:
+                    self._settings_menu_trigger_down[hand] = False
                 if self._settings_menu.active_hand == hand:
                     self._settings_menu.active_hand = None
                     self._settings_menu.active_key = None
@@ -17034,13 +17049,40 @@ class OpenXrVulkanPresenter(
             return None
         width, height = self._keyboard_width, self._keyboard_height
         margins = self._screen_crop_handle_margins((pose[:3, 3], width, height, ()))
-        pad_x, pad_y = (step / 64.0 for step in margins)
         highlighted = grab.handle if grab is not None else self._window_handle_hover
-        texture = window_handles_rgba(margins, highlighted, grab is not None, aspect_steps=round(32.0 * width / height))
+        return self._flat_window_handles_spec(pose, width, height, margins, highlighted, grab is not None)
+
+    def _settings_menu_handle_spec(self) -> tuple | None:
+        if (
+            not self._settings_menu.visible or self._controller_input_disabled
+            or self._tool_quads_dead or self._tool_quads_disabled()
+        ):
+            return None
+        grab_uv = self._settings_menu_grab_local_uv
+        grabbed = grab_uv is not None and grab_uv[1] > 1.0
+        if not grabbed and not 0.0 < self._frame_now <= self._settings_menu_handle_until:
+            return None
+        pose = self._settings_menu_matrix()
+        if pose is None:
+            return None
+        hovered = any(hit is not None and hit[1] > 1.0 for hit in self._settings_menu_cursor_hits)
+        active = MOVE_HANDLE if grabbed or hovered else ()
+        return self._flat_window_handles_spec(
+            pose, *SETTINGS_MENU_WORLD_SIZE, _MENU_HANDLE_MARGINS, active, grabbed, move_only=True,
+        )
+
+    def _flat_window_handles_spec(
+        self, pose: np.ndarray, width: float, height: float, margins: tuple[int, int],
+        active: tuple[int, ...], grabbed: bool, *, move_only: bool = False,
+    ) -> tuple:
+        pad_x, pad_y = (step / 64.0 for step in margins)
+        texture = window_handles_rgba(
+            margins, active, grabbed, aspect_steps=round(32.0 * width / height), move_only=move_only,
+        )
         overlay = pose.copy()
         overlay[:3, 3] += pose[:3, 2] * 0.008 - pose[:3, 1] * (height * pad_y * 0.5)
         position, quaternion = self._overlay_pose_from_matrix(overlay)
-        # Keyboard, window and crop handles are exclusive; reuse the small swapchain.
+        # Menu, keyboard and screen handles are exclusive; reuse the small swapchain.
         return ("screen_crop_handles", texture, position, (width * (1 + 2 * pad_x), height * (1 + 3 * pad_y)), quaternion)
 
     def _render_tool_quad_layers(
@@ -17799,6 +17841,9 @@ class OpenXrVulkanPresenter(
                 "settings_menu", menu_rgba, menu_position,
                 SETTINGS_MENU_WORLD_SIZE, menu_rotation
             ))
+            menu_handle = self._settings_menu_handle_spec()
+            if menu_handle is not None:
+                specs.append(menu_handle)
 
             specs.extend(self._laser_beam_overlay_specs(self._laser_beam_texture()))
 
