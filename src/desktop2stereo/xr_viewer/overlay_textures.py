@@ -577,6 +577,8 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
                 if control.key == "openxr_render_scale"
                 else f"{current:.0f}% each"
                 if control.key in {"screen:crop_width", "screen:crop_height"}
+                else f"{current:.0f}%"
+                if control.key.startswith("screen:crop_")
                 else f"{current:.2f}"
             )
         row_left = int(minus.rect[0] * width)

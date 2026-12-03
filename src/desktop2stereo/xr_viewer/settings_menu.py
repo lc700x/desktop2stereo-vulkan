@@ -691,7 +691,7 @@ class OpenXrSettingsMenu:
         elif self.tab == "screen" and self.screen_section == "crop":
             add_group(
                 "screen_crop", _CONTENT_PANEL_LEFT, 120,
-                _CONTENT_PANEL_WIDTH, 376, title="Crop settings",
+                _CONTENT_PANEL_WIDTH, 632, title="Crop settings",
             )
             crop_button_width = (_CONTENT_WIDTH - _MENU_CONTROL_GAP) // 2
             for key, label, box, kind in (
@@ -708,20 +708,24 @@ class OpenXrSettingsMenu:
                 ),
             ):
                 add_button(key, label, box, group="screen_crop", kind=kind)
-            add_slider(
-                "screen:crop_width", "Width crop (Left / Right)",
-                _CONTENT_LEFT, 248, _CONTENT_WIDTH,
-                0.0, 45.0, 1.0, "screen_crop",
+            add_button(
+                "screen:edit_crop", "On-screen crop handles",
+                (_CONTENT_LEFT, 248, _CONTENT_WIDTH, 48),
+                group="screen_crop", kind="toggle",
             )
-            add_slider(
-                "screen:crop_height", "Height crop (Top / Bottom)",
-                _CONTENT_LEFT, 248 + _MENU_SLIDER_ROW_STEP, _CONTENT_WIDTH,
-                0.0, 45.0, 1.0, "screen_crop",
-            )
+            for index, (side, label) in enumerate((
+                ("left", "Crop left"), ("top", "Crop top"),
+                ("right", "Crop right"), ("bottom", "Crop bottom"),
+            )):
+                add_slider(
+                    f"screen:crop_{side}", label,
+                    _CONTENT_LEFT, 304 + index * _MENU_SLIDER_ROW_STEP, _CONTENT_WIDTH,
+                    0.0, 90.0, 1.0, "screen_crop",
+                )
             add_button(
                 "screen:reset_crop", "Reset Crop",
                 (
-                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, 440,
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, 696,
                     _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="screen_crop",

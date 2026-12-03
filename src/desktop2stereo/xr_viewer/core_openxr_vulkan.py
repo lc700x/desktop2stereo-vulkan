@@ -108,6 +108,9 @@ from .xr_math import (
     euler_to_mat4,
     mat4_to_xr_posef,
 )
+from .screen_crop import (
+    CROP_SIDES, crop_handle_at, crop_handles_rgba, crop_margin_steps, crop_percent, drag_crop_edges,
+)
 from .overlay_textures import (
     build_controller_callout_rgba,
     build_cursor_rgba,
@@ -847,11 +850,13 @@ class OpenXrCompositionBuilder:
         self, swapchain: _EyeSwapchain, position: tuple[float, float, float],
         width: float, height: float, rotation: tuple[float, float, float],
         eye_index: int, *, layer_flags: Any | None = None,
+        sub_image_rect: tuple[int, int, int, int] | None = None,
     ) -> Any:
         qx, qy, qz, qw = _euler_degrees_to_quaternion(rotation)
         layer_kwargs = (
             {"layer_flags": layer_flags} if layer_flags is not None else {}
         )
+        x, y, span_x, span_y = sub_image_rect or (0, 0, swapchain.width, swapchain.height)
         return self.xr.CompositionLayerQuad(
             **layer_kwargs,
             space=self.reference_space,
@@ -860,8 +865,8 @@ class OpenXrCompositionBuilder:
             sub_image=self.xr.SwapchainSubImage(
                 swapchain=swapchain.handle,
                 image_rect=self.xr.Rect2Di(
-                    offset=self.xr.Offset2Di(x=0, y=0),
-                    extent=self.xr.Extent2Di(width=swapchain.width, height=swapchain.height),
+                    offset=self.xr.Offset2Di(x=x, y=y),
+                    extent=self.xr.Extent2Di(width=span_x, height=span_y),
                 ),
                 image_array_index=eye_index if swapchain.array_size >= 2 else 0,
             ),
@@ -1340,6 +1345,11 @@ class OpenXrVulkanPresenter(
         self._filament_screen_last_persist_time = 0.0
         self._screen_crop_width_percent = 0.0
         self._screen_crop_height_percent = 0.0
+        self._screen_crop_edges: tuple[float, float, float, float] | None = None
+        self._screen_crop_editing = False
+        self._crop_wait_for_release = False
+        self._crop_hover: tuple[int, ...] = ()
+        self._crop_drag: tuple[int, tuple[int, ...], tuple[float, ...], tuple[float, float]] | None = None
         self._screen_dynamic_crop = False
         self._screen_auto_crop_pending = False
         self._screen_crop_detector_inflight = False
@@ -2247,8 +2257,10 @@ class OpenXrVulkanPresenter(
                 # creating it on the first tracked frame can make VDXR reject
                 # the swapchain.
                 self._precreate_tool_quad_swapchains(
-                    keys_override=("controller_proxy_callout",)
+                    keys_override=("controller_proxy_callout", "screen_crop_handles"),
                 )
+            else:
+                self._precreate_tool_quad_swapchains(keys_override=("screen_crop_handles",))
             self._initialized = True
         except Exception:
             self.close()
@@ -2458,16 +2470,27 @@ class OpenXrVulkanPresenter(
             if not controller_chord_consumed:
                 self._refresh_openxr_media_state()
                 self._sync_media_controller_mode()
-                media_consumed = self._handle_media_overlay_input()
-                menu_consumed = media_consumed or self._handle_settings_menu_input()
-                if menu_consumed:
+                if self._screen_crop_editing and not self._settings_menu.visible:
+                    crop_consumed = self._handle_screen_crop_input(allow_drag=True)
+                    menu_consumed = (
+                        not self._crop_hover and self._crop_drag is None
+                        and not self._crop_wait_for_release and self._handle_settings_menu_input()
+                    )
+                else:
+                    media_consumed = self._handle_media_overlay_input()
+                    can_open_menu = self._settings_menu.visible or not self._crop_wait_for_release
+                    menu_consumed = media_consumed or (can_open_menu and self._handle_settings_menu_input())
+                    crop_consumed = self._handle_screen_crop_input(allow_drag=False)
+                if menu_consumed or crop_consumed:
                     self._pointer_resume_hand = None
                 else:
                     self._handle_keyboard_input()
                     self._handle_vulkan_pointer_input()
-                self._handle_controller_shortcuts(controller_toggle_checked=True)
-                self._handle_controller_guide_input(self._last_frame_dt)
-            self._persist_screen_state_if_changed()
+                if not crop_consumed:
+                    self._handle_controller_shortcuts(controller_toggle_checked=True)
+                    self._handle_controller_guide_input(self._last_frame_dt)
+            if self._crop_drag is None:
+                self._persist_screen_state_if_changed()
             self._persist_openxr_settings_if_due()
             self._last_controller_input_error = None
         except Exception as exc:
@@ -3981,7 +4004,7 @@ class OpenXrVulkanPresenter(
             * float(np.dot(right_axis, direction))
             * (1.0 - math.cos(angle))
         )
-        if has_smoothed_ray and not self._settings_menu.visible:
+        if has_smoothed_ray and not self._settings_menu.visible and not self._screen_crop_editing:
             # The smoothed ray may leave the finite screen by a small amount
             # while the unsmoothed hand pose is still close to an edge. Copy
             # the legacy edge constraint so the visible laser and interaction
@@ -4090,49 +4113,61 @@ class OpenXrVulkanPresenter(
             return 0.0
         return max(0.0, min(45.0, numeric))
 
+    def _screen_crop_sides(self) -> tuple[float, float, float, float]:
+        if self._screen_crop_edges is not None:
+            return self._screen_crop_edges
+        horizontal = self._clamp_screen_crop_percent(self._screen_crop_width_percent)
+        vertical = self._clamp_screen_crop_percent(self._screen_crop_height_percent)
+        return horizontal, vertical, horizontal, vertical
+
     def _screen_crop_uv(self) -> tuple[float, float, float, float]:
-        """Return the centered top-left crop rectangle in source UV space."""
-        horizontal = self._clamp_screen_crop_percent(
-            getattr(self, "_screen_crop_width_percent", 0.0)
-        ) / 100.0
-        vertical = self._clamp_screen_crop_percent(
-            getattr(self, "_screen_crop_height_percent", 0.0)
-        ) / 100.0
-        return (
-            horizontal,
-            vertical,
-            max(0.10, 1.0 - horizontal * 2.0),
-            max(0.10, 1.0 - vertical * 2.0),
-        )
+        left, top, right, bottom = self._screen_crop_sides()
+        return left / 100.0, top / 100.0, (100.0 - left - right) / 100.0, (100.0 - top - bottom) / 100.0
+
+    def _uncropped_curve_half_angle(self) -> float:
+        if not self._screen_curved:
+            return 0.0
+        angle = float(self._screen_curve_half_angle)
+        if not math.isfinite(angle) or angle <= 1e-6:
+            angle = self._DEFAULT_SCREEN_CURVE_HALF_ANGLE
+        return min(angle, math.pi / 2.0)
 
     def _effective_filament_screen(self):
-        """Return the rendered/hittable screen after centered movie crop."""
+        """Keep the uncropped edges anchored to the original plane or cylinder."""
         screen = self._filament_screen
         if screen is None:
             return None
         position, width, height, rotation = screen
-        _x, _y, visible_width, visible_height = self._screen_crop_uv()
-        return (
-            position,
-            float(width) * visible_width,
-            float(height) * visible_height,
-            rotation,
-        )
+        left, top, visible_width, visible_height = self._screen_crop_uv()
+        dx = left + visible_width * 0.5 - 0.5
+        dy = 0.5 - top - visible_height * 0.5
+        if abs(dx) > 1e-9 or abs(dy) > 1e-9:
+            basis = euler_to_mat4(*(math.radians(value) for value in rotation))[:3, :3]
+            half_angle = self._uncropped_curve_half_angle()
+            if half_angle:
+                mid = 2.0 * half_angle * dx
+                radius = width / (2.0 * half_angle)
+                offset = (radius * math.sin(mid), dy * height, radius * (1.0 - math.cos(mid)))
+                if abs(mid) > 1e-9:
+                    rotated = basis @ euler_to_mat4(-mid, 0.0, 0.0)[:3, :3]
+                    pitch = math.asin(float(np.clip(-rotated[1, 2], -1.0, 1.0)))
+                    if abs(math.cos(pitch)) < 1e-5:
+                        yaw = math.atan2(-rotated[2, 0], rotated[0, 0])
+                        roll = 0.0
+                    else:
+                        yaw = math.atan2(rotated[0, 2], rotated[2, 2])
+                        roll = math.atan2(rotated[1, 0], rotated[1, 1])
+                    rotation = tuple(map(math.degrees, (yaw, pitch, roll)))
+            else:
+                offset = (dx * width, dy * height, 0.0)
+            position = tuple(float(item) for item in np.asarray(position) + basis @ offset)
+        return position, float(width) * visible_width, float(height) * visible_height, rotation
 
     def _effective_screen_curve_half_angle(self) -> float:
-        """Return a safe active curve angle for curved-screen geometry."""
-        if not self._screen_curved:
-            return 0.0
-        half_angle = float(self._screen_curve_half_angle)
-        if not math.isfinite(half_angle) or half_angle <= 1e-6:
-            half_angle = self._DEFAULT_SCREEN_CURVE_HALF_ANGLE
-        # Retain the same cylinder radius after horizontal crop.  Scaling the
-        # arc and width together prevents the cropped panel from looking more
-        # curved than the original screen.
-        return min(half_angle * self._screen_crop_uv()[2], math.pi / 2.0)
+        return self._uncropped_curve_half_angle() * self._screen_crop_uv()[2]
 
-    def _screen_ray_hit(self, matrix, ray_origin=None, ray_direction=None):
-        screen = self._effective_filament_screen()
+    def _screen_ray_hit(self, matrix, ray_origin=None, ray_direction=None, *, full_source=False, unbounded=False):
+        screen = self._filament_screen if full_source else self._effective_filament_screen()
         if matrix is None or screen is None:
             return None
         position, width, height, rotation = screen
@@ -4155,7 +4190,8 @@ class OpenXrVulkanPresenter(
             # screen mesh. Analytic roots avoid a frame-dependent scan.
             half_width = float(width) / 2.0
             half_height = float(height) / 2.0
-            half_angle = self._effective_screen_curve_half_angle()
+            half_angle = (self._uncropped_curve_half_angle() if full_source
+                          else self._effective_screen_curve_half_angle())
             radius = half_width / max(half_angle, 1e-8)
             local_origin = pose[:3, :3].T @ (origin - pose[:3, 3])
             local_direction = pose[:3, :3].T @ direction
@@ -4177,12 +4213,12 @@ class OpenXrVulkanPresenter(
                 if distance <= 0.01:
                     continue
                 local_hit = local_origin + local_direction * distance
-                if abs(float(local_hit[1])) > half_height + 1e-6:
+                if not unbounded and abs(float(local_hit[1])) > half_height + 1e-6:
                     continue
                 angle = math.atan2(
                     float(local_hit[0]), radius - float(local_hit[2])
                 )
-                if angle < -half_angle - 1e-6 or angle > half_angle + 1e-6:
+                if abs(angle) > (math.pi * 0.99 if unbounded else half_angle + 1e-6):
                     continue
                 return (
                     float((angle + half_angle) / (2.0 * half_angle)),
@@ -4198,6 +4234,8 @@ class OpenXrVulkanPresenter(
             return None
         hit = origin + direction * distance
         local = np.linalg.inv(pose) @ np.append(hit, 1.0)
+        if unbounded:
+            return float(local[0]) / width + 0.5, float(local[1]) / height + 0.5
         if abs(float(local[0])) > width / 2.0 or abs(float(local[1])) > height / 2.0:
             return None
         return (
@@ -4962,6 +5000,103 @@ class OpenXrVulkanPresenter(
             self._pointer_resume_hand = self._pointer_control_hand
         return self._physical_input_override
 
+    def _set_screen_crop_editing(self, enabled: bool) -> None:
+        if enabled and (self._tool_quads_dead or _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")):
+            return
+        self._screen_crop_editing = enabled
+        self._crop_hover = ()
+        self._crop_drag = None
+        self._crop_wait_for_release = True
+        self._reset_controller_interaction_state(desktop_only=True)
+        for button in self._shortcut_last:
+            self._shortcut_last[button] = False
+            self._shortcut_pressed_at[button] = 0.0
+            self._shortcut_long_fired[button] = False
+        if enabled:
+            self._settings_menu.close()
+        else:
+            self._persist_screen_state(force=True)
+        self._refresh_crop_menu_values()
+        self._settings_menu.mark_dirty()
+
+    def _set_manual_crop_edges(self, edges: tuple[float, ...], *, persist: bool = False) -> None:
+        if edges != self._screen_crop_sides() or self._screen_dynamic_crop or self._screen_auto_crop_pending:
+            self._screen_crop_edges = edges
+            self._screen_dynamic_crop = False
+            self._screen_auto_crop_pending = False
+            self._screen_crop_detector_inflight = False
+            self._reset_screen_crop_hysteresis()
+            self._refresh_crop_menu_values()
+            self._settings_menu.mark_dirty()
+        if persist:
+            self._persist_screen_state(force=True)
+
+    def _refresh_crop_menu_values(self) -> None:
+        for side, value in zip(CROP_SIDES, self._screen_crop_sides(), strict=True):
+            self._settings_menu_values[f"screen:crop_{side}"] = value
+        self._settings_menu_values["screen:edit_crop"] = self._screen_crop_editing
+        self._settings_menu_values["screen:dynamic_crop"] = self._screen_dynamic_crop
+
+    def _screen_crop_handle_margins(self, screen) -> tuple[int, int]:
+        position, width, height, _rotation = screen
+        distance = 2.0 if self._head_position_w is None else math.dist(position, self._head_position_w)
+        # Use the farthest corner as the target distance so controls remain
+        # easy to acquire at the sides of a large virtual screen.
+        return crop_margin_steps(width, height, distance + 0.5 * math.hypot(width, height))
+
+    def _handle_screen_crop_input(self, *, allow_drag: bool) -> bool:
+        self._crop_hover = ()
+        if not self._screen_crop_editing and not self._crop_wait_for_release:
+            return False
+        inputs = (self._controller_input(0), self._controller_input(1))
+        triggers = tuple(float(hand.get("trigger", 0.0) or 0.0) for hand in inputs)
+        if self._crop_wait_for_release:
+            shortcuts_released = not any(
+                self._shortcut_pressed(hand, button)
+                for hand in inputs for button in ("stick_click", "grip", "menu_button", "a_button", "b_button", "x_button", "y_button")
+            )
+            if shortcuts_released and all(trigger <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD for trigger in triggers):
+                self._crop_wait_for_release = False
+            return True
+        screen = self._effective_filament_screen()
+        if screen is None or self._controller_input_disabled or self._settings_menu.visible or not allow_drag:
+            if self._crop_drag is not None:
+                self._crop_drag = None
+                self._crop_wait_for_release = True
+            return True
+        drag = self._crop_drag
+        if drag is not None and triggers[drag[0]] <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD:
+            self._crop_drag = None
+            self._crop_wait_for_release = True
+            self._persist_screen_state(force=True)
+            return True
+        margins = self._screen_crop_handle_margins(screen)
+        for hand in ((drag[0],) if drag is not None else (0, 1)):
+            aim = self._aim_mat_l if hand == 0 else self._aim_mat_r
+            origin, direction = self._controller_interaction_ray(hand)
+            if aim is None or origin is None or direction is None:
+                if drag is not None:
+                    self._crop_drag = None
+                    self._crop_wait_for_release = True
+                continue
+            full_hit = self._screen_ray_hit(aim, origin, direction, full_source=True, unbounded=True)
+            if full_hit is None:
+                continue
+            if drag is None:
+                left, top, width, height = self._screen_crop_uv()
+                u = (full_hit[0] - left) / width
+                v = (full_hit[1] - (1.0 - top - height)) / height
+                sides = crop_handle_at(u, v, margins)
+                if sides:
+                    self._crop_hover = sides
+                    if triggers[hand] >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD:
+                        self._crop_drag = hand, sides, self._screen_crop_sides(), full_hit
+                        self._pulse_haptic("/user/hand/left" if hand == 0 else "/user/hand/right")
+                        break
+            else:
+                self._set_manual_crop_edges(drag_crop_edges(drag[2], drag[1], drag[3], full_hit))
+        return True
+
     def _handle_vulkan_pointer_input(self) -> None:
         """Reuse legacy trigger hold/drag semantics for the Vulkan screen."""
         self._right_grip_screen_pointer_applied = False
@@ -5489,6 +5624,8 @@ class OpenXrVulkanPresenter(
         self._filament_screen_last_persist_time = 0.0
         self._screen_crop_width_percent = 0.0
         self._screen_crop_height_percent = 0.0
+        self._screen_crop_edges = None
+        self._crop_drag = None
         self._screen_dynamic_crop = False
         self._screen_auto_crop_pending = False
         self._screen_crop_detector_inflight = False
@@ -6070,15 +6207,7 @@ class OpenXrVulkanPresenter(
         self._settings_menu_values["screen:toggle_passthrough"] = bool(
             self._passthrough_backdrop
         )
-        self._settings_menu_values["screen:crop_width"] = float(
-            self._screen_crop_width_percent
-        )
-        self._settings_menu_values["screen:crop_height"] = float(
-            self._screen_crop_height_percent
-        )
-        self._settings_menu_values["screen:dynamic_crop"] = bool(
-            self._screen_dynamic_crop
-        )
+        self._refresh_crop_menu_values()
         self._settings_menu_values["screen_allow_curve"] = bool(self._settings_menu_allow_curve)
         show_glow = bool(self._filament_glow_environment_enabled)
         self._settings_menu_values["show_glow_tab"] = show_glow
@@ -7345,6 +7474,9 @@ class OpenXrVulkanPresenter(
             self._refresh_settings_menu_values()
             self._settings_menu.mark_dirty()
             return
+        if key == "screen:edit_crop":
+            self._set_screen_crop_editing(not self._screen_crop_editing)
+            return
         if key == "screen:auto_crop":
             self._screen_dynamic_crop = False
             self._screen_auto_crop_pending = True
@@ -7368,8 +7500,12 @@ class OpenXrVulkanPresenter(
             self._settings_menu.mark_dirty()
             return
         if key == "screen:reset_crop":
+            if self._crop_drag is not None:
+                self._crop_drag = None
+                self._crop_wait_for_release = True
             self._screen_crop_width_percent = 0.0
             self._screen_crop_height_percent = 0.0
+            self._screen_crop_edges = None
             self._screen_dynamic_crop = False
             self._screen_auto_crop_pending = False
             self._screen_crop_detector_inflight = False
@@ -7412,7 +7548,18 @@ class OpenXrVulkanPresenter(
                 self._settings_menu.mark_dirty()
                 return
             if key.startswith("screen:"):
+                crop_side = key.removeprefix("screen:crop_")
+                if crop_side in CROP_SIDES:
+                    if self._crop_drag is not None:
+                        self._crop_drag = None
+                        self._crop_wait_for_release = True
+                    edge = CROP_SIDES.index(crop_side)
+                    edges = list(self._screen_crop_sides())
+                    edges[edge] = crop_percent(value, edges[(edge + 2) % 4])
+                    self._set_manual_crop_edges(tuple(edges), persist=persist)
+                    return
                 if key in {"screen:crop_width", "screen:crop_height"}:
+                    self._screen_crop_edges = None
                     if key == "screen:crop_width":
                         self._screen_crop_width_percent = self._clamp_screen_crop_percent(value)
                     else:
@@ -8781,6 +8928,9 @@ class OpenXrVulkanPresenter(
         key: str, pool_size: tuple[int, int]
     ) -> tuple[int, int]:
         """Return a VDXR-safe startup canvas for each known overlay."""
+        if key == "screen_crop_handles":
+            atlas_height, atlas_width = crop_handles_rgba().shape[:2]
+            return atlas_width, atlas_height
         minimum_sizes = {
             # The proxy callout is a 2048x1536 RGBA texture and is used when
             # ROCm isolation replaces the Filament controller model with
@@ -8810,12 +8960,13 @@ class OpenXrVulkanPresenter(
             # VDXR rejects mid-frame swapchain creation. Reserve only the
             # controller help layers it is safe to expose in its isolated
             # ROCm path; explicit full isolation above still creates none.
-            keys = ["hand_help"]
+            keys = ["hand_help", "screen_crop_handles"]
             if self._vulkan_controller_proxy_enabled or self._controller_guide_quad_fallback:
                 keys.append("controller_proxy_callout")
         else:
             keys = [
                 "screen_osd",
+                "screen_crop_handles",
                 "depth_osd",
                 "screen_fps",
                 "hand_fps",
@@ -12158,6 +12309,7 @@ class OpenXrVulkanPresenter(
         if was_auto:
             # A user-requested one-shot crop must apply immediately, while
             # leaving the resulting values available for manual refinement.
+            self._screen_crop_edges = None
             self._screen_crop_width_percent, self._screen_crop_height_percent = target
             self._screen_auto_crop_pending = False
             self._reset_screen_crop_hysteresis()
@@ -12176,6 +12328,7 @@ class OpenXrVulkanPresenter(
                 self._screen_crop_hysteresis_hits = 1
             if self._screen_crop_hysteresis_hits < 3:
                 return
+            self._screen_crop_edges = None
             self._screen_crop_width_percent, self._screen_crop_height_percent = target
         else:
             return
@@ -12219,7 +12372,7 @@ class OpenXrVulkanPresenter(
             or height <= 0.0
         ):
             return None
-        return {
+        normalized = {
             "position": position,
             "width": width,
             "height": height,
@@ -12230,6 +12383,11 @@ class OpenXrVulkanPresenter(
             "crop_height_percent": max(0.0, min(45.0, crop_height_percent)),
             "dynamic_crop": bool(value.get("dynamic_crop", False)),
         }
+        edges = value.get("crop_edges_percent")
+        if isinstance(edges, (list, tuple)) and len(edges) == 4:
+            left, top = crop_percent(edges[0]), crop_percent(edges[1])
+            normalized["crop_edges_percent"] = (left, top, crop_percent(edges[2], left), crop_percent(edges[3], top))
+        return normalized
 
     def _screen_state_for_environment(self) -> dict[str, Any] | None:
         states = getattr(self.config, "filament_screen_states", {})
@@ -12266,6 +12424,7 @@ class OpenXrVulkanPresenter(
         self._screen_crop_height_percent = self._clamp_screen_crop_percent(
             state.get("crop_height_percent", 0.0)
         )
+        self._screen_crop_edges = state.get("crop_edges_percent")
         self._screen_dynamic_crop = bool(state.get("dynamic_crop", False))
         self._screen_auto_crop_pending = False
         self._screen_crop_detector_inflight = False
@@ -12284,8 +12443,7 @@ class OpenXrVulkanPresenter(
             *(float(item) for item in rotation),
             bool(self._screen_curved),
             float(self._screen_curve_half_angle),
-            float(self._screen_crop_width_percent),
-            float(self._screen_crop_height_percent),
+            *self._screen_crop_sides(),
             bool(self._screen_dynamic_crop),
         )
 
@@ -12300,8 +12458,9 @@ class OpenXrVulkanPresenter(
             "rotation_deg": [float(item) for item in rotation],
             "curved": bool(self._screen_curved),
             "curve_half_angle_rad": float(self._screen_curve_half_angle),
-            "crop_width_percent": float(self._screen_crop_width_percent),
-            "crop_height_percent": float(self._screen_crop_height_percent),
+            "crop_width_percent": (self._screen_crop_sides()[0] + self._screen_crop_sides()[2]) * 0.5,
+            "crop_height_percent": (self._screen_crop_sides()[1] + self._screen_crop_sides()[3]) * 0.5,
+            "crop_edges_percent": list(self._screen_crop_sides()),
             "dynamic_crop": bool(self._screen_dynamic_crop),
         }
 
@@ -13467,7 +13626,7 @@ class OpenXrVulkanPresenter(
                 {
                     "source": screen_source,
                     "push_constants": self._projection_screen_push_constants(views[0]),
-                    "source_crop_uv": (0.0, 0.0, 1.0, 1.0),
+                    "source_crop_uv": self._screen_crop_uv(),
                     "edge_softening": self._screen_edge_softening,
                 }
             )
@@ -15910,7 +16069,7 @@ class OpenXrVulkanPresenter(
         if _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS"):
             return []
         if getattr(self, "_rocm_openxr_runtime_active", False):
-            allowed = {"controller_proxy_callout", "hand_help"}
+            allowed = {"controller_proxy_callout", "hand_help", "screen_crop_handles"}
             return [spec for spec in specs if spec[0] in allowed]
         return []
 
@@ -16169,17 +16328,25 @@ class OpenXrVulkanPresenter(
             return []
 
     def _build_screen_quad_layers(self) -> tuple[list[Any], list[str]]:
-        position, screen_width, screen_height, rotation = self._filament_screen
+        position, screen_width, screen_height, rotation = self._effective_filament_screen()
+        crop = self._screen_crop_uv()
         builder = OpenXrCompositionBuilder(self.xr, self.reference_space)
         layers, layer_types = [], []
         for eye_index, swapchain in enumerate(self._quad_swapchains):
+            rect = None
+            if crop != (0.0, 0.0, 1.0, 1.0):
+                x0 = min(swapchain.width - 1, round(crop[0] * swapchain.width))
+                y0 = min(swapchain.height - 1, round(crop[1] * swapchain.height))
+                x1 = min(swapchain.width, round((crop[0] + crop[2]) * swapchain.width))
+                y1 = min(swapchain.height, round((crop[1] + crop[3]) * swapchain.height))
+                rect = (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
             cylinder_layer = self._screen_fps_cylinder_layer(
                 {"swapchain": swapchain.handle},
                 swapchain.width,
                 swapchain.height,
                 position,
                 (screen_width, screen_height),
-                eye_index=eye_index,
+                eye_index=eye_index, sub_image_rect=rect,
             )
             if cylinder_layer is not None:
                 layers.append(cylinder_layer)
@@ -16191,6 +16358,8 @@ class OpenXrVulkanPresenter(
                     layer_flags["layer_flags"] = (
                         flags.BLEND_TEXTURE_SOURCE_ALPHA_BIT | flags.UNPREMULTIPLIED_ALPHA_BIT
                     )
+                if rect is not None:
+                    layer_flags["sub_image_rect"] = rect
                 layers.append(builder.quad_layer(
                     swapchain, position, screen_width, screen_height, rotation, eye_index, **layer_flags,
                 ))
@@ -16712,6 +16881,20 @@ class OpenXrVulkanPresenter(
         environment_mode = self._operation_guide_environment_mode()
         specs = []
         self._last_tool_quad_preview_specs = []
+
+        if self._screen_crop_editing and not self._settings_menu.visible:
+            screen = self._effective_filament_screen()
+            if screen is not None:
+                position, crop_width, crop_height, rotation = screen
+                normal = euler_to_mat4(*(math.radians(value) for value in rotation))[:3, 2]
+                in_front = tuple(float(value) for value in np.asarray(position) + normal * 0.008)
+                margins = self._screen_crop_handle_margins(screen)
+                highlighted = self._crop_drag[1] if self._crop_drag is not None else self._crop_hover
+                specs.append((
+                    "screen_crop_handles", crop_handles_rgba(margins, highlighted, self._crop_drag is not None),
+                    in_front, (crop_width * (1.0 + margins[0] / 32.0), crop_height * (1.0 + margins[1] / 32.0)),
+                    rotation,
+                ))
 
         if self._keyboard_visible:
             keyboard_width = float(self._keyboard_width)
@@ -17784,13 +17967,15 @@ class OpenXrVulkanPresenter(
         size,
         *,
         eye_index: int | None = None,
+        exterior: bool = False,
+        sub_image_rect: tuple[int, int, int, int] | None = None,
     ):
         if not self._openxr_cylinder_supported or not self._screen_curved:
             return None
         screen = self._effective_filament_screen()
         if screen is None:
             return None
-        screen_position, screen_width, _screen_height, _screen_rotation = screen
+        _, screen_width, _, rotation = screen
         half_angle = self._effective_screen_curve_half_angle()
         panel_width, panel_height = (float(value) for value in size)
         if (
@@ -17802,11 +17987,12 @@ class OpenXrVulkanPresenter(
             return None
 
         radius = float(screen_width) / (2.0 * half_angle)
-        central_angle = min(panel_width / radius, 2.0 * half_angle)
+        max_angle = 2.0 * math.pi - 1e-3 if exterior else 2.0 * half_angle
+        central_angle = min(panel_width / radius, max_angle)
         if not math.isfinite(radius) or not math.isfinite(central_angle) or central_angle <= 1e-6:
             return None
 
-        screen_pose = self._filament_screen_pose_mat4()
+        screen_pose = euler_to_mat4(*(math.radians(value) for value in rotation)).astype(np.float64)
         flat_position = np.asarray(position, dtype=np.float64)
         # XrCompositionLayerCylinderKHR::pose is the cylinder's view center,
         # not a point on the curved surface. Moving the axis one radius along
@@ -17834,6 +18020,7 @@ class OpenXrVulkanPresenter(
                 else self.xr.EyeVisibility.RIGHT
             )
         )
+        x, y, span_x, span_y = sub_image_rect or (0, 0, width, height)
         return self.xr.CompositionLayerCylinderKHR(
             layer_flags=(
                 self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
@@ -17844,8 +18031,8 @@ class OpenXrVulkanPresenter(
             sub_image=self.xr.SwapchainSubImage(
                 swapchain=entry["swapchain"],
                 image_rect=self.xr.Rect2Di(
-                    offset=self.xr.Offset2Di(x=0, y=0),
-                    extent=self.xr.Extent2Di(width=width, height=height),
+                    offset=self.xr.Offset2Di(x=x, y=y),
+                    extent=self.xr.Extent2Di(width=span_x, height=span_y),
                 ),
                 image_array_index=0,
             ),
@@ -17867,6 +18054,12 @@ class OpenXrVulkanPresenter(
         position, size, rotation, *, key: str | None = None,
         sub_image_rect: tuple[int, int, int, int] | None = None,
     ):
+        if key == "screen_crop_handles" and self._screen_curved:
+            cylinder = self._screen_fps_cylinder_layer(
+                entry, width, height, position, size, exterior=True, sub_image_rect=sub_image_rect,
+            )
+            if cylinder is not None:
+                return cylinder
         if key == "screen_fps" and self._screen_curved:
             # Rebuild the panel from the current screen dimensions each frame;
             # tangent quads preserve the curve while following live resizing.

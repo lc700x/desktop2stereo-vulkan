@@ -398,17 +398,17 @@ def test_screen_crop_section_has_symmetric_crop_controls_and_navigation():
 
     assert {
         "screen:section:layout", "screen:section:crop", "screen:auto_crop",
-        "screen:dynamic_crop", "screen:reset_crop", "screen:crop_width",
-        "screen:crop_height",
+        "screen:dynamic_crop", "screen:reset_crop", "screen:edit_crop",
+        "screen:crop_left", "screen:crop_top", "screen:crop_right", "screen:crop_bottom",
     } <= controls.keys()
     assert controls["screen:dynamic_crop"].kind == "toggle"
     assert controls["screen:reset_crop"].group == "screen_crop"
-    assert controls["screen:crop_height"].group == "screen_crop"
+    assert controls["screen:crop_bottom"].group == "screen_crop"
     assert (
-        controls["screen:crop_width"].minimum,
-        controls["screen:crop_width"].maximum,
-        controls["screen:crop_width"].step,
-    ) == (0.0, 45.0, 1.0)
+        controls["screen:crop_left"].minimum,
+        controls["screen:crop_left"].maximum,
+        controls["screen:crop_left"].step,
+    ) == (0.0, 90.0, 1.0)
     assert "screen:width" not in controls
 
     assert menu.set_screen_section("layout") is True

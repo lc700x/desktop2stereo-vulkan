@@ -1631,8 +1631,8 @@ def test_rocm_vdxr_precreates_only_required_guide_quads(monkeypatch) -> None:
 
     presenter._precreate_tool_quad_swapchains()
 
-    assert presenter.xr.created == [(2048, 768)]
-    assert set(presenter._overlay_quad_entries) == {"hand_help"}
+    assert presenter.xr.created == [(2048, 768), (384, 216)]
+    assert set(presenter._overlay_quad_entries) == {"hand_help", "screen_crop_handles"}
 
 
 def test_explicit_openxr_overlay_isolation_precreates_no_guide_quads(monkeypatch) -> None:
@@ -9941,15 +9941,15 @@ def test_crop_controls_reset_and_manual_change_disable_dynamic_crop() -> None:
     controls = {item.key: item for item in presenter._settings_menu.controls()}
     presenter._screen_dynamic_crop = True
 
-    width = controls["screen:crop_width"]
+    width = controls["screen:crop_left"]
     presenter._apply_settings_menu_control(
-        width, (width.rect[0] + (width.rect[2] - width.rect[0]) * (12.0 / 45.0), 0.0)
+        width, (width.rect[0] + (width.rect[2] - width.rect[0]) * (12.0 / 90.0), 0.0)
     )
 
-    assert presenter._screen_crop_width_percent == pytest.approx(12.0)
+    assert presenter._screen_crop_sides() == pytest.approx((12.0, 0.0, 0.0, 0.0))
     assert presenter._screen_dynamic_crop is False
 
-    presenter._screen_crop_height_percent = 8.0
+    presenter._apply_desktop_settings_action("screen:crop_bottom", 8.0)
     presenter._screen_dynamic_crop = True
     presenter._apply_settings_menu_control(controls["screen:reset_crop"], (0.0, 0.0))
 

@@ -622,6 +622,8 @@ def _bounded_slider_value(value: float, minimum: float, maximum: float) -> float
 def _format_value(value: float, step: float, key: str = "") -> str:
     if key in {"screen:crop_width", "screen:crop_height"}:
         return f"{value:.0f}% each"
+    if key.startswith("screen:crop_"):
+        return f"{value:.0f}%"
     step = abs(float(step))
     if step >= 1.0:
         return f"{value:.0f}"
