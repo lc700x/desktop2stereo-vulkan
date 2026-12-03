@@ -1460,7 +1460,9 @@ def _run_flet_desktop_settings_app(
                                 hover_color=_menu_color("primary_hover_container"),
                                 track_outline_color=_menu_color("surface_container"),
                                 disabled=not bool(item.enabled),
-                                on_change=lambda _event, toggle_key=str(item.key): queue_action(toggle_key),
+                                on_change=lambda event, toggle_key=str(item.key): queue_action(
+                                    toggle_key, bool(event.control.value) if toggle_key == "glow:edge_softening" else None,
+                                ),
                             )
                             toggle_widgets[str(item.key)] = toggle
                             if item.key == "glow:edge_softening":

@@ -8,7 +8,7 @@ from utils.xr_headset_presets import display_to_xr_headset, xr_headset_to_displa
 from streaming.stream_calibration import automatic_peak_bitrate_mbps
 from .config import (
     DEFAULTS, DEFAULT_FAMILIES, DEFAULT_MODEL_LIST, FAMILY_TO_SIZES,
-    environment_display_label, parse_model_name, save_yaml, GUI_MODEL_CATALOG,
+    environment_display_label, parse_model_name, save_gui_yaml as save_yaml, GUI_MODEL_CATALOG,
 )
 from .paths import BASE_DIR, DIAG_LOG
 from .localization import UI_MESSAGES

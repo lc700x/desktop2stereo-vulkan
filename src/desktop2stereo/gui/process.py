@@ -23,7 +23,7 @@ from .config import (
     DEFAULT_MODEL_LIST,
     default_base_depth_model,
     default_coreml_enabled,
-    save_yaml,
+    save_gui_yaml as save_yaml,
 )
 from .paths import (
     BASE_DIR,

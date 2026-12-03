@@ -7027,6 +7027,11 @@ class OpenXrVulkanPresenter(
         *,
         persist: bool = True,
     ) -> None:
+        if key == "glow:edge_softening" and isinstance(value, bool):
+            # A Switch sends its actual state, not a blind toggle. A repeated
+            # event or a queued event from the previous tab is harmless.
+            self._set_screen_edge_softening(value)
+            return
         if key == "screen:reset_to_front":
             self._recenter_filament_screen_to_head()
             return
@@ -7561,6 +7566,14 @@ class OpenXrVulkanPresenter(
         if self._shutdown_event is not None:
             self._shutdown_event.set()
 
+    def _set_screen_edge_softening(self, enabled: bool) -> None:
+        changed = self._screen_edge_softening != enabled
+        self._screen_edge_softening = enabled
+        self._settings_menu_values["glow:edge_softening"] = enabled
+        if changed:
+            self._dispatch_controller_shortcut("persist_openxr_edge_softening", enabled=enabled)
+            self._settings_menu.mark_dirty()
+
     def _apply_settings_menu_control(self, control, uv, *, persist: bool = False) -> None:
         key = control.key
         if key == "runtime:stop":
@@ -7715,12 +7728,7 @@ class OpenXrVulkanPresenter(
             self._settings_menu.mark_dirty()
             return
         if key == "glow:edge_softening":
-            self._screen_edge_softening = not self._screen_edge_softening
-            self._settings_menu_values[key] = self._screen_edge_softening
-            self._dispatch_controller_shortcut(
-                "persist_openxr_edge_softening", enabled=self._screen_edge_softening,
-            )
-            self._settings_menu.mark_dirty()
+            self._set_screen_edge_softening(not self._screen_edge_softening)
             return
         if key in {"glow:surround", "glow:glow", "glow:veil", "glow:off"}:
             if not self._filament_glow_environment_enabled:

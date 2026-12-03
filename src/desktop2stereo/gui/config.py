@@ -353,6 +353,33 @@ def get_environment_model_options(lang="EN", return_keys=False):
 
 HAVE_YAML = True
 
+_OPENXR_RUNTIME_SETTINGS = (
+    "OpenXR Screen States",
+    "OpenXR Room Settings",
+    "OpenXR Glow Modes",
+    "OpenXR Glow Transparency",
+    "OpenXR Soft Screen Edges",
+)
+
+
+def save_gui_yaml(path, cfg):
+    """Don't replace changes made by the running headset with a stale GUI snapshot."""
+    try:
+        with open(path, encoding="utf-8-sig") as stream:
+            saved = yaml.safe_load(stream)
+    except FileNotFoundError:
+        return save_yaml(path, cfg)
+    except (OSError, yaml.YAMLError) as exc:
+        return False, str(exc)
+    if isinstance(saved, dict):
+        cfg = dict(cfg)
+        for key in _OPENXR_RUNTIME_SETTINGS:
+            if key in saved:
+                cfg[key] = saved[key]
+            else:
+                cfg.pop(key, None)
+    return save_yaml(path, cfg)
+
 
 class _IndentedSafeDumper(yaml.SafeDumper):
     def increase_indent(self, flow=False, indentless=False):

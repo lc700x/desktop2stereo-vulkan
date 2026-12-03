@@ -32,7 +32,7 @@ from .capture_sources import (
 )
 from .config import (
     DEFAULTS, FAMILY_SIZE_TO_MODEL, FAMILY_TO_SIZES,
-    environment_display_label, environment_key_from_label, save_yaml,
+    environment_display_label, environment_key_from_label, save_gui_yaml as save_yaml,
     get_environment_model_options, load_environment_display_names,
 )
 from .controls import FONT_SIZE, S
