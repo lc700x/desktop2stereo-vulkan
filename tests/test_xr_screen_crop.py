@@ -27,6 +27,8 @@ def test_independent_crop_preserves_original_surface_at_both_new_corners(curved)
 
 def test_corner_drag_keeps_opposite_edges_and_minimum_visible_area():
     assert crop_handle_at(-0.04, 1.04) == (0, 1)
+    assert crop_handle_at(0.02, 1.04) == (0, 1)
+    assert crop_handle_at(-0.04, 0.98) == (0, 1)
     assert crop_handle_at(0.5, -0.04) == (3,)
     assert crop_handle_at(0.03, 0.97) == ()
     assert crop_handle_at(0.5, 0.5) == ()

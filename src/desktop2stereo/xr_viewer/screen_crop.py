@@ -30,6 +30,11 @@ def crop_handle_at(u: float, v: float, margins: tuple[int, int] = (8, 8)) -> tup
     pad_x, pad_y = (step / 64.0 for step in margins)
     x_edge = 0 if -pad_x <= u < 0.0 else 2 if 1.0 < u <= 1.0 + pad_x else None
     y_edge = 1 if 1.0 < v <= 1.0 + pad_y else 3 if -pad_y <= v < 0.0 else None
+    # The straight arms extend along each side, but never capture rays inside the image.
+    if y_edge is not None and x_edge is None:
+        x_edge = 0 if 0.0 <= u <= 0.05 else 2 if 0.95 <= u <= 1.0 else None
+    elif x_edge is not None and y_edge is None:
+        y_edge = 1 if 0.95 <= v <= 1.0 else 3 if 0.0 <= v <= 0.05 else None
     if x_edge is not None and y_edge is not None:
         return x_edge, y_edge
     if x_edge is not None and abs(v - 0.5) <= max(0.17, pad_y * 0.5):
