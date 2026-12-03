@@ -2,22 +2,28 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
-from math import isfinite
+from math import cos, isfinite, radians, sin
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .screen_crop import crop_handle_at
-
 MOVE_HANDLE = (4,)
 HIDE_DELAY_S = 0.23
+_BAR_DROP = 0.13
+_BAR_WIDTH = 0.16
 
 
 def window_handle_at(u: float, v: float, margins: tuple[int, int]) -> tuple[int, ...]:
     pad_x, pad_y = (step / 64.0 for step in margins)
-    if -2.0 * pad_y <= v < -pad_y and abs(u - 0.5) <= min(0.45, max(0.17, pad_x * 0.5)):
+    if (
+        -2.0 * pad_y <= v < -0.032
+        and abs(v + _BAR_DROP) <= max(0.05, pad_y * 0.5)
+        and abs(u - 0.5) <= min(0.45, max(_BAR_WIDTH * 0.75, pad_x * 0.5))
+    ):
         return MOVE_HANDLE
-    return crop_handle_at(u, v, margins)
+    x = 0 if -pad_x <= u <= 0.0 else 2 if 1.0 <= u <= 1.0 + pad_x else None
+    y = 1 if 1.0 <= v <= 1.0 + pad_y else 3 if -pad_y <= v <= 0.0 else None
+    return (x, y) if x is not None and y is not None else ()
 
 
 def near_window_perimeter(u: float, v: float, margins: tuple[int, int]) -> bool:
@@ -65,41 +71,50 @@ class ScreenHandleGrab:
 
 
 @lru_cache(maxsize=40)
-def window_handles_rgba(margins: tuple[int, int], active: tuple[int, ...] = (), grabbed: bool = False):
-    """Draw four corners and four edges plus a separate lower control bar."""
-    width, height = 384, 216
+def window_handles_rgba(
+    margins: tuple[int, int], active: tuple[int, ...] = (), grabbed: bool = False, *, aspect_steps: int = 57,
+) -> np.ndarray:
+    """Render the Meta Windows resize arcs and display bar into the shared atlas."""
+    # Supersample thin white marks before the atlas is mapped to world space.
+    width, height = 1152, 648
     image = Image.new("RGBA", (width, height))
     draw = ImageDraw.Draw(image)
     pad_x, pad_y = (step / 64.0 for step in margins)
     w, h = width / (1.0 + 2.0 * pad_x), height / (1.0 + 3.0 * pad_y)
     px, py = pad_x * w, pad_y * h
-    left, right = px * 0.5, width - px * 0.5
-    top, bottom = py * 0.5, py * 1.5 + h
-    cx, cy = width * 0.5, py + h * 0.5
-    draw.rectangle((left, top, right, bottom), outline=(217, 232, 251, 175), width=2)
+    # Express the glyphs in panel-height units so strokes stay round even
+    # when the panel aspect and the fixed atlas aspect differ.
+    aspect = max(1, aspect_steps) / 32.0
+    unit_x, unit_y = w / aspect, h
+    size = min(1.0, pad_x * aspect / 0.055, pad_y / 0.055)
+    stroke_x, stroke_y = 0.006 * unit_x * size, 0.006 * unit_y * size
 
     def color_for(key):
         if key != active:
-            return (246, 248, 255, 255)
-        return (114, 241, 205, 255) if grabbed else (135, 199, 255, 255)
+            return (255, 255, 255, 255)
+        return (255, 255, 255, 255) if grabbed else (247, 250, 255, 255)
 
-    def draw_handle(key, x, y, span_x, span_y):
-        draw.rounded_rectangle(
-            (x - span_x / 2, y - span_y / 2, x + span_x / 2, y + span_y / 2),
-            radius=4, fill=color_for(key), outline=(35, 54, 77, 255), width=1,
-        )
+    for x_side, x, sx in ((0, px, -1), (2, width - px, 1)):
+        for y_side, y, sy in ((1, py, -1), (3, py + h, 1)):
+            key = (x_side, y_side)
+            center_x = x - sx * unit_x * 0.032 * size
+            center_y = y - sy * unit_y * 0.032 * size
+            radius = 0.071 * size
+            emphasis = (1.55 if grabbed else 1.25) if key == active else 1.0
+            for degree in range(17, 74):
+                angle = radians(degree)
+                xx = center_x + sx * unit_x * radius * cos(angle)
+                yy = center_y + sy * unit_y * radius * sin(angle)
+                rx, ry = stroke_x * emphasis, stroke_y * emphasis
+                draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=color_for(key))
 
-    for side, x in ((0, left), (2, right)):
-        draw_handle((side,), x, cy, px * 0.52, max(h * 0.21, py * 0.7))
-    for side, y in ((1, top), (3, bottom)):
-        draw_handle((side,), cx, y, max(w * 0.21, px * 0.7), py * 0.52)
-    for x_side, x in ((0, left), (2, right)):
-        for y_side, y in ((1, top), (3, bottom)):
-            dx = px * (0.36 if x_side == 0 else -0.36)
-            dy = py * (0.36 if y_side == 1 else -0.36)
-            stroke = max(3, round(min(px, py) * 0.22))
-            points = [(x + dx, y), (x, y), (x, y + dy)]
-            draw.line(points, fill=(35, 54, 77, 255), width=stroke + 2, joint="curve")
-            draw.line(points, fill=color_for((x_side, y_side)), width=stroke, joint="curve")
-    draw_handle(MOVE_HANDLE, cx, h + 2.5 * py, min(w * 0.9, max(w * 0.34, px)), py * 0.62)
-    return np.asarray(image)
+    bar_y = py + h * (1.0 + _BAR_DROP)
+    half_length = w * _BAR_WIDTH * 0.5
+    ry = h * (0.008 if active == MOVE_HANDLE else 0.007)
+    rx = unit_x * ry / unit_y
+    x0, x1 = width * 0.5 - half_length, width * 0.5 + half_length
+    color = color_for(MOVE_HANDLE)
+    draw.rectangle((x0 + rx, bar_y - ry, x1 - rx, bar_y + ry), fill=color)
+    draw.ellipse((x0, bar_y - ry, x0 + 2.0 * rx, bar_y + ry), fill=color)
+    draw.ellipse((x1 - 2.0 * rx, bar_y - ry, x1, bar_y + ry), fill=color)
+    return np.asarray(image.resize((384, 216), Image.Resampling.LANCZOS))

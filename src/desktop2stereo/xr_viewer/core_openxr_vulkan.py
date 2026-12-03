@@ -16996,7 +16996,10 @@ class OpenXrVulkanPresenter(
             overlay_height = height * (1.0 + 2.0 * pad_y)
         else:
             highlighted = grab.handle if grab is not None else self._window_handle_hover
-            texture = window_handles_rgba(margins, highlighted, grab is not None)
+            texture = window_handles_rgba(
+                margins, highlighted, grab is not None,
+                aspect_steps=max(1, round(32.0 * width / height)),
+            )
             overlay_position -= basis[:3, 1] * (height * pad_y * 0.5)
             overlay_height = height * (1.0 + 3.0 * pad_y)
         # Mutually exclusive handle modes use the same pre-created swapchain.
