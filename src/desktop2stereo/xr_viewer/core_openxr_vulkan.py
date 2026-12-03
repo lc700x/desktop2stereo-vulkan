@@ -111,7 +111,7 @@ from .xr_math import (
 from .panel_placement import panel_view_rect, recall_panel, view_rect
 from .screen_handles import (
     HIDE_DELAY_S, MOVE_HANDLE, ScreenHandleGrab, near_window_perimeter, window_handle_at, window_handles_rgba,
-    window_corner_near, window_edge_feedback_at, window_move_handle_at,
+    window_corner_near, window_edge_gap_at, window_move_handle_at,
 )
 from .screen_crop import (
     CROP_SIDES, crop_handle_at, crop_handles_rgba, crop_margin_steps, crop_percent, drag_crop_edges,
@@ -184,6 +184,7 @@ from utils.screen_resolution_policy import (
 
 _OPENXR_SLIDER_UPDATE_INTERVAL_SECONDS = 1.0 / 60.0
 _MENU_HANDLE_MARGINS = (8, 8)
+_WINDOW_CURSOR_QUAD_KEYS = ("laser_cursor_0", "laser_cursor_1")
 # A reserved entry in the existing OpenXR screen-state persistence channel.
 _PANEL_LAYOUT_STATE_KEY = "__panel_layout__"
 _OPENXR_SETTINGS_SAVE_DEBOUNCE_SECONDS = 0.25
@@ -1358,7 +1359,7 @@ class OpenXrVulkanPresenter(
         self._window_handles_until = 0.0
         self._window_handle_hover: tuple[int, ...] = ()
         self._window_near_corners: tuple[tuple[int, ...], ...] = ()
-        self._window_edge_feedback: tuple[int, int] | None = None
+        self._window_cursor_hits: tuple[tuple[float, float] | None, ...] = (None, None)
         self._window_handle_grab: ScreenHandleGrab | None = None
         self._window_handle_buttons = ((False, False), (False, False))
         self._window_handles_wait_for_release = False
@@ -1447,7 +1448,7 @@ class OpenXrVulkanPresenter(
         self._ray_deadzone_rad = 0.0052
         # Match the legacy laser edge-release cone: once the ray is within
         # six degrees of the nearest screen edge, keep the cursor attached.
-        self._ray_edge_deadzone_rad = math.radians(6.0)
+        self._ray_edge_deadzone_rad = math.radians(3.0)
         self._ray_filter_l = OneEuroFilter3D(8.0, 8.0, 8.0)
         self._ray_filter_r = OneEuroFilter3D(8.0, 8.0, 8.0)
         self._last_frame_dt = 1.0 / 90.0
@@ -2280,6 +2281,7 @@ class OpenXrVulkanPresenter(
                 )
             else:
                 self._precreate_tool_quad_swapchains(keys_override=("screen_crop_handles",))
+            self._precreate_tool_quad_swapchains(keys_override=_WINDOW_CURSOR_QUAD_KEYS)
             self._initialized = True
         except Exception:
             self.close()
@@ -4063,7 +4065,6 @@ class OpenXrVulkanPresenter(
             snap_to_screen and has_smoothed_ray and not self._settings_menu.visible and not self._screen_crop_editing
             and not self._keyboard_visible
             and not self._window_handle_hover and self._window_handle_grab is None
-            and self._window_edge_feedback is None
         ):
             # The smoothed ray may leave the finite screen by a small amount
             # while the unsmoothed hand pose is still close to an edge. Copy
@@ -4100,6 +4101,11 @@ class OpenXrVulkanPresenter(
         direction = self._settings_menu_grab_ray_direction(hand, origin, direction)
         direction /= max(float(np.linalg.norm(direction)), 1e-8)
         return origin, direction
+
+    def _controller_visual_ray(self, hand: int):
+        if self._window_cursor_hits[hand] is not None:
+            return self._controller_interaction_ray(hand, snap_to_screen=False)
+        return self._controller_interaction_ray(hand)
 
     def _settings_menu_grab_ray_direction(
         self, hand: int, origin: np.ndarray, fallback: np.ndarray
@@ -5039,7 +5045,7 @@ class OpenXrVulkanPresenter(
         self._window_handles_until = 0.0
         self._window_handle_hover = ()
         self._window_near_corners = ()
-        self._window_edge_feedback = None
+        self._window_cursor_hits = (None, None)
         grab = self._window_handle_grab
         if grab is not None:
             self._window_handle_grab = None
@@ -5127,7 +5133,7 @@ class OpenXrVulkanPresenter(
         aspect_steps = round(32.0 * width / height)
         next_hover = ()
         nearby = set()
-        edge_feedback = None
+        cursor_hits = [None, None]
         for hand, aim in enumerate((self._aim_mat_l, self._aim_mat_r)):
             if aim is None:
                 continue
@@ -5149,9 +5155,12 @@ class OpenXrVulkanPresenter(
             corner = window_corner_near(*hit, margins)
             if corner:
                 nearby.add(corner)
+            if handle or (
+                not (0.0 <= hit[0] <= 1.0 and 0.0 <= hit[1] <= 1.0)
+                and (corner or window_edge_gap_at(*hit, margins, aspect_steps=aspect_steps))
+            ):
+                cursor_hits[hand] = hit
             if not handle:
-                if edge_feedback is None:
-                    edge_feedback = window_edge_feedback_at(*hit, margins, aspect_steps=aspect_steps)
                 continue
             next_hover = handle
             control = next((name for name, down, was_down in zip(
@@ -5177,7 +5186,7 @@ class OpenXrVulkanPresenter(
             )
             self._window_handle_hover = handle
             self._window_near_corners = ()
-            self._window_edge_feedback = None
+            self._window_cursor_hits = (hit, None) if hand == 0 else (None, hit)
             self._reset_screen_control_axis()
             self._reset_controller_interaction_state(desktop_only=True)
             if keyboard:
@@ -5186,7 +5195,7 @@ class OpenXrVulkanPresenter(
             return True
         self._window_handle_hover = next_hover
         self._window_near_corners = tuple(sorted(nearby))
-        self._window_edge_feedback = edge_feedback
+        self._window_cursor_hits = tuple(cursor_hits)
         return False
 
     def _set_screen_crop_editing(self, enabled: bool) -> None:
@@ -7525,13 +7534,7 @@ class OpenXrVulkanPresenter(
                 continue
             matrix = menu_matrix.copy()
             matrix[:3, 3] = hit_world + normal * 0.003
-            distance = float(np.linalg.norm(matrix[:3, 3] - head))
-            radius = 0.012 * float(np.clip(distance / 2.0, 0.35, 50.0))
-            position, rotation = self._overlay_pose_from_matrix(matrix)
-            specs.append((
-                f"laser_cursor_{hand}", rgba, position,
-                (radius * 2.0, radius * 2.0), rotation,
-            ))
+            specs.append(self._laser_cursor_spec(hand, rgba, matrix, head))
         return specs
 
     def _request_runtime_stop(self) -> None:
@@ -9223,6 +9226,8 @@ class OpenXrVulkanPresenter(
         if key == "screen_crop_handles":
             atlas_height, atlas_width = crop_handles_rgba().shape[:2]
             return atlas_width, atlas_height
+        if key in _WINDOW_CURSOR_QUAD_KEYS:
+            return 64, 64
         minimum_sizes = {
             # The proxy callout is a 2048x1536 RGBA texture and is used when
             # ROCm isolation replaces the Filament controller model with
@@ -11018,7 +11023,7 @@ class OpenXrVulkanPresenter(
             )
         ):
             return None
-        origin, direction = self._controller_interaction_ray(hand)
+        origin, direction = self._controller_visual_ray(hand)
         if origin is None or direction is None:
             return None
         right_axis = aim_matrix[:3, 0].astype(np.float64)
@@ -12405,7 +12410,7 @@ class OpenXrVulkanPresenter(
                         hand, np.eye(4, dtype=np.float32), visible=False
                     )
                 else:
-                    smoothed_origin, direction = self._controller_interaction_ray(hand)
+                    smoothed_origin, direction = self._controller_visual_ray(hand)
                     if smoothed_origin is None or direction is None:
                         bridge.set_controller_laser(
                             hand, np.eye(4, dtype=np.float32), visible=False
@@ -16355,13 +16360,17 @@ class OpenXrVulkanPresenter(
         return bool(getattr(self, "_rocm_openxr_runtime_active", False))
 
     def _filter_tool_quad_specs_for_runtime(self, specs: list[tuple]) -> list[tuple]:
-        """Keep only controller help overlays in the default ROCm VDXR path."""
+        """Keep the permitted overlays in the default ROCm VDXR path."""
         if not self._tool_quads_disabled():
             return specs
         if _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS"):
             return []
         if getattr(self, "_rocm_openxr_runtime_active", False):
             allowed = {"controller_proxy_callout", "hand_help", "screen_crop_handles"}
+            if not self._settings_menu.visible:
+                allowed.update(
+                    key for key, hit in zip(_WINDOW_CURSOR_QUAD_KEYS, self._window_cursor_hits) if hit is not None
+                )
             return [spec for spec in specs if spec[0] in allowed]
         return []
 
@@ -17051,12 +17060,46 @@ class OpenXrVulkanPresenter(
             config.filament_glb_path or config.filament_panorama_path
         )
 
+    def _laser_cursor_spec(self, hand, rgba, matrix, head) -> tuple:
+        distance = float(np.linalg.norm(matrix[:3, 3] - head))
+        diameter = 0.024 * float(np.clip(distance / 2.0, 0.35, 50.0))
+        position, rotation = self._overlay_pose_from_matrix(matrix)
+        return _WINDOW_CURSOR_QUAD_KEYS[hand], rgba, position, (diameter, diameter), rotation
+
+    def _window_cursor_matrix(self, hit: tuple[float, float]) -> np.ndarray | None:
+        u, v = hit
+        if self._keyboard_visible:
+            pose = self._keyboard_pose_mat4()
+            local_x = (u - 0.5) * self._keyboard_width
+            local_y = (v - 0.5) * self._keyboard_height
+            pose[:3, 3] += pose[:3, :3] @ (local_x, local_y, 0.011)
+            return pose
+        screen = self._effective_filament_screen()
+        if screen is None:
+            return None
+        pose = euler_to_mat4(*(math.radians(value) for value in screen[3])).astype(np.float64)
+        if self._screen_curved:
+            angle = (2.0 * u - 1.0) * self._effective_screen_curve_half_angle()
+            pose[:3, :3] = pose[:3, :3] @ (
+                (math.cos(angle), 0, -math.sin(angle)), (0, 1, 0), (math.sin(angle), 0, math.cos(angle)),
+            )
+        hit_world = self._screen_uv_to_world(u, v)
+        if hit_world is None:
+            return None
+        pose[:3, 3] = hit_world + pose[:3, 2] * 0.011
+        return pose
+
     def _cursor_overlay_specs(self, rgba, screen_pose, head):
         """Build the legacy laser hit rings as transparent tool quads."""
         if self._controller_input_disabled:
             return []
         specs = []
-        for hand in (0, 1):
+        for hand, window_hit in enumerate(self._window_cursor_hits):
+            if window_hit is not None:
+                matrix = self._window_cursor_matrix(window_hit)
+                if matrix is not None:
+                    specs.append(self._laser_cursor_spec(hand, rgba, matrix, head))
+                    continue
             origin, direction = self._controller_interaction_ray(hand)
             if origin is None or direction is None:
                 continue
@@ -17135,18 +17178,7 @@ class OpenXrVulkanPresenter(
                                       (v - 0.5) * float(height), 0.0), dtype=np.float64)
                         + screen_pose[:3, 2] * 0.003
                     )
-            distance = float(np.linalg.norm(matrix[:3, 3] - head))
-            radius = 0.012 * float(np.clip(distance / 2.0, 0.35, 50.0))
-            position, rotation = self._overlay_pose_from_matrix(matrix)
-            specs.append(
-                (
-                    f"laser_cursor_{hand}",
-                    rgba,
-                    position,
-                    (radius * 2.0, radius * 2.0),
-                    rotation,
-                )
-            )
+            specs.append(self._laser_cursor_spec(hand, rgba, matrix, head))
         return specs
 
     def _screen_exterior_handle_spec(self) -> tuple | None:
@@ -17203,7 +17235,7 @@ class OpenXrVulkanPresenter(
             return window_handles_rgba(margins, grab.handle, True, aspect_steps=aspect_steps)
         return window_handles_rgba(
             margins, self._window_handle_hover, aspect_steps=aspect_steps,
-            visible_corners=self._window_near_corners, edge_feedback=self._window_edge_feedback,
+            visible_corners=self._window_near_corners,
         )
 
     def _settings_menu_handle_spec(self) -> tuple | None:

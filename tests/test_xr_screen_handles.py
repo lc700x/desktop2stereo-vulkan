@@ -4,12 +4,13 @@ import numpy as np
 import pytest
 
 from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter
+from xr_viewer.overlay_textures import build_cursor_rgba
 from xr_viewer.screen_handles import (
     MOVE_HANDLE,
     ScreenHandleGrab,
     near_window_perimeter,
     window_corner_near,
-    window_edge_feedback_at,
+    window_edge_gap_at,
     window_handle_at,
     window_handles_rgba,
 )
@@ -135,19 +136,12 @@ def test_meta_style_marks_leave_panel_and_edge_midpoints_clear():
     assert np.ptp(xs) >= 10 and np.ptp(ys) >= 9
 
 
-def test_side_gap_glint_stays_outside_panel_and_leaves_move_bar_unchanged():
+def test_cursor_gap_covers_the_exterior_and_the_move_bar_approach():
     margins = (8, 8)
-    assert window_edge_feedback_at(0.99, 0.5, margins) is None
-    assert window_edge_feedback_at(1.09, 0.5, margins) is None
-    cue = window_edge_feedback_at(1.025, 0.5, margins)
-    assert cue == (2, 6)
-    plain = window_handles_rgba(margins)
-    glint = window_handles_rgba(margins, edge_feedback=cue)
-    assert glint[78:115, 346:, 3].max() >= 130
-    assert not glint[:150, :346, 3].any()
-    assert np.array_equal(glint[150:], plain[150:])
-    hot = glint[:, 346:, 3].max(axis=1)
-    assert hot[98] > hot[80] > hot[65]
+    assert not window_edge_gap_at(0.99, 0.5, margins)
+    assert not window_edge_gap_at(1.09, 0.5, margins)
+    assert window_edge_gap_at(1.025, 0.5, margins)
+    assert window_edge_gap_at(0.5, -0.13, margins)
 
 
 def test_screen_reveals_only_nearby_corner_or_gap_feedback(monkeypatch):
@@ -162,8 +156,19 @@ def test_screen_reveals_only_nearby_corner_or_gap_feedback(monkeypatch):
 
     assert not presenter._handle_screen_window_input(allow_hover=True)
     rgba = presenter._screen_exterior_handle_spec()[1]
-    assert rgba[75:115, 345:, 3].any()
+    assert not rgba[75:115, 345:, 3].any()  # No edge glint in the texture.
     assert not rgba[:25, :, 3].any()
+    assert presenter._window_cursor_hits == (None, tuple(hits))
+    pose = presenter._filament_screen_pose_mat4()
+    cursor = build_cursor_rgba()
+    specs = presenter._cursor_overlay_specs(cursor, pose, np.zeros(3))
+    assert [spec[0] for spec in specs if spec[0].endswith("_1")] == ["laser_cursor_1"]
+    assert specs[-1][1] is cursor
+    assert specs[-1][2] == pytest.approx((1.2576, 1.0, -1.989))
+    presenter._rocm_openxr_runtime_active = True
+    assert presenter._filter_tool_quad_specs_for_runtime([("laser_cursor_0",), ("laser_cursor_1",)]) == [
+        ("laser_cursor_1",),
+    ]
 
     hits[:] = [0.02, 0.98]
     assert not presenter._handle_screen_window_input(allow_hover=True)
@@ -172,6 +177,7 @@ def test_screen_reveals_only_nearby_corner_or_gap_feedback(monkeypatch):
     assert not rgba[:25, 60:, 3].any()
     assert not rgba[75:115, 345:, 3].any()
     assert presenter._window_handle_hover == ()
+    assert presenter._window_cursor_hits == (None, None)
 
     hits[:] = [0.5, 0.5]
     assert not presenter._handle_screen_window_input(allow_hover=True)

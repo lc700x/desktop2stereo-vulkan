@@ -4265,12 +4265,13 @@ def test_screen_drag_uses_the_calibrated_visible_controller_ray() -> None:
     assert presenter._grip_target_r == "screen"
 
 
-def test_screen_edge_ray_snaps_to_legacy_edge() -> None:
+@pytest.mark.parametrize(("yaw_deg", "snaps"), [(-32.5, True), (-35.0, False)])
+def test_desktop_ray_snaps_only_within_halved_edge_cone(yaw_deg, snaps) -> None:
     presenter = OpenXrVulkanPresenter()
     presenter._filament_screen = (
         (0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0)
     )
-    yaw = math.radians(-35.0)
+    yaw = math.radians(yaw_deg)
     presenter._aim_mat_r = np.asarray(
         (
             (math.cos(yaw), 0.0, math.sin(yaw), 0.0),
@@ -4288,9 +4289,7 @@ def test_screen_edge_ray_snaps_to_legacy_edge() -> None:
         -presenter._aim_mat_r[:3, 2].astype(np.float64)
     )
 
-    # The calibrated ray is just outside the finite screen. The legacy
-    # six-degree edge cone must clamp it to the nearest screen edge.
-    origin = presenter._smooth_ray_origin_r
+    # Rays just outside still snap; farther rays within the old cone do not.
     raw_origin = presenter._grip_mat_r[:3, 3] + presenter._grip_mat_r[:3, 1] * 0.020
     raw_direction = -presenter._aim_mat_r[:3, 2].astype(np.float64)
     right_axis = presenter._aim_mat_r[:3, 0].astype(np.float64)
@@ -4305,8 +4304,11 @@ def test_screen_edge_ray_snaps_to_legacy_edge() -> None:
         presenter._aim_mat_r, raw_origin, raw_direction
     ) is None
     hit = presenter._screen_ray_hit_for_hand(1)
-    assert hit is not None
-    assert hit[0] == pytest.approx(1.0)
+    if snaps:
+        assert hit is not None
+        assert hit[0] == pytest.approx(1.0)
+    else:
+        assert hit is None
 
 
 def test_left_grip_rotation_snaps_screen_to_quarter_turn() -> None:

@@ -11,7 +11,6 @@ MOVE_HANDLE = (4,)
 HIDE_DELAY_S = 0.23
 _BAR_DROP = 0.13
 _BAR_WIDTH = 0.16
-_EDGE_FEEDBACK_STEPS = 12
 
 
 def _window_corner_metrics(margins: tuple[int, int], aspect: float) -> tuple[float, float, float]:
@@ -65,26 +64,18 @@ def window_corner_near(u: float, v: float, margins: tuple[int, int]) -> tuple[in
     return (x, y) if x is not None and y is not None else ()
 
 
-def window_edge_feedback_at(
+def window_edge_gap_at(
     u: float, v: float, margins: tuple[int, int], *, aspect_steps: int = 57,
-) -> tuple[int, int] | None:
-    """Find the nearest exterior gap and quantize the cue along that edge."""
+) -> bool:
+    """Allow a cursor in the narrow exterior gap, without making it a drag target."""
     aspect = max(1, aspect_steps) / 32.0
     pad_x, pad_y = (step / 64.0 for step in margins)
     gap_x, gap_y = min(0.067 / aspect, pad_x), min(0.067, pad_y)
-    candidates = (
-        (0, -u, gap_x, v, gap_y), (1, v - 1.0, gap_y, u, gap_x),
-        (2, u - 1.0, gap_x, v, gap_y), (3, -v, gap_y, u, gap_x),
+    return (
+        (0.0 < max(-u, u - 1.0) <= gap_x and -gap_y <= v <= 1.0 + gap_y)
+        or (0.0 < max(-v, v - 1.0) <= gap_y and -gap_x <= u <= 1.0 + gap_x)
+        or (-2.0 * pad_y <= v < 0.0 and abs(u - 0.5) <= _BAR_WIDTH * 0.75)
     )
-    nearest = min(
-        ((distance / span, side, along) for side, distance, span, along, cross in candidates
-         if 0.0 < distance <= span and -cross <= along <= 1.0 + cross),
-        default=None,
-    )
-    if nearest is None:
-        return None
-    _, side, along = nearest
-    return side, round(_EDGE_FEEDBACK_STEPS * min(0.98, max(0.02, along)))
 
 
 @dataclass(slots=True)
@@ -150,46 +141,18 @@ class ScreenHandleGrab:
 @lru_cache(maxsize=40)
 def window_handles_rgba(
     margins: tuple[int, int], active: tuple[int, ...] = (), grabbed: bool = False, *, aspect_steps: int = 57,
-    visible_corners: tuple[tuple[int, ...], ...] = (), edge_feedback: tuple[int, int] | None = None,
+    visible_corners: tuple[tuple[int, ...], ...] = (),
 ) -> np.ndarray:
     """Render the Meta Windows resize arcs and display bar."""
     return exterior_handles_rgba(
         margins, active, grabbed, aspect_steps=aspect_steps, crop=False,
-        visible_corners=visible_corners, edge_feedback=edge_feedback,
+        visible_corners=visible_corners,
     )
-
-
-def _draw_edge_feedback(image, cue, px, py, w, h, unit_x, unit_y):
-    side, step = cue
-    along = step / _EDGE_FEEDBACK_STEPS
-    vertical = side in (0, 2)
-    if vertical:
-        offset = min(px * 0.65, unit_x * 0.045)
-        x = px - offset if side == 0 else px + w + offset
-        y = py + h * (1.0 - along)
-        cross, length = min(offset / 3, (px - offset) / 3), unit_y * 0.085
-        rx, ry = cross, length
-    else:
-        offset = min(py * 0.65, unit_y * 0.045)
-        x = px + w * along
-        y = py - offset if side == 1 else py + h + offset
-        cross, length = min(offset / 3, (py - offset) / 3), unit_x * 0.085
-        rx, ry = length, cross
-    if cross <= 0.0:
-        return
-    x0, y0 = max(0, int(x - 3 * rx)), max(0, int(y - 3 * ry))
-    x1, y1 = min(image.width, int(x + 3 * rx) + 1), min(image.height, int(y + 3 * ry) + 1)
-    xx, yy = np.meshgrid((np.arange(x0, x1) - x) / rx, (np.arange(y0, y1) - y) / ry, sparse=True)
-    narrow, long = (xx, yy) if vertical else (yy, xx)
-    alpha = (147.0 * np.exp(-9.0 * narrow**2) + 24.0 * np.exp(-0.5 * narrow**2)) * np.exp(-0.5 * long**2)
-    patch = np.full((y1 - y0, x1 - x0, 4), 255, dtype=np.uint8)
-    patch[:, :, 3] = alpha.astype(np.uint8)
-    image.alpha_composite(Image.fromarray(patch), (x0, y0))
 
 
 def exterior_handles_rgba(
     margins: tuple[int, int], active: tuple[int, ...], grabbed: bool, *, aspect_steps: int, crop: bool,
-    visible_corners: tuple[tuple[int, ...], ...] = (), edge_feedback: tuple[int, int] | None = None,
+    visible_corners: tuple[tuple[int, ...], ...] = (),
 ) -> np.ndarray:
     """Share the window-handle styling without showing move and crop controls together."""
     # Supersample thin white marks before the atlas is mapped to world space.
@@ -260,8 +223,6 @@ def exterior_handles_rgba(
             rx, ry = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key)
             pill(key, width * 0.5, y, rx, ry, min(0.08 * unit_x, 0.16 * w) - rx, 0.0)
     else:
-        if edge_feedback is not None:
-            _draw_edge_feedback(image, edge_feedback, px, py, w, h, unit_x, unit_y)
         active_radius = 0.0095 if grabbed else 0.008
         ry = h * (active_radius if active == MOVE_HANDLE else 0.007)
         rx = unit_x * ry / unit_y
