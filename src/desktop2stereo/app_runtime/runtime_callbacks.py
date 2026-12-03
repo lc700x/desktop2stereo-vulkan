@@ -414,6 +414,21 @@ class RuntimeCallbacks:
                         flush=True,
                     )
                 return False
+        if action == "persist_openxr_edge_softening":
+            from gui.config import save_yaml
+            from stereo_runtime.hot_reload import read_yaml
+
+            try:
+                settings_path = os.path.join(self.context.base_dir, "settings.yaml")
+                settings = read_yaml(settings_path)
+                settings["OpenXR Soft Screen Edges"] = values.get("enabled") is True
+                ok, error = save_yaml(settings_path, settings)
+                if not ok:
+                    raise OSError(error)
+                return True
+            except (OSError, ValueError) as exc:
+                print(f"[OpenXRViewer] screen edge setting save failed: {exc}", flush=True)
+                return False
         if action == "persist_openxr_glow_mode":
             try:
                 environment = str(

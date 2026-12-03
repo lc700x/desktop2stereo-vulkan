@@ -524,6 +524,7 @@ def _openxr_filament_config(
             if isinstance(settings.get("OpenXR Room Settings", {}), dict)
             else {}
         ),
+        "screen_edge_softening": settings.get("OpenXR Soft Screen Edges") is True,
         "filament_glow_modes": _openxr_glow_modes(settings),
         "filament_glow_transparencies": dict(saved_transparency),
     }

@@ -733,6 +733,7 @@ class OpenXrVulkanConfig:
     filament_screen_states: dict[str, Any] = field(default_factory=dict)
     filament_room_states: dict[str, Any] = field(default_factory=dict)
     filament_glow_modes: dict[str, str] = field(default_factory=dict)
+    screen_edge_softening: bool = False
     filament_glow_transparencies: dict[str, float] = field(default_factory=dict)
     filament_ambient_light_color: tuple[float, float, float] = (0.14, 0.13, 0.15)
     filament_ambient_light_intensity_lux: float = 30000.0
@@ -1120,6 +1121,9 @@ class OpenXrVulkanPresenter(
         self._screen_quad_texture_extent: tuple[int, int] | None = None
         self._screen_quad_max_extent: tuple[int, int] | None = None
         self._screen_quad_sampling_mode = "full_source"
+        self._screen_quad_edge_alpha = False
+        self._screen_quad_soft_edges = bool(self.config.screen_edge_softening)
+        self._screen_edge_softening = bool(self.config.screen_edge_softening)
         self._last_screen_quad_reprojection_status: tuple[Any, ...] | None = None
         if self._on_breakdown_set_latest is not None:
             self._on_breakdown_set_latest(
@@ -6078,6 +6082,7 @@ class OpenXrVulkanPresenter(
         self._settings_menu_values["screen_allow_curve"] = bool(self._settings_menu_allow_curve)
         show_glow = bool(self._filament_glow_environment_enabled)
         self._settings_menu_values["show_glow_tab"] = show_glow
+        self._settings_menu_values["glow:edge_softening"] = self._screen_edge_softening
         self._settings_menu_values["glow:mode"] = self._normalize_filament_glow_mode(
             self._filament_glow_mode
         )
@@ -7271,6 +7276,14 @@ class OpenXrVulkanPresenter(
                 "set_runtime_settings",
                 settings={"depth_strength": 0.25, "cross_eyed": False},
                 persist=True,
+            )
+            self._settings_menu.mark_dirty()
+            return
+        if key == "glow:edge_softening":
+            self._screen_edge_softening = not self._screen_edge_softening
+            self._settings_menu_values[key] = self._screen_edge_softening
+            self._dispatch_controller_shortcut(
+                "persist_openxr_edge_softening", enabled=self._screen_edge_softening,
             )
             self._settings_menu.mark_dirty()
             return
@@ -8983,7 +8996,7 @@ class OpenXrVulkanPresenter(
         )
         if sampled:
             usage_flags |= xr.SwapchainUsageFlags.SAMPLED_BIT
-        if self._filament_multiview_layer_readback_requested and array_size >= 2:
+        if self._preview_queue is not None or (self._filament_multiview_layer_readback_requested and array_size >= 2):
             usage_flags |= xr.SwapchainUsageFlags.TRANSFER_SRC_BIT
         create_info = xr.SwapchainCreateInfo(
             usage_flags=usage_flags,
@@ -10994,6 +11007,7 @@ class OpenXrVulkanPresenter(
                 "frame_slot": int(self.frame_count) % 3,
                 "push_constants": screen_push_constants,
                 "source_crop_uv": source_crop_uv,
+                "edge_softening": self._screen_edge_softening,
                 "clear_color": self.config.clear_color,
                 "wait_semaphore": wait_semaphore,
                 "screen_underlay": controller_underlay,
@@ -13454,6 +13468,7 @@ class OpenXrVulkanPresenter(
                     "source": screen_source,
                     "push_constants": self._projection_screen_push_constants(views[0]),
                     "source_crop_uv": (0.0, 0.0, 1.0, 1.0),
+                    "edge_softening": self._screen_edge_softening,
                 }
             )
         for spec in self._last_tool_quad_preview_specs:
@@ -16170,8 +16185,14 @@ class OpenXrVulkanPresenter(
                 layers.append(cylinder_layer)
                 layer_types.append("CylinderKHR")
             else:
+                layer_flags = {}
+                if self._screen_quad_edge_alpha:
+                    flags = self.xr.CompositionLayerFlags
+                    layer_flags["layer_flags"] = (
+                        flags.BLEND_TEXTURE_SOURCE_ALPHA_BIT | flags.UNPREMULTIPLIED_ALPHA_BIT
+                    )
                 layers.append(builder.quad_layer(
-                    swapchain, position, screen_width, screen_height, rotation, eye_index,
+                    swapchain, position, screen_width, screen_height, rotation, eye_index, **layer_flags,
                 ))
                 layer_types.append("Quad")
         return layers, layer_types
@@ -16196,7 +16217,10 @@ class OpenXrVulkanPresenter(
     ) -> None:
         if not self._can_use_screen_quad_reprojection(frame):
             raise RuntimeError("screen Quad prerequisites are unavailable")
-        if self._screen_quad_reprojection_frame_id == int(frame.frame_id):
+        if (
+            self._screen_quad_reprojection_frame_id == int(frame.frame_id)
+            and self._screen_quad_soft_edges == self._screen_edge_softening
+        ):
             self._reuse_screen_quad_layers()
             return
         source_width = int(frame.left_eye.width)
@@ -16262,8 +16286,34 @@ class OpenXrVulkanPresenter(
             width = source_width
             height = source_height
             sampling_mode = "full_source"
+            # Full-size sources can use the same single fullscreen copy
+            # shader, including when the softer edge was explicitly selected.
+            if self._screen_edge_softening and projection_pass is not None:
+                sampled_texture = projection_pass.supports_stereo_quality_image(
+                    "native_mip", target_format=pass_format,
+                )
+                if sampled_texture:
+                    sampling_mode = "native_mip"
 
+        edge_pixels = (
+            max(2.0, min(12.0, min(width, height) * 0.008))
+            if self._screen_edge_softening else 1.5
+        )
         previous_texture_extent = self._screen_quad_texture_extent
+        diagnostic = _env_flag("D2S_OPENXR_SCREEN_QUAD_EYE_DIAGNOSTIC")
+        frame_slot = int(self.frame_count) % 3
+        slot_available = getattr(projection_pass, "screen_quad_quality_slot_available", None)
+        if (
+            sampled_texture and not diagnostic and self._last_screen_quad_layers
+            and previous_texture_extent == (width, height)
+            and callable(slot_available) and not slot_available(frame_slot, sampling_mode)
+        ):
+            # OpenXR composes the most recently released image. Releasing an
+            # acquired but unwritten image replaces the last good stereo pair.
+            self._reuse_screen_quad_layers()
+            if self._on_breakdown_inc is not None:
+                self._on_breakdown_inc("openxr_screen_quad_quality_skip", 1)
+            return
         upload_started = time.perf_counter()
         self._ensure_quad_swapchains(
             width,
@@ -16275,7 +16325,6 @@ class OpenXrVulkanPresenter(
         self._screen_quad_texture_extent = (width, height)
         self._screen_quad_sampling_mode = sampling_mode
         prepare_source = frame.metadata["_vulkan_source_prepare_for_sampling"]
-        diagnostic = _env_flag("D2S_OPENXR_SCREEN_QUAD_EYE_DIAGNOSTIC")
         copy_timeline = 0
 
         with _acquired_swapchain_pair(
@@ -16319,8 +16368,9 @@ class OpenXrVulkanPresenter(
                             "target": self._quad_swapchains[eye_index]
                             .resources[image_index],
                             "target_rect": (0, 0, width, height),
+                            "edge_pixels": edge_pixels,
                             "eye_index": eye_index,
-                            "frame_slot": int(self.frame_count) % 3,
+                            "frame_slot": frame_slot,
                             "wait_semaphore": prepare_source(
                                 frame.frame_id,
                                 eye_index,
@@ -16337,19 +16387,8 @@ class OpenXrVulkanPresenter(
                     wait_for_timeline=ready_timeline,
                 )
                 if submitted_timeline is None:
-                    # Never substitute a lower-quality scale here.  Keep the
-                    # last released Quad layers when the bounded quality slots
-                    # are still in flight; retry on the next source frame.
-                    if (
-                        self._last_screen_quad_layers
-                        and previous_texture_extent == (width, height)
-                    ):
-                        self._screen_quad_reprojection_active = True
-                        if self._on_breakdown_inc is not None:
-                            self._on_breakdown_inc(
-                                "openxr_screen_quad_quality_skip", 1
-                            )
-                        return
+                    # Ownership has already transferred. Drop the Quad layer
+                    # and render Projection instead of composing stale images.
                     raise RuntimeError(
                         "screen Quad quality submission is unavailable"
                     )
@@ -16398,6 +16437,8 @@ class OpenXrVulkanPresenter(
             int(frame.metadata.get("_vulkan_consumer_release_timeline", 0)),
             copy_timeline,
         )
+        self._screen_quad_edge_alpha = sampled_texture and not diagnostic
+        self._screen_quad_soft_edges = self._screen_edge_softening
         screen_layers, screen_layer_types = self._build_screen_quad_layers()
         if views is not None and self._screen_quad_glow_requested:
             glow_layers = self._render_screen_quad_glow(
@@ -18499,6 +18540,7 @@ def _acquired_swapchain_pair(xr: Any, eyes: tuple[_EyeSwapchain, _EyeSwapchain])
     )
     queue_lock = getattr(context, "_lock", nullcontext())
     acquired: list[tuple[_EyeSwapchain, int]] = []
+    waited: list[_EyeSwapchain] = []
     try:
         for eye in eyes:
             with queue_lock:
@@ -18509,9 +18551,10 @@ def _acquired_swapchain_pair(xr: Any, eyes: tuple[_EyeSwapchain, _EyeSwapchain])
                 eye.handle,
                 xr.SwapchainImageWaitInfo(timeout=xr.INFINITE_DURATION),
             )
+            waited.append(eye)
         yield tuple(image_index for _eye, image_index in acquired)
     finally:
-        for eye, _image_index in reversed(acquired):
+        for eye in reversed(waited):
             with queue_lock:
                 xr.release_swapchain_image(eye.handle)
 

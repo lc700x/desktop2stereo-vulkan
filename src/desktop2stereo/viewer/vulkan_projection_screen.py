@@ -1338,6 +1338,10 @@ class VulkanProjectionScreenPass:
                 sType=vk.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
                 setLayoutCount=1,
                 pSetLayouts=[self.descriptor_set_layout],
+                pushConstantRangeCount=1,
+                pPushConstantRanges=[vk.VkPushConstantRange(
+                    stageFlags=vk.VK_SHADER_STAGE_FRAGMENT_BIT, offset=0, size=16,
+                )],
             ),
             None,
         )
@@ -1877,6 +1881,7 @@ class VulkanProjectionScreenPass:
                     item.get("source_crop_uv", (0.0, 0.0, 1.0, 1.0))
                 ),
                 source_ready_in_submission=True,
+                edge_softening=bool(item.get("edge_softening", False)),
                 descriptor_set=self.preview_descriptor_sets[descriptor_index],
                 descriptor_timelines=self.preview_descriptor_timelines,
                 descriptor_index=descriptor_index,
@@ -1965,6 +1970,7 @@ class VulkanProjectionScreenPass:
                 push_constants=item["push_constants"],
                 clear_color=item["clear_color"],
                 source_crop_uv=item.get("source_crop_uv"),
+                edge_softening=bool(item.get("edge_softening", False)),
                 target_rect=item.get("target_rect"),
                 overlay=bool(load_target),
             )
@@ -2295,6 +2301,7 @@ class VulkanProjectionScreenPass:
                 push_constants=item["push_constants"],
                 clear_color=item["clear_color"],
                 source_crop_uv=item.get("source_crop_uv"),
+                edge_softening=bool(item.get("edge_softening", False)),
             )
             filtered["target_old_layout"] = self.context.image_state(scratch.image).layout
             filtered_draws.append(filtered)
@@ -2446,6 +2453,7 @@ class VulkanProjectionScreenPass:
                     push_constants=item["push_constants"],
                     clear_color=item["clear_color"],
                     source_crop_uv=item.get("source_crop_uv"),
+                    edge_softening=bool(item.get("edge_softening", False)),
                     target_rect=item.get("target_rect"),
                     source_ready_in_submission=True,
                     overlay=bool(load_target),
@@ -2538,6 +2546,25 @@ class VulkanProjectionScreenPass:
             and (not use_rcas or self.rcas_pipeline is not None)
         )
 
+    def screen_quad_quality_slot_available(self, frame_slot: int, mode: str) -> bool:
+        """Check the stereo ring before acquiring OpenXR swapchain images."""
+        completed = self.context.completed_timeline_value()
+        if completed is None:
+            return False
+        indices = ((eye * 3 + frame_slot) % self._DESCRIPTOR_COUNT for eye in range(2))
+        if mode == "native_mip":
+            return all(self.descriptor_timelines[index] <= completed for index in indices)
+        slot = frame_slot % self._QUALITY_SLOT_COUNT
+        return (
+            self.quality_slot_timelines[slot] <= completed
+            and self.mip_slot_timelines[slot] <= completed
+            and all(
+                max(self.descriptor_timelines[index], self.rcas_descriptor_timelines[index],
+                    self.quality_descriptor_timelines[index]) <= completed
+                for index in indices
+            )
+        )
+
     def try_submit_stereo_image_copy(
         self,
         draws: list[dict[str, Any]],
@@ -2572,6 +2599,7 @@ class VulkanProjectionScreenPass:
                         descriptor_index,
                         descriptor_sets=self.descriptor_sets,
                         target_rect=item.get("target_rect"),
+                        edge_pixels=float(item.get("edge_pixels", 0.0)),
                     )
                 )
             except ValueError:
@@ -2806,6 +2834,7 @@ class VulkanProjectionScreenPass:
                 rcas = self._prepare_rcas_draw(
                     quality, mip, array_layer=0, eye_index=eye_index,
                     frame_slot=int(item["frame_slot"]), sharpness=self.rcas_sharpness,
+                    edge_pixels=float(item.get("edge_pixels", 0.0)) if direct_quad else 0.0,
                 )
                 rcas["target_old_layout"] = self.context.image_state(mip.image).layout
                 rcas_draws.append(rcas)
@@ -2836,6 +2865,7 @@ class VulkanProjectionScreenPass:
                     source_ready_in_submission=True,
                     descriptor_sets=self.descriptor_sets,
                     target_rect=item.get("target_rect"),
+                    edge_pixels=float(item.get("edge_pixels", 0.0)),
                 )
             else:
                 screen_draw = self._prepare_draw(
@@ -2843,6 +2873,7 @@ class VulkanProjectionScreenPass:
                     eye_index=eye_index, frame_slot=int(item["frame_slot"]),
                     push_constants=item["push_constants"], clear_color=item["clear_color"],
                     source_crop_uv=item.get("source_crop_uv"),
+                    edge_softening=bool(item.get("edge_softening", False)),
                     target_rect=item.get("target_rect"),
                     source_ready_in_submission=True,
                     overlay=bool(load_target),
@@ -3145,6 +3176,7 @@ class VulkanProjectionScreenPass:
         source_ready_in_submission: bool = False,
         descriptor_sets: list[Any] | None = None,
         target_rect: tuple[int, int, int, int] | None = None,
+        edge_pixels: float = 0.0,
     ) -> dict[str, Any]:
         if self.copy_pipeline is None or self.copy_pipeline_layout is None:
             raise RuntimeError("Vulkan projection mip copy pass is unavailable")
@@ -3191,6 +3223,9 @@ class VulkanProjectionScreenPass:
             "descriptor_index": descriptor_index,
             "target_old_layout": self.context.image_state(target.image).layout,
             "source_ready_in_submission": bool(source_ready_in_submission),
+            "payload": self.vk.ffi.new("char[]", struct.pack(
+                "<4f", float(target.width), float(target.height), edge_pixels, 0.0,
+            )),
         }
 
     def _prepare_quality_draw(
@@ -3617,6 +3652,7 @@ class VulkanProjectionScreenPass:
         push_constants: bytes,
         clear_color: tuple[float, float, float, float],
         source_crop_uv: tuple[float, float, float, float] | None = None,
+        edge_softening: bool = False,
         target_rect: tuple[int, int, int, int] | None = None,
         source_ready_in_submission: bool = False,
         descriptor_set: Any | None = None,
@@ -3671,7 +3707,7 @@ class VulkanProjectionScreenPass:
             (crop_buffer or self.screen_crop_buffers[descriptor_index]).write_bytes(
                 struct.pack(
                     "<8f", crop_x, crop_y, crop_width, crop_height,
-                    float(target.width), float(target.height), 0.0, 0.0,
+                    float(target.width), float(target.height), float(edge_softening), 0.0,
                 )
             )
         self.vk.vkUpdateDescriptorSets(
@@ -3859,6 +3895,7 @@ class VulkanProjectionScreenPass:
         eye_index: int,
         frame_slot: int,
         sharpness: float,
+        edge_pixels: float = 0.0,
     ) -> dict[str, Any]:
         if self.rcas_pipeline is None or self.rcas_pipeline_layout is None:
             raise RuntimeError("Vulkan projection RCAS pass is unavailable")
@@ -3893,7 +3930,7 @@ class VulkanProjectionScreenPass:
             1.0 / float(source.width),
             1.0 / float(source.height),
             float(sharpness),
-            0.0,
+            edge_pixels,
         )
         return {
             "source": source,

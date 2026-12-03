@@ -40,6 +40,12 @@ void main() {
     float contrast = exp2(-2.0 * (1.0 - sharpness));
     lobe = max(-(0.25 - 1.0 / 16.0), min(lobe, 0.0)) * contrast * noise;
     float reciprocal_lobe = 1.0 / max(abs(4.0 * lobe + 1.0), 0.000001);
+    float alpha = 1.0;
+    if (params.texel_sharpness.w > 0.0) {
+        vec2 distance_px = min(texture_uv, 1.0 - texture_uv) / texel;
+        vec2 edge = smoothstep(vec2(0.0), vec2(params.texel_sharpness.w), distance_px);
+        alpha = edge.x * edge.y;
+    }
     output_color = vec4(clamp((lobe * (b + d + f + h) + e) * reciprocal_lobe,
-        vec3(0.0), vec3(1.0)), 1.0);
+        vec3(0.0), vec3(1.0)), alpha);
 }

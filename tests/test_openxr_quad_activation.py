@@ -7,7 +7,7 @@ import pytest
 
 from app_runtime.output_contract import VulkanStereoOutputFrame
 from viewer.vulkan_resources import VulkanImageResource
-from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter
+from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter, _acquired_swapchain_pair
 
 
 def test_quad_glow_is_opt_in(monkeypatch) -> None:
@@ -109,13 +109,17 @@ def test_quad_only_preview_uses_the_source_still_visible_in_the_headset() -> Non
     assert submitted == [((displayed, None, views, 0), {"screen_in_projection": False})]
 
 
-def test_quad_keeps_sampled_extent_when_screen_temporarily_leaves_view() -> None:
+@pytest.mark.parametrize("slot_available", [True, False])
+def test_quad_keeps_sampled_extent_when_screen_temporarily_leaves_view(slot_available) -> None:
     presenter = OpenXrVulkanPresenter()
     presenter._can_use_screen_quad_reprojection = lambda _frame: True
     presenter._screen_quad_sampled_texture_requested = True
     presenter._screen_quad_texture_extent = (3072, 1728)
     presenter._screen_quad_sampling_mode = "downsample_lanczos_rcas"
     presenter._active_screen_sampling_plan = SimpleNamespace(quality_size=None)
+    presenter._last_screen_quad_layers = [object(), object()]
+    reused = []
+    presenter._reuse_screen_quad_layers = lambda: reused.append(True)
     presenter._quad_swapchains = [SimpleNamespace(handle=eye, resources=[object()]) for eye in (0, 1)]
     presenter.xr = SimpleNamespace(
         acquire_swapchain_image=lambda _handle: 0,
@@ -130,6 +134,7 @@ def test_quad_keeps_sampled_extent_when_screen_temporarily_leaves_view() -> None
     presenter._vulkan_projection_screen_pass = SimpleNamespace(
         target_format=43,
         supports_stereo_quality_image=lambda *_args, **_kwargs: True,
+        screen_quad_quality_slot_available=lambda *_args: slot_available,
         try_submit_stereo_quality_image=lambda *_args, **_kwargs: 7,
     )
     image = SimpleNamespace(width=3840, height=2160)
@@ -140,5 +145,48 @@ def test_quad_keeps_sampled_extent_when_screen_temporarily_leaves_view() -> None
 
     presenter._render_screen_quad_reprojection(frame)
 
-    assert ensured == [(3072, 1728)]
-    assert frame.metadata["_vulkan_consumer_release_timeline"] == 7
+    if slot_available:
+        assert ensured == [(3072, 1728)]
+        assert frame.metadata["_vulkan_consumer_release_timeline"] == 7
+    else:
+        assert ensured == []
+        assert reused == [True]
+        assert "_vulkan_consumer_release_timeline" not in frame.metadata
+
+
+def test_stereo_swapchain_pair_only_releases_images_that_were_waited() -> None:
+    eyes = tuple(SimpleNamespace(handle=eye, resources=[]) for eye in (0, 1))
+    released = []
+
+    def wait_for_eye(handle, _info):
+        if handle == 1:
+            raise TimeoutError("right eye is unavailable")
+
+    xr = SimpleNamespace(
+        acquire_swapchain_image=lambda _handle: 0,
+        wait_swapchain_image=wait_for_eye,
+        release_swapchain_image=released.append,
+        SwapchainImageWaitInfo=lambda **kwargs: kwargs,
+        INFINITE_DURATION=1,
+    )
+    with pytest.raises(TimeoutError), _acquired_swapchain_pair(xr, eyes):
+        pytest.fail("Both eye images must be ready before rendering")
+    assert released == [0]
+
+
+def test_desktop_edge_softening_updates_shared_glow_menu_selection() -> None:
+    from xr_viewer.desktop_settings_menu import _control_is_selected
+
+    presenter = OpenXrVulkanPresenter()
+    presenter._settings_menu.set_tab("glow")
+    key = "glow:edge_softening"
+    layout = presenter._settings_menu.controls(show_glow=True)
+    assert any(control.key == key for control in layout)
+
+    presenter._apply_desktop_settings_action(key, None)
+    assert presenter._screen_edge_softening
+    assert _control_is_selected(key, presenter._settings_menu_values)
+
+    presenter._apply_desktop_settings_action(key, None)
+    assert not presenter._screen_edge_softening
+    assert not _control_is_selected(key, presenter._settings_menu_values)

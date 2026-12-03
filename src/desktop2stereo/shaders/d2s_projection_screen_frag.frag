@@ -213,7 +213,8 @@ void main() {
     vec2 dx = dFdx(texture_uv);
     vec2 dy = dFdy(texture_uv);
     vec2 pixel_width = max(sqrt(dx * dx + dy * dy), vec2(1e-6));
-    vec2 edge_coverage = smoothstep(vec2(-0.75), vec2(0.75), edge_distance / pixel_width);
+    float inner_width = mix(0.85, 6.0, crop_state.target_viewport.z);
+    vec2 edge_coverage = smoothstep(vec2(-0.85), vec2(inner_width), edge_distance / pixel_width);
     float coverage = edge_coverage.x * edge_coverage.y;
     vec4 color = params.center.w < 0.0
         ? vec4(sample_easu(texture_uv), 1.0)

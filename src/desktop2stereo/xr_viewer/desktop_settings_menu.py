@@ -664,6 +664,8 @@ def _control_is_selected(key: str, values: dict[str, Any]) -> bool:
         except (TypeError, ValueError):
             return False
         return abs(angle - target_angles[key]) < 1e-3
+    if key == "glow:edge_softening":
+        return bool(values.get(key, False))
     if key.startswith("glow:"):
         return key == f"glow:{values.get('glow:mode', 'off')}"
     if key.startswith("room:model:"):
