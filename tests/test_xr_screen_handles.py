@@ -5,6 +5,7 @@ import pytest
 
 from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter
 from xr_viewer.overlay_textures import build_cursor_rgba
+from xr_viewer.screen_crop import crop_handles_rgba
 from xr_viewer.screen_handles import (
     MOVE_HANDLE,
     ScreenHandleGrab,
@@ -142,6 +143,20 @@ def test_cursor_gap_covers_the_exterior_and_the_move_bar_approach():
     assert not window_edge_gap_at(1.09, 0.5, margins)
     assert window_edge_gap_at(1.025, 0.5, margins)
     assert window_edge_gap_at(0.5, -0.13, margins)
+
+
+@pytest.mark.parametrize(("active", "grabbed", "opacity"), [((), False, 144), (MOVE_HANDLE, False, 232),
+                                                            (MOVE_HANDLE, True, 255)])
+def test_window_and_crop_marks_have_single_ink_and_non_ringing_coverage(active, grabbed, opacity):
+    atlas = window_handles_rgba((8, 8), active, grabbed, visible_corners=((0, 1), (2, 3)))
+    crop = crop_handles_rgba((8, 8), (0, 1) if active else (), grabbed)
+    assert np.all(atlas[:, :, :3] == 255)
+    assert np.all(crop[:, :, :3] == 255)
+    bar_profile = atlas[192:205, 192, 3].astype(int)
+    peak = np.argmax(bar_profile)
+    assert 0 < bar_profile[peak] <= opacity
+    assert np.all(np.diff(bar_profile[:peak + 1]) >= 0)
+    assert np.all(np.diff(bar_profile[peak:]) <= 0)
 
 
 def test_screen_reveals_only_nearby_corner_or_gap_feedback(monkeypatch):

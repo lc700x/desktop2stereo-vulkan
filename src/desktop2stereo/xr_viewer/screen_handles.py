@@ -155,10 +155,11 @@ def exterior_handles_rgba(
     visible_corners: tuple[tuple[int, ...], ...] = (),
 ) -> np.ndarray:
     """Share the window-handle styling without showing move and crop controls together."""
-    # Supersample thin white marks before the atlas is mapped to world space.
-    width, height = 1152, 648
-    image = Image.new("RGBA", (width, height))
-    draw = ImageDraw.Draw(image)
+    # Filter coverage only. Lanczos on a narrow translucent stroke produces
+    # bright/dark ringing; area reduction keeps a single clean contour.
+    width, height = 1536, 864
+    coverage = Image.new("L", (width, height))
+    draw = ImageDraw.Draw(coverage)
     pad_x, pad_y = (step / 64.0 for step in margins)
     w, h = width / (1.0 + 2.0 * pad_x), height / (1.0 + (2.0 if crop else 3.0) * pad_y)
     px, py = pad_x * w, pad_y * h
@@ -168,25 +169,25 @@ def exterior_handles_rgba(
     unit_x, unit_y = w / aspect, h
     size = min(1.0, pad_x * aspect / 0.055, pad_y / 0.055)
     corner_gap, corner_radius, corner_size = _window_corner_metrics(margins, aspect)
-    stroke_x, stroke_y = 0.006 * unit_x * size, 0.006 * unit_y * size
+    stroke_x, stroke_y = 0.0055 * unit_x * size, 0.0055 * unit_y * size
 
-    def color_for(key):
+    def opacity_for(key):
         if key != active:
-            return (255, 255, 255, 112)
-        return (255, 255, 255, 255 if grabbed else 232)
+            return 144
+        return 255 if grabbed else 232
 
     def emphasis_for(key):
-        return (1.55 if grabbed else 1.25) if key == active else 1.0
+        return (1.30 if grabbed else 1.14) if key == active else 1.0
 
     def pill(key, x, y, rx, ry, straight_x, straight_y):
-        color = color_for(key)
+        opacity = opacity_for(key)
         if straight_y:
-            draw.rectangle((x - rx, y - straight_y, x + rx, y + straight_y), fill=color)
+            draw.rectangle((x - rx, y - straight_y, x + rx, y + straight_y), fill=opacity)
         else:
-            draw.rectangle((x - straight_x, y - ry, x + straight_x, y + ry), fill=color)
+            draw.rectangle((x - straight_x, y - ry, x + straight_x, y + ry), fill=opacity)
         for sign in (-1, 1):
             xx, yy = x + sign * straight_x, y + sign * straight_y
-            draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=color)
+            draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=opacity)
 
     for x_side, x, sx in ((0, px, -1), (2, width - px, 1)):
         for y_side, y, sy in ((1, py, -1), (3, py + h, 1)):
@@ -199,7 +200,7 @@ def exterior_handles_rgba(
             radius = 0.020 * size if crop else corner_radius
             emphasis = emphasis_for(key)
             s = size if crop else corner_size
-            rx, ry = 0.006 * unit_x * s * emphasis, 0.006 * unit_y * s * emphasis
+            rx, ry = 0.0055 * unit_x * s * emphasis, 0.0055 * unit_y * s * emphasis
             if crop:
                 # Straight arms and a rounded 90-degree bend distinguish crop from resize.
                 arm_x, arm_y = 0.022 * size * unit_x, 0.022 * size * unit_y
@@ -209,7 +210,7 @@ def exterior_handles_rgba(
                 angle = radians(degree)
                 xx = center_x + sx * unit_x * radius * cos(angle)
                 yy = center_y + sy * unit_y * radius * sin(angle)
-                draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=color_for(key))
+                draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=opacity_for(key))
 
     if crop:
         # Mutually independent edge controls; keep each pill wholly in its hit band.
@@ -223,8 +224,9 @@ def exterior_handles_rgba(
             rx, ry = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key)
             pill(key, width * 0.5, y, rx, ry, min(0.08 * unit_x, 0.16 * w) - rx, 0.0)
     else:
-        active_radius = 0.0095 if grabbed else 0.008
-        ry = h * (active_radius if active == MOVE_HANDLE else 0.007)
+        ry = h * 0.006 * emphasis_for(MOVE_HANDLE)
         rx = unit_x * ry / unit_y
         pill(MOVE_HANDLE, width * 0.5, py + h * (1.0 + _BAR_DROP), rx, ry, w * _BAR_WIDTH * 0.5 - rx, 0.0)
-    return np.asarray(image.resize((384, 216), Image.Resampling.LANCZOS))
+    rgba = np.full((216, 384, 4), 255, dtype=np.uint8)
+    rgba[:, :, 3] = np.asarray(coverage.resize((384, 216), Image.Resampling.BOX))
+    return rgba
