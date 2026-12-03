@@ -318,8 +318,24 @@ def _navigation_button_style(ft: Any, active: bool) -> Any:
     )
 
 
-def _make_step_button_style(ft: Any) -> Any:
+def _make_step_button_style(ft: Any, *, placement: bool = False) -> Any:
     state = ft.ControlState
+    if placement:
+        ink = _menu_color("text_primary")
+        return ft.ButtonStyle(
+            bgcolor="transparent",
+            color={state.DEFAULT: ink, state.DISABLED: _menu_color("text_disabled")},
+            side={
+                state.DEFAULT: ft.BorderSide(1, ink),
+                state.HOVERED: ft.BorderSide(2, ink),
+                state.PRESSED: ft.BorderSide(2, ink),
+                state.DISABLED: ft.BorderSide(1, _menu_color("text_disabled")),
+            },
+            padding=ft.Padding.symmetric(horizontal=0, vertical=0),
+            elevation=0,
+            shape=ft.CircleBorder(),
+            alignment=ft.Alignment.CENTER,
+        )
     return ft.ButtonStyle(
         bgcolor={
             state.DEFAULT: _menu_color("primary_container"),
@@ -1199,14 +1215,14 @@ def _run_flet_desktop_settings_app(
                     ),
                 )
 
-            def make_step_button(control: Any) -> Any:
+            def make_step_button(control: Any, *, placement: bool = False) -> Any:
                 return ft.FilledButton(
                     content=_make_step_button_label(ft, str(control.key)),
                     on_click=queue_button(str(control.key)),
                     disabled=not bool(control.enabled),
                     width=_FLET_STEP_BUTTON_SIZE,
                     height=_FLET_STEP_BUTTON_SIZE,
-                    style=_make_step_button_style(ft),
+                    style=_make_step_button_style(ft, placement=placement),
                 )
 
             def nav_button(control: Any) -> Any:
@@ -1263,6 +1279,7 @@ def _run_flet_desktop_settings_app(
 
             def render_slider(control: Any) -> Any:
                 key = str(control.key)
+                placement = getattr(control, "group", "") == "screen_placement"
                 try:
                     current = float(values.get(key, float(control.minimum)))
                 except (TypeError, ValueError):
@@ -1282,8 +1299,8 @@ def _run_flet_desktop_settings_app(
                     min=float(control.minimum),
                     max=float(control.maximum),
                     divisions=_slider_divisions(control),
-                    active_color=_menu_color("primary"),
-                    inactive_color=_menu_color("track"),
+                    active_color=_menu_color("text_primary" if placement else "primary"),
+                    inactive_color=_menu_color("text_primary" if placement else "track"),
                     thumb_color=_menu_color("text_primary"),
                     overlay_color=_menu_color("primary_hover_container"),
                     on_change=queue_slider(
@@ -1303,14 +1320,14 @@ def _run_flet_desktop_settings_app(
                 )
                 minus_control, plus_control = step_controls_for(key)
                 minus_button = (
-                    make_step_button(minus_control)
+                    make_step_button(minus_control, placement=placement)
                     if minus_control is not None else ft.Container(
                         width=_FLET_STEP_BUTTON_SIZE,
                         height=_FLET_STEP_BUTTON_SIZE,
                     )
                 )
                 plus_button = (
-                    make_step_button(plus_control)
+                    make_step_button(plus_control, placement=placement)
                     if plus_control is not None else ft.Container(
                         width=_FLET_STEP_BUTTON_SIZE,
                         height=_FLET_STEP_BUTTON_SIZE,
@@ -1361,6 +1378,7 @@ def _run_flet_desktop_settings_app(
                 ]
                 children: list[Any] = []
                 pending_buttons: list[Any] = []
+                footer_switch = None
 
                 def flush_buttons() -> None:
                     if not pending_buttons:
@@ -1445,12 +1463,12 @@ def _run_flet_desktop_settings_app(
                                 on_change=lambda _event, toggle_key=str(item.key): queue_action(toggle_key),
                             )
                             toggle_widgets[str(item.key)] = toggle
-                            children.append(
-                                ft.Row(
-                                    controls=[toggle],
-                                    alignment=ft.MainAxisAlignment.START,
+                            if item.key == "glow:edge_softening":
+                                footer_switch = toggle
+                            else:
+                                children.append(
+                                    ft.Row(controls=[toggle], alignment=ft.MainAxisAlignment.START)
                                 )
-                            )
                         else:
                             width = None
                             key = str(item.key)
@@ -1466,16 +1484,19 @@ def _run_flet_desktop_settings_app(
                     flush_buttons()
 
                 if reset_items:
+                    footer = [
+                        make_button(item, width=_reset_button_width_for_group(group_key))
+                        for item in reset_items
+                    ]
+                    if footer_switch is not None:
+                        footer.insert(0, footer_switch)
                     children.append(
                         ft.Row(
-                            controls=[
-                                make_button(
-                                    item,
-                                    width=_reset_button_width_for_group(group_key),
-                                )
-                                for item in reset_items
-                            ],
-                            alignment=ft.MainAxisAlignment.END,
+                            controls=footer,
+                            alignment=(
+                                ft.MainAxisAlignment.SPACE_BETWEEN if footer_switch is not None
+                                else ft.MainAxisAlignment.END
+                            ),
                         )
                     )
 

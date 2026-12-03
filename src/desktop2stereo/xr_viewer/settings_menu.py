@@ -593,10 +593,10 @@ class OpenXrSettingsMenu:
                 ),
                 group="glow_transparency",
             )
-            add_group("screen_edge", _CONTENT_PANEL_LEFT, 504, _CONTENT_PANEL_WIDTH, 96, title="")
             add_button(
                 "glow:edge_softening", "Soft screen edges",
-                (_CONTENT_LEFT, 520, _CONTENT_WIDTH, 64), group="screen_edge",
+                (_CONTENT_LEFT, 432, 304, _MENU_SECONDARY_BUTTON_HEIGHT),
+                group="glow_transparency", kind="toggle",
             )
         elif self.tab == "room":
             y = _CONTENT_TOP

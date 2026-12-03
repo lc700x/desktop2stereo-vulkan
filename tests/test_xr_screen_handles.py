@@ -163,7 +163,9 @@ def test_screen_reveals_only_nearby_corner_or_gap_feedback(monkeypatch):
     cursor = build_cursor_rgba()
     specs = presenter._cursor_overlay_specs(cursor, pose, np.zeros(3))
     assert [spec[0] for spec in specs if spec[0].endswith("_1")] == ["laser_cursor_1"]
-    assert specs[-1][1] is cursor
+    ring = specs[-1][1]
+    assert ring[32, 32, 3] == 0
+    assert np.unique(ring[ring[:, :, 3] > 0], axis=0).tolist() == [[80, 180, 255, 235]]
     assert specs[-1][2] == pytest.approx((1.2576, 1.0, -1.989))
     presenter._rocm_openxr_runtime_active = True
     assert presenter._filter_tool_quad_specs_for_runtime([("laser_cursor_0",), ("laser_cursor_1",)]) == [

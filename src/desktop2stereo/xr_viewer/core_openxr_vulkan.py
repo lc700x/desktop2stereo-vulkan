@@ -17127,7 +17127,11 @@ class OpenXrVulkanPresenter(
             if window_hit is not None:
                 matrix = self._window_cursor_matrix(window_hit)
                 if matrix is not None:
-                    specs.append(self._laser_cursor_spec(hand, rgba, matrix, head))
+                    ring = self._tool_quad_texture_cache.get("handle_cursor")
+                    if ring is None:
+                        ring = build_cursor_rgba(64, hollow=True)
+                        self._tool_quad_texture_cache["handle_cursor"] = ring
+                    specs.append(self._laser_cursor_spec(hand, ring, matrix, head))
                     continue
             origin, direction = self._controller_interaction_ray(hand)
             if origin is None or direction is None:
@@ -17410,8 +17414,7 @@ class OpenXrVulkanPresenter(
         )
         screen_osd_active = now - float(self._screen_osd_show_t) < 2.5
         if preset_osd_active or screen_osd_active:
-            # Match the legacy screen OSD: dark rounded panel, grey labels,
-            # cyan values, and a centered text group.
+            # Keep adjustments monochrome in the same rounded housing.
             if screen_osd_active:
                 msdf_atlas = self._msdf_font_atlas
                 osd_key = (
@@ -17430,13 +17433,13 @@ class OpenXrVulkanPresenter(
                 ):
                     if msdf_atlas is not None:
                         runs = (
-                            ("Size", (150, 158, 185, 255)),
+                            ("Size", (245, 248, 255, 255)),
                             (
                                 f"{width:.2f} x {height:.2f} m",
-                                (0, 210, 230, 255),
+                                (245, 248, 255, 255),
                             ),
-                            ("Dist", (150, 158, 185, 255)),
-                            (f"{screen_distance:.2f} m", (0, 210, 230, 255)),
+                            ("Dist", (245, 248, 255, 255)),
+                            (f"{screen_distance:.2f} m", (245, 248, 255, 255)),
                         )
                         canvas_width, canvas_height, msdf_runs = _layout_msdf_osd_runs(
                             msdf_atlas, runs
@@ -17446,6 +17449,7 @@ class OpenXrVulkanPresenter(
                                 width=canvas_width,
                                 height=canvas_height,
                                 runs=msdf_runs,
+                                radius=canvas_height // 2,
                             )
                         else:
                             from .overlay_textures import build_msdf_text_osd_rgba
@@ -17454,6 +17458,7 @@ class OpenXrVulkanPresenter(
                                 msdf_atlas,
                                 size=(canvas_width, canvas_height),
                                 runs=msdf_runs,
+                                radius=canvas_height // 2,
                             )
                     else:
                         canvas_width, canvas_height = 512, 78

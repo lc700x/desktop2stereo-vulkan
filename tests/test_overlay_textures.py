@@ -570,7 +570,7 @@ def test_screen_preset_osd_matches_legacy_colors_and_centering():
     assert np.any(np.all(rgba[:, :, :3] == (0, 210, 230), axis=2))
 
 
-def test_screen_adjust_osd_matches_legacy_centered_style():
+def test_screen_adjust_osd_is_centered_with_monochrome_text():
     rgba = build_screen_adjust_osd_rgba(2.4, 3.5)
 
     assert rgba.shape == (78, 512, 4)
@@ -578,8 +578,9 @@ def test_screen_adjust_osd_matches_legacy_centered_style():
     assert rgba.flags.c_contiguous
     assert tuple(rgba[0, 0]) == (0, 0, 0, 0)
     assert np.any(np.all(rgba[:, :, :3] == (32, 32, 36), axis=2))
-    assert np.any(np.all(rgba[:, :, :3] == (150, 158, 185), axis=2))
-    assert np.any(np.all(rgba[:, :, :3] == (0, 210, 230), axis=2))
+    assert np.any(np.all(rgba[:, :, :3] == (245, 248, 255), axis=2))
+    assert not np.any(np.all(rgba[:, :, :3] == (0, 210, 230), axis=2))
+    assert rgba[0, 22, 3] == 0
 
     alpha = rgba[:, :, 3]
     occupied = np.where(alpha > 0)

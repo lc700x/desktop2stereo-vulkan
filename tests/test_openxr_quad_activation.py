@@ -175,18 +175,23 @@ def test_stereo_swapchain_pair_only_releases_images_that_were_waited() -> None:
 
 
 def test_desktop_edge_softening_updates_shared_glow_menu_selection() -> None:
-    from xr_viewer.desktop_settings_menu import _control_is_selected
+    from xr_viewer.desktop_settings_menu import _toggle_value_for
 
     presenter = OpenXrVulkanPresenter()
     presenter._settings_menu.set_tab("glow")
     key = "glow:edge_softening"
-    layout = presenter._settings_menu.controls(show_glow=True)
-    assert any(control.key == key for control in layout)
+    layout = {control.key: control for control in presenter._settings_menu.controls(show_glow=True)}
+    switch = layout[key]
+    reset = layout["reset:glow_transparency"]
+    assert switch.kind == "toggle"
+    assert switch.group == reset.group == "glow_transparency"
+    assert switch.rect[1::2] == reset.rect[1::2]
+    assert switch.rect[2] < reset.rect[0]
 
     presenter._apply_desktop_settings_action(key, None)
     assert presenter._screen_edge_softening
-    assert _control_is_selected(key, presenter._settings_menu_values)
+    assert _toggle_value_for(key, presenter._settings_menu_values)
 
     presenter._apply_desktop_settings_action(key, None)
     assert not presenter._screen_edge_softening
-    assert not _control_is_selected(key, presenter._settings_menu_values)
+    assert not _toggle_value_for(key, presenter._settings_menu_values)

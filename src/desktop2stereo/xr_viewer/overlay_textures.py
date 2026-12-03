@@ -516,12 +516,13 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         )
         track_left = x0 + 10
         track_right = x1 - 10
+        placement = control.group == "screen_placement"
         target.rounded_rectangle(
             (track_left, center_y - 4, track_right, center_y + 4),
-            radius=4, fill=colors["track"],
+            radius=4, fill=colors["text"] if placement else colors["track"],
         )
         fill_x = int(track_left + (track_right - track_left) * fraction)
-        if fill_x > track_left:
+        if not placement and fill_x > track_left:
             target.rounded_rectangle(
                 (track_left, center_y - 4, fill_x, center_y + 4),
                 radius=4, fill=colors["blue_hover"] if control.key == hover_key else colors["blue"],
@@ -547,10 +548,12 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
                 button_fill, glyph_color = (
                     colors["blue_container"], colors["blue_state_text"]
                 )
-            target.ellipse(
-                (step_x - 16, center_y - 16, step_x + 16, center_y + 16),
-                fill=button_fill,
-            )
+            step_box = (step_x - 16, center_y - 16, step_x + 16, center_y + 16)
+            if placement:
+                glyph_color = colors["text"] if step_control.enabled else colors["disabled"]
+                target.ellipse(step_box, outline=glyph_color, width=3 if step_pressed or step_hovered else 2)
+            else:
+                target.ellipse(step_box, fill=button_fill)
             target.line(
                 (step_x - 5, center_y, step_x + 5, center_y),
                 fill=glyph_color, width=3,
@@ -944,7 +947,7 @@ def build_keyboard_rgba(show_shifted, keyboard_width, keyboard_height, font_type
     return np.ascontiguousarray(np.asarray(img, dtype=np.uint8)), keys
 
 
-def build_cursor_rgba(size=64):
+def build_cursor_rgba(size=64, *, hollow=False):
     size = max(8, int(size))
     yy, xx = np.ogrid[:size, :size]
     c = (size - 1) * 0.5
@@ -953,7 +956,7 @@ def build_cursor_rgba(size=64):
     inner = outer * CURSOR_RING_INNER_RATIO
     rgba = np.zeros((size, size, 4), dtype=np.uint8)
     rgba[d <= outer] = (80, 180, 255, 235)
-    rgba[d <= inner] = (255, 255, 255, 235)
+    rgba[d <= inner] = (0, 0, 0, 0) if hollow else (255, 255, 255, 235)
     return np.ascontiguousarray(rgba)
 
 
@@ -1015,7 +1018,7 @@ def build_screen_adjust_osd_rgba(
     draw = ImageDraw.Draw(img)
     draw.rounded_rectangle(
         [0, 0, ow - 1, oh - 1],
-        radius=12,
+        radius=oh // 2,
         fill=(32, 32, 36, 210),
     )
     if not draw_text:
@@ -1026,8 +1029,7 @@ def build_screen_adjust_osd_rgba(
         26, f"{size_value} {distance_value}", font_type
     )
     bold_font = load_overlay_font_for_text(26, "Size Dist", font_type, bold=True)
-    label_color = (150, 158, 185, 255)
-    value_color = (0, 210, 230, 255)
+    label_color = value_color = (245, 248, 255, 255)
     parts = (
         ("Size", label_color, bold_font),
         (size_value, value_color, font),

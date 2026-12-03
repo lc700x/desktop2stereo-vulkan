@@ -173,7 +173,7 @@ def exterior_handles_rgba(
     def color_for(key):
         if key != active:
             return (255, 255, 255, 112)
-        return (255, 255, 255, 255) if grabbed else (247, 250, 255, 232)
+        return (255, 255, 255, 255 if grabbed else 232)
 
     def emphasis_for(key):
         return (1.55 if grabbed else 1.25) if key == active else 1.0
