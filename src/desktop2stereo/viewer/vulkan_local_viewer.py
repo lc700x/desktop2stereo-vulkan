@@ -1061,6 +1061,7 @@ class VulkanLocalViewer:
         self._fps_overlay_reported = False
         self._fps_overlay_swapchain_supported = False
         self._cursor_texture_overlay: VulkanFpsOverlay | None = None
+        self._cursor_overlay_fallback_active = False
         self._media_bar_overlay: VulkanFpsOverlay | None = None
         self._media_browser_overlay: VulkanFpsOverlay | None = None
         self._media_state: dict[str, Any] = {}
@@ -1265,9 +1266,7 @@ class VulkanLocalViewer:
         glfw.set_mouse_button_callback(self.window, self._on_mouse_button)
         glfw.set_scroll_callback(self.window, self._on_scroll)
         self._create_device()
-        self._init_fps_overlay()
-        self._init_cursor_texture_overlay()
-        self._init_media_overlays()
+        self._init_vulkan_overlays()
         self._create_swapchain()
         self._create_sync()
         if self._capture_window_registered:
@@ -1291,7 +1290,7 @@ class VulkanLocalViewer:
             set_window_mouse_passthrough(
                 self.window,
                 True,
-                hide_cursor_overlay=bool(self.config.hide_cursor_overlay),
+                hide_cursor_overlay=self._cursor_overlay_ready(),
             )
         # Do not include Vulkan setup time in the first measured FPS window.
         self._fps_started = time.perf_counter()
@@ -1305,8 +1304,34 @@ class VulkanLocalViewer:
                 flush=True,
             )
 
+    def _init_vulkan_overlays(self) -> None:
+        """Initialize the same Vulkan overlays on every supported GPU vendor."""
+        self._init_fps_overlay()
+        self._init_cursor_texture_overlay()
+        self._init_media_overlays()
+
+    def _cursor_overlay_ready(self) -> bool:
+        overlay = self._cursor_texture_overlay
+        return bool(
+            self.config.cursor_passthrough
+            and self.config.hide_cursor_overlay
+            and overlay is not None
+            and getattr(overlay, "available", False)
+        )
+
+    def _restore_system_cursor_without_overlay(self) -> None:
+        if self._cursor_overlay_fallback_active:
+            return
+        set_window_mouse_passthrough(
+            self.window,
+            not self._media_interactive_passthrough,
+            hide_cursor_overlay=False,
+        )
+        self._cursor_overlay_fallback_active = True
+
     def _init_cursor_texture_overlay(self) -> None:
         capture_mode = str(self.config.capture_mode or "").strip().casefold()
+        self._cursor_overlay_fallback_active = False
         if (
             sys.platform not in {"win32", "darwin"}
             or not self.config.cursor_passthrough
@@ -1343,6 +1368,9 @@ class VulkanLocalViewer:
             sys.platform == "darwin"
             and capture_mode in {"monitor", "window", "file", "video"}
         ):
+            return ()
+        if not getattr(overlay, "available", False):
+            self._restore_system_cursor_without_overlay()
             return ()
         key = cursor_snapshot_key(self.config.display_mode)
         if key is None:
@@ -1964,7 +1992,7 @@ class VulkanLocalViewer:
         set_window_mouse_passthrough(
             self.window,
             not want,
-            hide_cursor_overlay=not want,
+            hide_cursor_overlay=not want and self._cursor_overlay_ready(),
         )
 
     def _pointer_window_handle(self) -> int:
@@ -2221,7 +2249,7 @@ class VulkanLocalViewer:
             )
         self._sync_media_passthrough()
         self._hide_windows_system_cursor()
-        if self.config.cursor_passthrough and self.config.hide_cursor_overlay:
+        if self.config.cursor_passthrough and self._cursor_overlay_ready():
             update_native_cursor_suppression()
 
     def _configure_persistent_fullscreen(self) -> None:
@@ -2284,7 +2312,7 @@ class VulkanLocalViewer:
                 set_window_mouse_passthrough(
                     self.window,
                     True,
-                    hide_cursor_overlay=self.config.hide_cursor_overlay,
+                    hide_cursor_overlay=self._cursor_overlay_ready(),
                 )
         except Exception as exc:
             self._win32_hwnd = 0
@@ -2332,7 +2360,7 @@ class VulkanLocalViewer:
             set_window_mouse_passthrough(
                 self.window,
                 True,
-                hide_cursor_overlay=self.config.hide_cursor_overlay,
+                hide_cursor_overlay=self._cursor_overlay_ready(),
             )
         if self._exclusive_fullscreen:
             self._set_win32_topmost(True)
@@ -2386,7 +2414,7 @@ class VulkanLocalViewer:
                 set_window_mouse_passthrough(
                     self.window,
                     True,
-                    hide_cursor_overlay=self.config.hide_cursor_overlay,
+                    hide_cursor_overlay=self._cursor_overlay_ready(),
                 )
         else:
             if not self._exclusive_fullscreen:

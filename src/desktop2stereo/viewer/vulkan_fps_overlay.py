@@ -306,6 +306,17 @@ class VulkanFpsOverlay:
                     sType=vk.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
                     setLayoutCount=1,
                     pSetLayouts=[self._descriptor_layout],
+                    # The shared copy fragment shader declares two vec4 push
+                    # constants. Some Vulkan drivers (notably AMDVLK) crash
+                    # while compiling a pipeline whose layout omits that range.
+                    pushConstantRangeCount=1,
+                    pPushConstantRanges=[
+                        vk.VkPushConstantRange(
+                            stageFlags=vk.VK_SHADER_STAGE_FRAGMENT_BIT,
+                            offset=0,
+                            size=32,
+                        )
+                    ],
                 ),
                 None,
             )
@@ -421,7 +432,9 @@ class VulkanFpsOverlay:
                 pViewportState=vk.VkPipelineViewportStateCreateInfo(
                     sType=vk.VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
                     viewportCount=1,
+                    pViewports=[vk.VkViewport(0.0, 0.0, 1.0, 1.0, 0.0, 1.0)],
                     scissorCount=1,
+                    pScissors=[vk.VkRect2D(vk.VkOffset2D(0, 0), vk.VkExtent2D(1, 1))],
                 ),
                 pRasterizationState=vk.VkPipelineRasterizationStateCreateInfo(
                     sType=vk.VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
@@ -434,7 +447,9 @@ class VulkanFpsOverlay:
                     sType=vk.VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
                     rasterizationSamples=vk.VK_SAMPLE_COUNT_1_BIT,
                 ),
-                pDepthStencilState=None,
+                pDepthStencilState=vk.VkPipelineDepthStencilStateCreateInfo(
+                    sType=vk.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+                ),
                 pColorBlendState=vk.VkPipelineColorBlendStateCreateInfo(
                     sType=vk.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
                     attachmentCount=1,
@@ -875,6 +890,14 @@ class VulkanFpsOverlay:
                 [self._descriptor_set],
                 0,
                 None,
+            )
+            vk.vkCmdPushConstants(
+                cmd,
+                self._pipeline_layout,
+                vk.VK_SHADER_STAGE_FRAGMENT_BIT,
+                0,
+                32,
+                vk.ffi.new("char[]", bytes(32)),
             )
             # One draw per eye: the fullscreen triangle emitted by the reused
             # vertex shader is mapped onto each panel rect via the viewport.
