@@ -612,7 +612,7 @@ class GUIHandlerMixin:
 
     def on_precision_change(self, e):
         precision = str(self.precision_dd.value or "").upper()
-        if precision == "INT8" and "CUDA" in (self.device_dd.value or ""):
+        if precision in {"FP8", "INT8"} and "CUDA" in (self.device_dd.value or ""):
             active_cb = self.migraphx_cb if devices_module.IS_ROCM else self.tensorrt_cb
             if active_cb.visible and not active_cb.disabled:
                 active_cb.value = True
