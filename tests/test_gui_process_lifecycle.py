@@ -1,10 +1,28 @@
 import asyncio
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
 
 import gui.process as gui_process
+from gui.config import DEFAULTS
+
+
+def test_metrics_cpu_fields_are_not_promoted_to_critical() -> None:
+    message_filter = gui_process._CpuOperationAsCriticalFilter()
+    record = logging.LogRecord(
+        "gui.child",
+        logging.DEBUG,
+        __file__,
+        1,
+        "[D2S_METRICS] vk_record_cpu_ms_p95=1.2 vk_submit_cpu_ms_p95=0.8",
+        (),
+        None,
+    )
+
+    assert message_filter.filter(record) is True
+    assert record.levelno == logging.DEBUG
 
 
 def test_windows_process_tree_is_killed_before_parent(monkeypatch):
@@ -96,6 +114,53 @@ def test_openxr_controls_button_opens_window_request(tmp_path):
     assert gui._openxr_controls_visible is True
     assert gui._openxr_controls_pending is False
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_openxr_floating_widget_defaults_off_and_toggle_is_live_and_persisted(
+    monkeypatch, tmp_path
+):
+    class Harness(gui_process.GUIProcessMixin):
+        def _safe_update(self, *_controls):
+            pass
+
+        def set_status(self, _message, key=None):
+            statuses.append(key)
+
+    settings_path = tmp_path / "settings.yaml"
+    settings_path.write_text("Existing setting: preserved\n", encoding="utf-8")
+    monkeypatch.setattr(gui_process, "BASE_DIR", str(tmp_path))
+    request_path = tmp_path / "openxr-controls.request"
+    checkbox = SimpleNamespace(value=False, visible=True)
+    gui = Harness()
+    statuses = []
+    gui.locale = "CN"
+    gui.run_mode_key = "OpenXR Link"
+    gui.process = SimpleNamespace(pid=9876, returncode=None)
+    gui._config = {}
+    gui._openxr_controls_request_path = str(request_path)
+    gui._openxr_controls_visible = True
+    gui._openxr_controls_pending = False
+    gui._openxr_controls_request_revision = 0
+    gui.openxr_controls_button = SimpleNamespace(disabled=False, visible=True)
+    gui.openxr_floating_widget_cb = checkbox
+    gui.status_text = object()
+
+    assert DEFAULTS["OpenXR Floating Widget"] is False
+
+    gui.on_openxr_floating_widget_change(SimpleNamespace(control=checkbox))
+    assert not request_path.exists()
+    assert (tmp_path / "openxr-controls.request.widget").read_text(encoding="ascii") == "0"
+    saved = gui_process.read_yaml(str(settings_path))
+    assert gui._config["OpenXR Floating Widget"] is False
+    assert saved["OpenXR Floating Widget"] is False
+    assert saved["Existing setting"] == "preserved"
+    assert statuses == []
+
+    checkbox.value = True
+    gui.on_openxr_floating_widget_change(SimpleNamespace(control=checkbox))
+    assert (tmp_path / "openxr-controls.request.widget").read_text(encoding="ascii") == "1"
+    assert gui._config["OpenXR Floating Widget"] is True
+    assert statuses == []
 
 
 def test_openxr_child_uses_alvr_runtime_when_server_is_running(monkeypatch):

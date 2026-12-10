@@ -15,7 +15,7 @@ BASE_SETTINGS = {
     "Stream Target FPS": 30,
     "Language": "EN",
     "Show FPS": False,
-    "Depth Strength": 0.48,
+    "Depth Strength": 0.5,
     "Convergence": 0.5,
     "Fill 16:9": True,
     "Upscaler": "Off",
@@ -45,6 +45,30 @@ def test_local_viewer_fps_is_not_limited_by_stream_calibration():
 
     assert resolved.target_fps == 60
     assert resolved.fps == 60
+
+
+def test_desktop_auto_capture_fps_uses_detected_refresh(monkeypatch):
+    import viewer.settings as viewer_settings
+
+    monkeypatch.setattr(viewer_settings, "get_fps", lambda *_args: 120)
+    settings = dict(BASE_SETTINGS, VSync=False, **{"Target FPS": 0})
+
+    resolved = resolve_viewer_settings(settings)
+
+    assert resolved.target_fps == 120
+    assert resolved.fps == 120
+
+
+def test_explicit_desktop_capture_fps_can_exceed_detected_refresh(monkeypatch):
+    import viewer.settings as viewer_settings
+
+    monkeypatch.setattr(viewer_settings, "get_fps", lambda *_args: 60)
+    settings = dict(BASE_SETTINGS, VSync=False, **{"Target FPS": 144})
+
+    resolved = resolve_viewer_settings(settings)
+
+    assert resolved.target_fps == 144
+    assert resolved.fps == 144
 
 
 def test_network_stream_uses_its_mode_scoped_target_fps():

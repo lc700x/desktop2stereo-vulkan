@@ -18,7 +18,7 @@ from utils import VERSION, OS_NAME, bootstrap_settings
 from .builders import GUIBuilderMixin
 from .handlers import GUIHandlerMixin
 from .config_mgr import GUIConfigMixin
-from .process import GUIProcessMixin, _setup_console_logging
+from .process import GUIProcessMixin, _setup_console_logging, reset_run_log
 from .config import DEFAULTS
 from .controls import S
 from .theme import build_app_theme
@@ -216,6 +216,23 @@ class Desktop2StereoGUI(
     def _signal_gui_ready(self):
         _write_gui_ready_flag()
 
+    def _on_new_launch_request(self):
+        """Start a fresh run log when another launch targets this window.
+
+        Opening the launcher again while this process runs does not start a
+        new GUI; it only raises this window. Clear the previous session's log
+        so the new launch begins empty, and leave an active run untouched.
+        """
+        if getattr(self, "process", None) is not None or getattr(self, "_starting", False):
+            logger.info(
+                "New GUI launch requested during an active run; keeping the run log"
+            )
+            return
+        # Drop the visible history first, then truncate and write the new
+        # session marker, so the marker itself lands in the empty panel.
+        self.on_log_clear()
+        reset_run_log()
+
     async def _watch_instance_activation(self):
         """Raise and focus this window when another launch targets it."""
         last_token = None
@@ -231,6 +248,7 @@ class Desktop2StereoGUI(
                 token = ""
             if token and token != last_token:
                 last_token = token
+                self._on_new_launch_request()
                 try:
                     self.page.window.minimized = False
                     self.page.window.visible = True

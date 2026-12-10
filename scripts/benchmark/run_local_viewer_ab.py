@@ -44,6 +44,8 @@ def main() -> int:
     parser.add_argument("--capture-mode", default=None)
     parser.add_argument("--coreml", choices=["on", "off"], help="Override the CoreML setting")
     parser.add_argument("--compute-units", choices=["auto", "gpu", "ane"], default="auto")
+    parser.add_argument("--parallel-inference", action="store_true")
+    parser.add_argument("--parallel-workers", type=int, default=2)
     parser.add_argument("--interval", type=int, default=5, help="FPS breakdown interval in seconds")
     args = parser.parse_args()
 
@@ -94,8 +96,10 @@ def main() -> int:
         settings["CoreML"] = args.coreml == "on"
     settings["Show FPS"] = True
     settings["Target FPS"] = 0
-    settings["Parallel Inference"] = False
-    settings["Parallel Inference Workers"] = 1
+    settings["Parallel Inference"] = bool(args.parallel_inference)
+    settings["Parallel Inference Workers"] = (
+        max(1, int(args.parallel_workers)) if args.parallel_inference else 1
+    )
     os.environ["D2S_COREML_COMPUTE_UNITS"] = args.compute_units
 
     # Freeze settings so hot reload cannot introduce a mid-run confound.
@@ -127,6 +131,8 @@ def main() -> int:
         f"media={settings.get('Media Path')} "
         f"coreml={settings.get('CoreML')} "
         f"coreml_units={args.compute_units} "
+        f"parallel_inference={settings.get('Parallel Inference')} "
+        f"parallel_workers={settings.get('Parallel Inference Workers')} "
         f"render_scale={settings.get('Render Scale')} "
         f"vsync={settings.get('VSync')} show_fps={settings.get('Show FPS')} "
         f"capture={settings.get('Capture Tool')} "

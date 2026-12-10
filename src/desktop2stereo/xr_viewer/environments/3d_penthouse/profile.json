@@ -146,6 +146,7 @@
     }
   ],
   "screen": {
+    "screen_space": "scene",
     "allow_controller_move": true,
     "width": 4.1604,
     "position": [

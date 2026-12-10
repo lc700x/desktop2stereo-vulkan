@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 import asyncio
 import multiprocessing
 import os
@@ -7,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -47,8 +47,8 @@ def _spawn_waiting_flet_descendant(start_gate, child_pipe) -> None:
 
 def test_desktop_settings_icon_uses_transparent_70_percent_style():
     from xr_viewer.desktop_settings_menu import (
-        DESKTOP_SETTINGS_ICON_OPACITY,
         DESKTOP_SETTINGS_ICON_IMAGE_SIZE,
+        DESKTOP_SETTINGS_ICON_OPACITY,
         DESKTOP_SETTINGS_ICON_SIZE,
         DESKTOP_SETTINGS_ICON_TRANSPARENT_COLOR,
     )
@@ -240,12 +240,13 @@ def test_flet_controls_use_one_compact_dimension_step():
         _compact_flet_dimension,
     )
     from xr_viewer.settings_menu import (
-        SETTINGS_MENU_TEXTURE_SIZE,
+        _MENU_CONTROL_GAP,
         _MENU_GROUP_GAP,
         _MENU_GROUP_PADDING,
         _SIDEBAR_CONTROL_PADDING,
         _SIDEBAR_PANEL_LEFT,
         _SIDEBAR_PANEL_RIGHT,
+        SETTINGS_MENU_TEXTURE_SIZE,
     )
 
     assert _FLET_PANEL_SIZE == (760, 650)
@@ -259,11 +260,11 @@ def test_flet_controls_use_one_compact_dimension_step():
     )
     assert _FLET_GROUP_PADDING == round(_MENU_GROUP_PADDING * _FLET_LAYOUT_SCALE)
     assert _FLET_SPACING == round(_MENU_GROUP_GAP * _FLET_LAYOUT_SCALE)
-    assert _FLET_INNER_SPACING == 6
+    assert _FLET_INNER_SPACING == round(_MENU_CONTROL_GAP * _FLET_LAYOUT_SCALE)
     assert (_FLET_BUTTON_PADDING_X, _FLET_BUTTON_PADDING_Y) == (8, 4)
     assert _FLET_BUTTON_HEIGHT == 40
-    assert _FLET_SECONDARY_BUTTON_HEIGHT == 32
-    assert _FLET_STEP_BUTTON_SIZE == 40
+    assert _FLET_SECONDARY_BUTTON_HEIGHT == 40
+    assert _FLET_STEP_BUTTON_SIZE == 48
     assert _compact_flet_dimension(64) == 48
     assert _compact_flet_dimension(48) == 40
     assert _compact_flet_dimension(136) == 104
@@ -271,9 +272,8 @@ def test_flet_controls_use_one_compact_dimension_step():
     assert _compact_flet_dimension(236) == 176
 
 
-def test_flet_navigation_tabs_match_main_gui_action_palette():
+def test_flet_navigation_tabs_match_navigation_rail_glass_states():
     import flet as ft
-
     from xr_viewer.desktop_settings_menu import _navigation_button_style
     from xr_viewer.settings_menu import OPENXR_MENU_COLORS
 
@@ -281,19 +281,18 @@ def test_flet_navigation_tabs_match_main_gui_action_palette():
     inactive = _navigation_button_style(ft, False)
     active = _navigation_button_style(ft, True)
 
-    assert (
-        inactive.bgcolor[state.DEFAULT]
-        == OPENXR_MENU_COLORS["primary_container"]
-    )
+    assert inactive.bgcolor[state.DEFAULT] == OPENXR_MENU_COLORS["surface"]
     assert (
         active.bgcolor[state.DEFAULT]
         == OPENXR_MENU_COLORS["selection_container"]
     )
     assert inactive.color[state.DEFAULT] == OPENXR_MENU_COLORS["selection_text"]
-    assert inactive.icon_color == OPENXR_MENU_COLORS["primary_state_text"]
+    assert inactive.icon_color[state.DEFAULT] == OPENXR_MENU_COLORS["text_primary"]
+    assert active.icon_color[state.DEFAULT] == OPENXR_MENU_COLORS["selection_text"]
+    assert inactive.icon_color[state.HOVERED] == OPENXR_MENU_COLORS["primary_hover"]
 
 
-def test_flet_content_buttons_match_main_gui_action_palette():
+def test_flet_content_buttons_match_navigation_rail_glass_states():
     from theme_tokens import MOONLIGHT_BLUE_COLORS
     from xr_viewer.desktop_settings_menu import _action_button_colors
     from xr_viewer.settings_menu import OPENXR_MENU_COLORS
@@ -306,7 +305,7 @@ def test_flet_content_buttons_match_main_gui_action_palette():
         False, True, True
     )
 
-    assert background == OPENXR_MENU_COLORS["primary_container"]
+    assert background == OPENXR_MENU_COLORS["surface"]
     assert text == OPENXR_MENU_COLORS["selection_text"]
     assert hover == OPENXR_MENU_COLORS["primary_hover"]
     assert pressed == OPENXR_MENU_COLORS["primary"]
@@ -320,7 +319,6 @@ def test_flet_content_buttons_match_main_gui_action_palette():
 
 def test_flet_rotation_and_section_controls_use_consistent_icon_and_height():
     import flet as ft
-
     from xr_viewer.desktop_settings_menu import (
         _FLET_BUTTON_HEIGHT,
         _FLET_INNER_SPACING,
@@ -333,7 +331,7 @@ def test_flet_rotation_and_section_controls_use_consistent_icon_and_height():
     )
 
     assert _FLET_SPACING == 12
-    assert _FLET_INNER_SPACING == 6
+    assert _FLET_INNER_SPACING == 12
     assert _button_height_for_key("screen:section:layout") == _FLET_BUTTON_HEIGHT
     assert _button_height_for_key("screen:rotate:-90") == _FLET_BUTTON_HEIGHT
     assert _button_height_for_key("screen:rotate:+90") == _FLET_BUTTON_HEIGHT
@@ -344,7 +342,7 @@ def test_flet_rotation_and_section_controls_use_consistent_icon_and_height():
     assert _reset_button_width_for_group("screen_shape") == screen_reset_width
     assert _reset_button_width_for_group("screen_rotation") == screen_reset_width
     assert _reset_button_width_for_group("screen_placement") == screen_reset_width
-    assert _reset_button_width_for_group("screen_crop") == _compact_flet_dimension(160)
+    assert _reset_button_width_for_group("screen_crop") == _compact_flet_dimension(120)
     assert _flet_icon_for_control(
         ft, _control("screen:rotate:-90", icon="rotate_left")
     ) == ft.Icons.ROTATE_LEFT
@@ -356,7 +354,6 @@ def test_flet_rotation_and_section_controls_use_consistent_icon_and_height():
 
 def test_flet_step_button_symbols_use_centered_zero_padding_style():
     import flet as ft
-
     from xr_viewer.desktop_settings_menu import (
         _make_step_button_label,
         _make_step_button_style,
@@ -368,8 +365,8 @@ def test_flet_step_button_symbols_use_centered_zero_padding_style():
     plus = _make_step_button_label(ft, "step:plus:color_brightness")
     state = ft.ControlState
 
-    assert style.bgcolor[state.DEFAULT] == OPENXR_MENU_COLORS["primary_container"]
-    assert style.color[state.DEFAULT] == OPENXR_MENU_COLORS["selection_text"]
+    assert style.bgcolor[state.DEFAULT] == OPENXR_MENU_COLORS["surface"]
+    assert style.color[state.DEFAULT] == OPENXR_MENU_COLORS["text_primary"]
     assert style.alignment == ft.Alignment.CENTER
     assert style.padding == ft.Padding.symmetric(horizontal=0, vertical=0)
     assert minus.value == "-" and plus.value == "+"
@@ -390,6 +387,7 @@ def test_flet_formats_symmetric_crop_values_for_the_shared_snapshot():
 
     assert _format_value(12.0, 1.0, "screen:crop_width") == "12% each"
     assert _format_value(7.0, 1.0, "screen:crop_height") == "7% each"
+    assert _format_value(45.0, 1.0, "screen:curve_half_angle_deg") == "45°"
 
 
 def test_flet_selectors_reflect_shared_menu_values():
@@ -416,6 +414,9 @@ def test_flet_selectors_reflect_shared_menu_values():
     assert _control_is_selected("room:model:3d_b", values)
     assert _control_is_selected("room:seat:back", values)
     assert not _control_is_selected("screen:type:flat", values)
+    values["screen:curve_custom"] = True
+    assert _control_is_selected("screen:type:custom", values)
+    assert not _control_is_selected("screen:type:deep", values)
     assert _toggle_value_for("depth:toggle_stereo", values)
     assert _toggle_value_for("depth:toggle_cross_eyed", values)
     assert _toggle_value_for("room:toggle_screen_reflection", values)
@@ -537,6 +538,7 @@ def test_settings_stop_waits_for_flet_process_to_exit():
 
 def test_settings_stop_kills_flet_process_tree_after_timeout(monkeypatch):
     from types import SimpleNamespace
+
     import xr_viewer.desktop_settings_menu as settings_menu
 
     class SlowProcess:

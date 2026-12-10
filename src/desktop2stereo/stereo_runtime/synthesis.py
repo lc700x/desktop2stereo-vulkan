@@ -81,7 +81,7 @@ class StereoConfig:
     output_min_lod: float = 0.0
     output_max_lod: float = 0.35
     output_mip_lod_bias: float = -0.35
-    output_rcas_sharpness: float = 0.5
+    output_rcas_sharpness: float = 0.25
 
 
 @dataclass

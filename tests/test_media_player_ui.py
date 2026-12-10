@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-import sys
 import time
 from threading import Event
 from types import SimpleNamespace
 
+import media_ui
 import numpy as np
 import pytest
-import media_ui
+import viewer.vulkan_local_viewer as vulkan_local_viewer
 from media_ui import (
     MEDIA_BAR_EYE_WIDTH_FRACTION,
     MEDIA_BAR_HALF_SBS_UI_SCALE,
@@ -29,8 +29,8 @@ from media_ui import (
     media_bar_hit,
     media_bar_rect_for_eye,
     media_bar_value_fraction,
-    media_browser_hit,
     media_browser_font_scale_for_eye,
+    media_browser_hit,
     media_browser_rect_for_eye,
     media_browser_scroll_metrics,
     media_browser_scrollbar_metrics,
@@ -40,7 +40,6 @@ from media_ui import (
     media_transport_icon,
 )
 from viewer.source_pointer import source_pointer_point
-import viewer.vulkan_local_viewer as vulkan_local_viewer
 from viewer.vulkan_local_viewer import VulkanLocalViewer
 from xr_viewer import overlay_textures
 from xr_viewer.settings_menu import OPENXR_MENU_COLORS, OPENXR_MENU_RADII
@@ -127,8 +126,9 @@ def test_media_bar_controls_keep_large_touch_targets():
     assert bottom - top >= 80
 
 
-def test_media_bar_buttons_and_timeline_gutters_use_uniform_spacing():
-    rects = _button_rects(1024, 184)
+def test_media_bar_buttons_and_timeline_gutters_use_one_grouped_rhythm():
+    width, height = MEDIA_BAR_LAYOUT_SIZE
+    rects = _button_rects(width, height)
     order = (
         "browse",
         "browse_disc",
@@ -144,12 +144,15 @@ def test_media_bar_buttons_and_timeline_gutters_use_uniform_spacing():
         rects[right][0] - rects[left][2]
         for left, right in zip(order, order[1:])
     ]
-    assert len(set(gaps)) == 1
+    # Two deliberate tiers: related controls inside a group, one wider step
+    # between the file, transport, and volume groups.
+    assert gaps == [16, 24, 16, 16, 16, 16, 24, 16]
+    # Outer padding is identical on both sides, so the row is symmetric.
+    assert rects["browse"][0] == width - rects["volume"][2] == 20
 
-    track = _seek_track_rect(1024, 184)
-    margin = max(24, int(1024 * 0.026))
-    assert track[0] > margin
-    assert track[2] < 1024 - margin - 60
+    track = _seek_track_rect(width, height)
+    assert track[0] > rects["browse"][0]
+    assert track[2] < rects["media_exit"][0]
 
 
 def test_media_bar_hover_changes_pixels_and_keeps_timeline_end_knob_visible():
@@ -356,10 +359,17 @@ def test_media_bar_texture_and_hit_targets_are_stable():
 
 def test_media_exit_is_enabled_only_outside_the_file_browser():
     state = _state()
-    exit_rect = _button_rects(1024, 160)["media_exit"]
-    assert exit_rect == (950, 26, 998, 74)
-    exit_u = (exit_rect[0] + exit_rect[2]) / 2 / 1024
-    exit_v = (exit_rect[1] + exit_rect[3]) / 2 / 160
+    width, height = MEDIA_BAR_LAYOUT_SIZE
+    rects = _button_rects(width, height)
+    exit_rect = rects["media_exit"]
+    # The close control shares the bar's outer padding, right edge and header
+    # band with the transport row it sits above.
+    assert exit_rect[2] == width - 20
+    assert exit_rect[2] == rects["volume"][2]
+    assert exit_rect[1] == 20
+    assert exit_rect[3] - exit_rect[1] == 48
+    exit_u = (exit_rect[0] + exit_rect[2]) / 2 / width
+    exit_v = (exit_rect[1] + exit_rect[3]) / 2 / height
 
     assert media_control_enabled("media_exit", state)
     assert media_bar_hit(exit_u, exit_v, state) == "media_exit"
@@ -531,7 +541,11 @@ def test_media_browser_scrollbar_tracks_grid_offsets_and_is_hittable():
     _end_track, bottom_thumb = media_browser_scrollbar_metrics(state, maximum)
 
     assert top_thumb is not None and bottom_thumb is not None
-    assert track[2] - track[0] == 28
+    assert track[2] - track[0] == 24
+    layout = _browser_layout(state, *MEDIA_BROWSER_LAYOUT_SIZE)
+    # The track lives inside the panel padding, clear of the file column.
+    assert track[2] == MEDIA_BROWSER_LAYOUT_SIZE[0] - 32
+    assert track[0] - layout["file_content_right"] == 8
     assert top_thumb[1] == track[1]
     assert bottom_thumb[3] == track[3]
     assert media_browser_scrollbar_offset(state, track[1]) == 0
@@ -657,9 +671,12 @@ def test_browser_footer_actions_use_content_inset_and_stable_group_gap():
     clear = rects["playlist_clear"]
 
     assert previous[0] == 48
+    # The row sits inside the sidebar card: panel padding plus card padding.
     assert height - max(previous[3], next_button[3], clear[3]) == 48
-    assert next_button[0] - previous[2] == 24
-    assert clear[0] - next_button[2] == 24
+    assert next_button[0] - previous[2] == 12
+    assert clear[0] - next_button[2] == 12
+    # The trio ends at the sidebar card's inner edge, not the panel edge.
+    assert clear[2] == 480
     assert "browse_open" not in rects
 
 
@@ -859,8 +876,8 @@ def test_local_viewer_records_media_overlay_viewports_not_absolute_bounds():
     ]
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Local Viewer cursor policy")
-def test_local_viewer_virtual_cursor_is_rendered_for_media_only():
+@pytest.mark.parametrize("capture_mode", ["Monitor", "Window"])
+def test_local_viewer_virtual_cursor_is_rendered_for_media_only(capture_mode):
     pointer_rects = []
 
     class PointerOverlay:
@@ -870,7 +887,7 @@ def test_local_viewer_virtual_cursor_is_rendered_for_media_only():
 
     viewer = object.__new__(VulkanLocalViewer)
     viewer.config = SimpleNamespace(
-        capture_mode="Monitor",
+        capture_mode=capture_mode,
         pointer_mapping_enabled=True,
         display_mode="Half-SBS",
     )
@@ -996,6 +1013,46 @@ def test_local_media_bar_coalesces_hover_only_redraws(monkeypatch):
     viewer._refresh_media_textures()
     assert len(renders) == 2
     assert len(uploads) == 2
+
+
+@pytest.mark.parametrize("capture_mode", ["Monitor", "Window"])
+def test_local_viewer_virtual_cursor_overlay_is_created_only_for_media_modes(
+    monkeypatch,
+    capture_mode,
+):
+    created = []
+
+    class Overlay:
+        available = True
+
+        def __init__(self, viewer):
+            self.viewer = viewer
+            created.append(viewer)
+
+        def set_rgba(self, _rgba, _size):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(vulkan_local_viewer, "VulkanFpsOverlay", Overlay)
+    viewer = object.__new__(VulkanLocalViewer)
+    viewer.config = SimpleNamespace(
+        pointer_mapping_enabled=True,
+        capture_mode=capture_mode,
+    )
+    viewer._media_bar_overlay = None
+    viewer._media_browser_overlay = None
+    viewer._media_pointer_overlay = None
+
+    viewer._init_media_overlays()
+    assert viewer._media_pointer_overlay is None
+    assert len(created) == 2
+
+    viewer.config.capture_mode = "Video"
+    viewer._init_media_overlays()
+    assert viewer._media_pointer_overlay is not None
+    assert len(created) == 5
 
 
 def test_local_viewer_polls_cursor_to_reveal_controls_through_passthrough():

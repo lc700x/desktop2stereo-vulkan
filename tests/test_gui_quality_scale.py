@@ -34,7 +34,7 @@ def test_quality_scale_visibility_preserves_value_for_all_output_modes(mode, adv
         "render_policy_label", "render_policy_dd", "render_scale_label", "render_scale_dd",
         "render_fixed_label", "render_fixed_dd", "render_max_pixels_label", "render_max_pixels_dd",
         "render_min_dimension_label", "render_min_dimension_dd", "render_align_label", "render_align_dd",
-        "openxr_render_resolution_label", "openxr_render_resolution_dd", "target_fps_label", "target_fps_dd",
+        "openxr_render_resolution_label", "openxr_render_resolution_dd", "xr_refresh_label", "xr_refresh_dd", "target_fps_label", "target_fps_dd",
         "xr_preview_cb", "local_vsync_cb", "window_preview_cb", "upscaler_label", "upscaler_dd",
         "upscaler_sharpness_label", "upscaler_sharpness_dd",
     ]
@@ -56,6 +56,24 @@ def test_quality_scale_labels_tooltips_and_defaults():
     assert "停止后重新运行" in UI_MESSAGES["CN"]["tooltip_render_scale"]
     assert DEFAULTS["Render Scale"] == "100%"
     assert _normalize_legacy_settings({})["Render Scale"] == "100%"
+
+
+def test_screen_ss_and_xr_timing_controls_follow_the_shared_columns():
+    import inspect
+
+    from gui.builders import GUIBuilderMixin
+    from path_config import APP_ROOT
+
+    builders = (APP_ROOT / "gui" / "builders.py").read_text(encoding="utf-8")
+    align_source = inspect.getsource(GUIBuilderMixin._auto_align_labels)
+    assert "self.projection_screen_oversample_label," in align_source
+
+    row_start = builders.index("self.row6g = ft.Row(")
+    row_end = builders.index("self.render_fixed_label =", row_start)
+    row_source = builders[row_start:row_end]
+    assert row_source.index("self.openxr_render_resolution_dd") < row_source.index(
+        "ft.Container(width=S(40))"
+    ) < row_source.index("self.xr_refresh_label")
 
 
 def test_stream_quality_control_is_replaced_by_single_quality_scale():

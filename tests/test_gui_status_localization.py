@@ -18,6 +18,8 @@ def test_gui_locale_catalogs_have_matching_keys_and_xr_preview_translation():
     assert set(MESSAGE_CATALOGS["EN"]) == set(MESSAGE_CATALOGS["CN"])
     assert MESSAGE_CATALOGS["EN"]["XR Preview Window"] == "XR Preview Window"
     assert MESSAGE_CATALOGS["CN"]["XR Preview Window"] == "XR 预览窗口"
+    assert MESSAGE_CATALOGS["EN"]["XR Refresh:"] == "XR Refresh:"
+    assert MESSAGE_CATALOGS["CN"]["XR Refresh:"] == "XR刷新率："
 
 
 def test_media_controls_have_translations_for_every_locale():

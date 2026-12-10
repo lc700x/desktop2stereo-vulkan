@@ -156,11 +156,10 @@ class VulkanMsdfQuadRenderer:
         )
         try:
             staging.upload(combined)
-            copy_timeline = self.context.copy_image(staging.resource, self.atlas_image)
-            transition_timeline = self.atlas_image.transition_to_general(
-                role="graphics", dst_access_mask=vk.VK_ACCESS_SHADER_READ_BIT
+            copy_timeline = self.context.copy_image(
+                staging.resource, self.atlas_image, destination_storage=True
             )
-            self.context.wait_for_timeline(max(copy_timeline, transition_timeline))
+            self.context.wait_for_timeline(copy_timeline)
         finally:
             staging.close()
 

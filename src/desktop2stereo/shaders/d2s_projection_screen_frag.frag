@@ -217,11 +217,21 @@ void main() {
     vec2 pixel_width = max(sqrt(dx * dx + dy * dy), vec2(1e-6));
     vec2 edge_coverage = smoothstep(vec2(-0.85), vec2(0.85), edge_distance / pixel_width);
     float coverage = edge_coverage.x * edge_coverage.y;
+    vec2 media_uv = texture_uv;
+    float fit = crop_state.target_viewport.w;
+    bool outside_media = false;
+    if (fit > 1.0001) {
+        media_uv.x = 0.5 + (media_uv.x - 0.5) * fit;
+        outside_media = media_uv.x < 0.0 || media_uv.x > 1.0;
+    } else if (fit > 0.0 && fit < 0.9999) {
+        media_uv.y = 0.5 + (media_uv.y - 0.5) / fit;
+        outside_media = media_uv.y < 0.0 || media_uv.y > 1.0;
+    }
     vec4 color = params.center.w < 0.0
-        ? vec4(sample_easu(texture_uv), 1.0)
+        ? vec4(sample_easu(media_uv), 1.0)
         : (params.size_curve.w > 0.5
-            ? sample_pixel_area(texture_uv)
-            : texture(screen_texture, crop_source_uv(texture_uv)));
+            ? sample_pixel_area(media_uv)
+            : texture(screen_texture, crop_source_uv(media_uv)));
     float opacity = params.size_curve.w < -0.5
         ? clamp(dot(color.rgb, vec3(0.299, 0.587, 0.114)) * 0.35, 0.0, 0.35)
         : 1.0;
@@ -235,6 +245,9 @@ void main() {
         );
         color.rgb = curtain.rgb;
         coverage = curtain.a;
+    }
+    if (outside_media) {
+        color.rgb = vec3(0.0);
     }
     float alpha = opacity * coverage;
     output_color = vec4(screen_underlay ? color.rgb * alpha : color.rgb, alpha);

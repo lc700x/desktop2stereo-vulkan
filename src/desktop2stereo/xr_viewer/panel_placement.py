@@ -46,9 +46,12 @@ def _overlap(a: Rect | None, b: Rect | None) -> float:
 def recall_panel(
     head: np.ndarray, view: Rect, pose: np.ndarray, size: tuple[float, float], *,
     occluder: Rect | None = None, prefer_below: bool | None = None, keep_visible: bool = True,
+    min_visible_fraction: float = 0.0,
 ) -> np.ndarray:
     """Keep visible panels fixed. Recall hidden ones at their existing radius."""
-    if keep_visible and _overlap(panel_view_rect(head, pose, size), view) > 0.0:
+    rect = panel_view_rect(head, pose, size)
+    visible = _overlap(rect, view)
+    if keep_visible and visible > 0.0 and visible / max(_overlap(rect, rect), 1e-9) >= min_visible_fraction:
         return pose
     origin = head[:3, 3]
     radius = float(np.linalg.norm(pose[:3, 3] - origin))

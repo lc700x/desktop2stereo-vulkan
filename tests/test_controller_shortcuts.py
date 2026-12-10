@@ -41,9 +41,8 @@ def test_face_buttons_match_legacy_short_and_long_actions() -> None:
 
     assert host.actions == [
         "toggle_screen_shape",
-        "cycle_status_panel",
         "toggle_passthrough",
-        "cycle_screen_preset",
+        "reset_all_panel_positions",
     ]
 
 
@@ -61,6 +60,13 @@ def test_x_press_toggles_keyboard_short_and_skybox_black_after_one_second() -> N
         "toggle_keyboard",
         "toggle_environment_background",
     ]
+
+
+def test_long_a_release_without_intermediate_sample_does_nothing() -> None:
+    host = ShortcutHost()
+    host.update(right={"a_button": 1.0})
+    host.update(right={}, after=1.1)
+    assert host.actions == []
 
 
 def test_menu_and_stick_clicks_emit_shared_shortcuts() -> None:
@@ -121,7 +127,15 @@ def test_room_y_long_press_cycles_environment_instead_of_screen_preset() -> None
     host.update(left={"y_button": 1.0}, after=1.0)
     host.update(left={})
 
-    assert host.actions == ["cycle_room_environment"]
+    assert host.actions == ["reset_all_panel_positions"]
+
+
+def test_menu_home_long_press_resets_panels_while_short_press_keeps_status_cycle():
+    host = ShortcutHost()
+    host.update(left={"menu_button": 1.0})
+    host.update(left={"menu_button": 1.0}, after=1.01)
+    host.update(left={})
+    assert host.actions == ["reset_all_panel_positions"]
 
 
 def test_b_long_press_toggles_operation_guide() -> None:

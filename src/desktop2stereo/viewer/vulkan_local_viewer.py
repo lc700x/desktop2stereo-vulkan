@@ -14,9 +14,11 @@ import queue
 import sys
 import threading
 import time
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from media_ui import (
     MEDIA_BAR_HOVER_REDRAW_INTERVAL_S,
@@ -29,14 +31,14 @@ from media_ui import (
     build_media_browser_rgba,
     build_pointer_rgba,
     media_bar_hit,
+    media_bar_rect_for_eye,
     media_bar_value_fraction,
-    media_browser_hit,
     media_browser_font_scale,
+    media_browser_hit,
     media_browser_rect_for_eye,
     media_browser_scroll_metrics,
     media_browser_scrollbar_offset,
     media_control_enabled,
-    media_bar_rect_for_eye,
     media_hover_visual_key,
 )
 from utils.display_info import resolve_glfw_monitor_index
@@ -83,8 +85,8 @@ from viewer.window_control import (
 
 LOCAL_VIEWER_SOURCE_FORMAT = "VK_FORMAT_R8G8B8A8_SRGB"
 LOCAL_VIEWER_SRGB_SURFACE_FORMATS = (
-    "VK_FORMAT_B8G8R8A8_SRGB",
     "VK_FORMAT_R8G8B8A8_SRGB",
+    "VK_FORMAT_B8G8R8A8_SRGB",
 )
 DIRECT_DISPLAY_INSTANCE_EXTENSIONS = (
     "VK_KHR_display",
@@ -214,6 +216,39 @@ def choose_present_mode(
     if not vsync and vk.VK_PRESENT_MODE_IMMEDIATE_KHR in available:
         return vk.VK_PRESENT_MODE_IMMEDIATE_KHR
     return vk.VK_PRESENT_MODE_FIFO_KHR
+
+
+def _drain_pending_media_items(runtime_q: Any) -> tuple[Any, ...]:
+    """Drain available realtime media results in queue order."""
+    if bool(getattr(runtime_q, "_d2s_ordered", False)):
+        return ()
+    items = []
+    while True:
+        try:
+            items.append(runtime_q.get_nowait())
+        except queue.Empty:
+            break
+    return tuple(items)
+
+
+def _resolve_media_presentation_deadline(metadata: Any, clock: Any) -> float | None:
+    if not isinstance(metadata, dict):
+        return None
+    if isinstance(clock, dict) and clock.get("generation") == metadata.get("media_generation"):
+        try:
+            anchor_at = float(clock["anchor_at"])
+            anchor_pts = float(clock["anchor_pts"])
+            source_pts = float(metadata["source_pts"])
+            deadline = anchor_at + source_pts - anchor_pts
+        except (KeyError, TypeError, ValueError):
+            deadline = None
+        if deadline is not None and math.isfinite(deadline) and deadline > 0.0:
+            metadata["media_presentation_deadline"] = deadline
+    try:
+        deadline = float(metadata.get("media_presentation_deadline"))
+    except (TypeError, ValueError):
+        return None
+    return deadline if math.isfinite(deadline) and deadline > 0.0 else None
 
 
 def is_exclusive_fullscreen_toggle(key: int, action: int, mods: int, glfw: Any) -> bool:
@@ -1420,10 +1455,7 @@ class VulkanLocalViewer:
             setattr(self, attr, overlay)
         if (
             self.config.pointer_mapping_enabled
-            and (
-                sys.platform != "darwin"
-                or is_media_capture_mode(self.config.capture_mode)
-            )
+            and is_media_capture_mode(self.config.capture_mode)
         ):
             try:
                 pointer = VulkanFpsOverlay(self)
@@ -2111,10 +2143,7 @@ class VulkanLocalViewer:
                 layout = self.vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
         if (
             self._media_pointer_overlay is not None
-            and (
-                sys.platform != "darwin"
-                or is_media_capture_mode(self.config.capture_mode)
-            )
+            and is_media_capture_mode(self.config.capture_mode)
             and self.config.pointer_mapping_enabled
             and self._media_pointer_visible()
             and self._media_pointer_uv is not None
@@ -5009,6 +5038,7 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
     vsync_handoff_stalled = False
     vsync_handoff_wait_logged = False
     pending_media_item = None
+    pending_media_items = deque()
     media_owner = getattr(config.on_media_presented, "__self__", None)
     media_clock_provider = getattr(media_owner, "media_presentation_clock", None)
 
@@ -5154,6 +5184,7 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
     media_capture = str(getattr(config, "capture_mode", "")).strip().casefold() in {
         "file", "video"
     }
+    media_pts_pacing = media_capture and callable(media_clock_provider)
     present_asap_default = "0" if media_capture else "1"
     present_asap = (
         os.environ.get("D2S_PRESENT_ASAP", present_asap_default).strip().lower()
@@ -5201,6 +5232,7 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
                 cached_frame is not None
                 and not config.vsync
                 and not present_asap
+                and not media_pts_pacing
             )
             frame_grace = (
                 0.002
@@ -5259,6 +5291,8 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
                 if pending_media_item is not None:
                     result, _started = pending_media_item
                     pending_media_item = None
+                elif pending_media_items:
+                    result, _started = pending_media_items.popleft()
                 else:
                     result, _started = runtime_q.get(
                         # This grace only catches a newly published result; an
@@ -5314,7 +5348,7 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
                     break
                 # Keep latest-wins semantics at the deadline, even if another
                 # prepared frame replaced the one received during the grace.
-                if not bool(getattr(runtime_q, "_d2s_ordered", False)):
+                if not media_pts_pacing and not bool(getattr(runtime_q, "_d2s_ordered", False)):
                     while True:
                         try:
                             candidate = runtime_q.get_nowait()
@@ -5328,7 +5362,7 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
             if not reused:
                 if config.on_breakdown_inc is not None:
                     config.on_breakdown_inc("viewer_get", 1)
-                if not bool(getattr(runtime_q, "_d2s_ordered", False)):
+                if not media_pts_pacing and not bool(getattr(runtime_q, "_d2s_ordered", False)):
                     while True:
                         try:
                             candidate = runtime_q.get_nowait()
@@ -5361,19 +5395,12 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
             if not reused and str(config.capture_mode).casefold() in {"file", "video"}:
                 metadata = getattr(result, "debug_info", None) or {}
                 clock = media_clock_provider() if callable(media_clock_provider) else {}
-                if clock and clock.get("generation") == metadata.get("media_generation"):
-                    anchor_at, anchor_pts = clock.get("anchor_at"), clock.get("anchor_pts")
-                    deadline = (anchor_at + float(metadata["source_pts"]) - anchor_pts
-                                if anchor_at is not None and metadata.get("source_pts") is not None else None)
-                    metadata["media_presentation_deadline"] = deadline
-                try:
-                    media_deadline = float(metadata.get("media_presentation_deadline"))
-                except (TypeError, ValueError):
-                    media_deadline = 0.0
-                if math.isfinite(media_deadline) and media_deadline > 0.0:
+                media_deadline = _resolve_media_presentation_deadline(metadata, clock)
+                if media_deadline is not None:
                     # Keep every selected GPU image, but do not display a
-                    # prepared future frame early. The absolute source epoch
-                    # survives a brief stall or a cadence change.
+                    # prepared future frame early. Rebase to newer ready frames
+                    # while waiting so a realtime queue does not lose an entire
+                    # future-frame window to latest-wins overwrites.
                     submit_at = media_deadline - 0.5 / _vsync_refresh_hz()
                     while not shutdown_event.is_set():
                         remaining = submit_at - time.perf_counter()
@@ -5381,11 +5408,86 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
                             break
                         viewer.poll_events()
                         clock = media_clock_provider() if callable(media_clock_provider) else {}
-                        if clock.get("playing") is False and clock.get("generation") == metadata.get("media_generation"):
-                            pending_media_item = (result, _started)
+                        clock_generation = clock.get("generation")
+                        current_generation = metadata.get("media_generation")
+                        if (
+                            clock_generation is not None
+                            and current_generation is not None
+                            and clock_generation != current_generation
+                        ):
+                            if result is not None:
+                                _release_item(result)
+                            while pending_media_items:
+                                _release_item(pending_media_items.popleft()[0])
+                            result = None
+                            frame = None
+                            metadata = {}
+                            submit_at = time.perf_counter() + 0.01
+                            continue
+                        if clock.get("playing") is False and clock_generation == current_generation:
+                            pending_media_item = (result, _started) if result is not None else None
+                            result = None
                             break
+                        if not bool(getattr(runtime_q, "_d2s_ordered", False)):
+                            last_item = pending_media_items[-1] if pending_media_items else (
+                                (result, _started) if result is not None else None
+                            )
+                            last_metadata = (
+                                getattr(last_item[0], "debug_info", None) or {}
+                                if last_item is not None else {}
+                            )
+                            for candidate_item in _drain_pending_media_items(runtime_q):
+                                candidate = candidate_item[0]
+                                candidate_metadata = getattr(candidate, "debug_info", None) or {}
+                                candidate_generation = candidate_metadata.get("media_generation")
+                                candidate_index = candidate_metadata.get("source_frame_index")
+                                last_generation = None
+                                last_index = None
+                                if last_item is not None:
+                                    last_generation = last_metadata.get("media_generation")
+                                    last_index = last_metadata.get("source_frame_index")
+                                if (
+                                    candidate_generation is not None
+                                    and last_generation is not None
+                                    and candidate_generation != last_generation
+                                ):
+                                    _release_item(candidate)
+                                    continue
+                                if (
+                                    clock_generation is not None
+                                    and candidate_generation is not None
+                                    and clock_generation != candidate_generation
+                                ):
+                                    _release_item(candidate)
+                                    continue
+                                if not media_frame_depth_ready_for_presentation(
+                                    candidate, config.capture_mode
+                                ):
+                                    _release_item(candidate)
+                                    continue
+                                if (
+                                    last_item is not None
+                                    and candidate_generation == last_generation
+                                    and last_index is not None
+                                ):
+                                    try:
+                                        if int(candidate_index) <= int(last_index):
+                                            _release_item(candidate)
+                                            continue
+                                    except (TypeError, ValueError):
+                                        pass
+                                if len(pending_media_items) >= 16:
+                                    _release_item(candidate)
+                                    if config.on_breakdown_inc is not None:
+                                        config.on_breakdown_inc("viewer_drop", 1)
+                                    continue
+                                pending_media_items.append(candidate_item)
+                                last_item = candidate_item
+                                last_metadata = candidate_metadata
                         shutdown_event.wait(min(0.01, remaining))
                     if pending_media_item is not None:
+                        continue
+                    if result is None:
                         continue
                     if shutdown_event.is_set():
                         _release_item(result)
@@ -5597,6 +5699,8 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
             clear_nonblocking(runtime_q)
         if pending_media_item is not None:
             _release_item(pending_media_item)
+        while pending_media_items:
+            _release_item(pending_media_items.popleft()[0])
         if cached_result is not None:
             _release_item(cached_result)
         if preview_viewer is not None:

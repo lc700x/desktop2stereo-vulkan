@@ -2,15 +2,165 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
-from math import asin, atan2, cos, degrees, isfinite, radians, sin
+from math import asin, atan2, ceil, cos, degrees, floor, isfinite, radians, sin
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
+from theme_tokens import MOONLIGHT_BLUE_COLORS
 
 MOVE_HANDLE = (4,)
+CROP_BUTTON = (5,)
+KEYBOARD_BUTTON = (6,)
+SOFT_EDGE_BUTTON = (7,)
+GLOW_BUTTON = (8,)
+PASSTHROUGH_BUTTON = (9,)
+CURVED_SCREEN_BUTTON = (10,)
+SETTINGS_BUTTON = (11,)
+DEPTH_BUTTON = (12,)
+SEAT_BUTTON = (13,)
 HIDE_DELAY_S = 0.23
 _BAR_DROP = 0.13
+_SCREEN_BUTTON_DROP = 0.24
 _BAR_WIDTH = 0.16
+_CROP_BUTTON_RADIUS = 0.038
+_SCREEN_BUTTONS = (
+    KEYBOARD_BUTTON,
+    DEPTH_BUTTON,
+    GLOW_BUTTON,
+    SOFT_EDGE_BUTTON,
+    CURVED_SCREEN_BUTTON,
+    CROP_BUTTON,
+    SEAT_BUTTON,
+    PASSTHROUGH_BUTTON,
+    SETTINGS_BUTTON,
+)
+
+# Virtual Desktop-style navigation stays in the wearer's lower field of view,
+# independently of the virtual screen. The closed state is a small discoverable
+# hotspot; the open state is a wider circular rail with 64 px touch targets.
+NAVIGATION_TEXTURE_SIZE = (1152, 256)
+NAVIGATION_HOTSPOT_TEXTURE_SIZE = (192, 192)
+NAVIGATION_WORLD_SIZE = (0.92, 0.2044)
+NAVIGATION_HOTSPOT_WORLD_SIZE = (0.12, 0.12)
+NAVIGATION_ICON_SIZE = 72
+NAVIGATION_HIT_RADIUS = 58
+_NAVIGATION_RAIL_LEFT = 122
+_NAVIGATION_RAIL_RIGHT = 1030
+_NAVIGATION_RAIL_CENTER_Y = 145
+_NAVIGATION_RAIL_END_LIFT = 0
+
+
+def _navigation_button_pixels() -> tuple[tuple[tuple[int, ...], float, float], ...]:
+    count = len(_SCREEN_BUTTONS)
+    middle = (count - 1) * 0.5
+    result = []
+    for index, key in enumerate(_SCREEN_BUTTONS):
+        fraction = index / max(1, count - 1)
+        x = _NAVIGATION_RAIL_LEFT + fraction * (_NAVIGATION_RAIL_RIGHT - _NAVIGATION_RAIL_LEFT)
+        normalized = (index - middle) / max(1.0, middle)
+        y = _NAVIGATION_RAIL_CENTER_Y - _NAVIGATION_RAIL_END_LIFT * normalized * normalized
+        result.append((key, x, y))
+    return tuple(result)
+
+
+def navigation_bar_button_centers() -> tuple[tuple[tuple[int, ...], float, float], ...]:
+    """Return fixed rail centres as bottom-origin panel UV coordinates."""
+    width, height = NAVIGATION_TEXTURE_SIZE
+    return tuple(
+        (key, x / width, 1.0 - y / height)
+        for key, x, y in _navigation_button_pixels()
+    )
+
+
+def navigation_button_at(u: float, v: float) -> tuple[int, ...]:
+    """Hit-test the open circular navigation rail."""
+    width, height = NAVIGATION_TEXTURE_SIZE
+    px, py = float(u) * width, (1.0 - float(v)) * height
+    return next((
+        key for key, center_u, center_v in navigation_bar_button_centers()
+        if (px - center_u * width) ** 2 + (py - (1.0 - center_v) * height) ** 2
+        <= NAVIGATION_HIT_RADIUS ** 2
+    ), ())
+
+
+def navigation_hotspot_at(u: float, v: float) -> bool:
+    """Return whether a ray landed on the closed-state reveal cursor."""
+    return (float(u) - 0.5) ** 2 + (float(v) - 0.5) ** 2 <= 0.22 ** 2
+
+
+def _screen_button_centers(aspect_steps: int) -> tuple[tuple[tuple[int, ...], float], ...]:
+    aspect = max(1, aspect_steps) / 32.0
+    radius = min(_CROP_BUTTON_RADIUS, 0.04 * aspect)
+    spacing = 2.0 * radius / aspect
+    middle = (len(_SCREEN_BUTTONS) - 1) * 0.5
+    return tuple(
+        (key, 0.5 + (index - middle) * spacing)
+        for index, key in enumerate(_SCREEN_BUTTONS)
+    )
+
+
+
+def screen_button_at(u: float, v: float, aspect_steps: int) -> tuple[int, ...]:
+    aspect = max(1, aspect_steps) / 32.0
+    radius = min(_CROP_BUTTON_RADIUS, 0.04 * aspect)
+    return next((
+        key for key, center in _screen_button_centers(aspect_steps)
+        if ((u - center) * aspect) ** 2 + (v + _SCREEN_BUTTON_DROP) ** 2 <= radius ** 2
+    ), ())
+# Dragging the display bar pushes the panel along the head ray, so the drag has
+# to respect the same viewing range as grip + stick up/down: the panel never
+# crosses the near clamp and never runs past the settings slider's far end.
+MIN_SCREEN_DISTANCE = 0.3
+MAX_SCREEN_DISTANCE = 20.0
+# Position-based depth acceleration: precise near the grab origin, bounded
+# gain for longer pulls. Integrating the gain keeps motion continuous and
+# independent of frame rate; a stationary hand never causes further travel.
+RADIAL_GAIN_START = 1.0
+RADIAL_GAIN_MAX = 6.0
+RADIAL_RAMP_DISTANCE = 0.30
+
+
+def radial_drag_gain(travel: float) -> float:
+    """Return depth gain, ramping from 1x to 6x over 30 cm."""
+    fraction = min(abs(float(travel)) / RADIAL_RAMP_DISTANCE, 1.0)
+    return RADIAL_GAIN_START + (RADIAL_GAIN_MAX - RADIAL_GAIN_START) * fraction
+
+
+def accelerated_drag_distance(travel: float) -> float:
+    """Integrate depth gain so pushing and returning are reversible."""
+    travel = float(travel)
+    distance = abs(travel)
+    ramp = min(distance, RADIAL_RAMP_DISTANCE)
+    result = RADIAL_GAIN_START * ramp
+    result += (RADIAL_GAIN_MAX - RADIAL_GAIN_START) * ramp * ramp / (2 * RADIAL_RAMP_DISTANCE)
+    result += RADIAL_GAIN_MAX * max(0.0, distance - RADIAL_RAMP_DISTANCE)
+    return -result if travel < 0.0 else result
+
+
+def accelerated_radial_step(previous_travel: float, step: float) -> float:
+    """Return the frame-independent difference along the depth curve."""
+    return accelerated_drag_distance(previous_travel + step) - accelerated_drag_distance(previous_travel)
+
+
+# A stroke is 0.55% of the panel width, so the original 384x216 atlas held one
+# handle line in about one texel: the compositor could only ever render a soft
+# grey smear. Bake the same geometry on a 4x grid, where the default 2.4 m
+# screen viewed from 2 m maps about one texel to one eye pixel.
+HANDLE_ATLAS_SCALE = 4
+_HANDLE_ATLAS = (384 * HANDLE_ATLAS_SCALE, 216 * HANDLE_ATLAS_SCALE)
+# Each mark is rasterized on its own tile instead of on the whole atlas. A full
+# supersampled canvas costs milliseconds per redraw, while the marks cover only
+# a few percent of the atlas.
+_HANDLE_SUPERSAMPLE = 4
+# One cached atlas is ~5 MB and the interactive working set is only a handful
+# of hover, grab and margin states.
+HANDLE_CACHE_ENTRIES = 8
+
+
+def handle_atlas_size() -> tuple[int, int]:
+    """Return the (width, height) shared by every handle texture."""
+    return _HANDLE_ATLAS
 
 
 def _window_corner_metrics(margins: tuple[int, int], aspect: float) -> tuple[float, float, float]:
@@ -90,8 +240,24 @@ class ScreenHandleGrab:
     resize_axis: np.ndarray
     keyboard: bool = False
     resize_normal: np.ndarray | None = None
+    base_position: np.ndarray | None = None
+    base_radius: float | None = None
+    grab_axis: np.ndarray | None = None
+    # The settings panel follows the physical grip pose while its bottom bar
+    # is held. Store the matching grip origin here so the screen and keyboard
+    # bars use the same constrained, one-to-one translation path.
+    grip_start_position: np.ndarray | None = None
+    grip_start_rotation: np.ndarray | None = None
 
-    def apply(self, origin: np.ndarray, direction: np.ndarray, head: np.ndarray | None) -> tuple:
+    def apply(
+        self,
+        origin: np.ndarray,
+        direction: np.ndarray,
+        head: np.ndarray | None,
+        *,
+        grip_position: np.ndarray | None = None,
+        grip_rotation: np.ndarray | None = None,
+    ) -> tuple:
         position, width, height, rotation = self.screen
         anchor = self.origin + self.direction * self.reach
         reach = self.reach
@@ -106,28 +272,79 @@ class ScreenHandleGrab:
         if not np.all(np.isfinite(delta)):
             return self.screen
         if self.handle == MOVE_HANDLE:
-            moved = np.asarray(position, dtype=np.float64) + delta
-            if not self.keyboard and head is not None:
-                radius = float(np.linalg.norm(np.asarray(position) - head))
-                radial = moved - head
-                length = float(np.linalg.norm(radial))
-                if radius <= 1e-6 or length <= 1e-6 or float(np.dot(delta, delta)) < 1e-12:
+            # Angular movement and radial movement have separate references.
+            # Rotating a distant panel about the controller traces an arc; its
+            # chord must never be interpreted as an accelerated depth gesture.
+            position_vec = np.asarray(position, dtype=np.float64)
+            if self.base_position is None:
+                self.base_position = position_vec.copy()
+            base = self.base_position
+            translation = np.asarray(origin, dtype=np.float64) - self.origin
+            motion_delta = delta
+            rotation_delta = None
+            if grip_position is not None and self.grip_start_position is not None:
+                translation = np.asarray(grip_position, dtype=np.float64) - self.grip_start_position
+                motion_delta = translation.copy()
+                if grip_rotation is not None and self.grip_start_rotation is not None:
+                    relative = base - self.grip_start_position
+                    rotation_delta = np.asarray(grip_rotation) @ self.grip_start_rotation.T
+                    motion_delta += rotation_delta @ relative - relative
+            if not np.all(np.isfinite(motion_delta)):
+                return self.screen
+            if head is not None:
+                head_vec = np.asarray(head, dtype=np.float64)
+                radial = base - head_vec
+                base_length = float(np.linalg.norm(radial))
+                if base_length <= 1e-6:
                     return self.screen
-                unit = radial / length
-                moved = head + unit * radius
-                if float(np.linalg.norm(moved - position)) < 1e-6:
-                    return self.screen
-                x, y, z = unit
-                rotation = (degrees(atan2(-x, -z)), degrees(asin(max(-1.0, min(1.0, y)))), rotation[2])
-                return tuple(map(float, moved)), width, height, rotation
-            # Keep the panel in front of the head along its initial depth axis.
-            head = np.zeros(3) if head is None else head
-            forward = np.asarray(position, dtype=np.float64) - head
-            norm = float(np.linalg.norm(forward))
-            if norm > 1e-6:
-                forward /= norm
-                depth = float(np.dot(moved - head, forward))
-                moved += forward * max(0.3 - depth, 0.0)
+                if self.base_radius is None:
+                    self.base_radius = base_length
+                if self.grab_axis is None:
+                    self.grab_axis = radial / base_length
+                if self.keyboard:
+                    travel = 0.0
+                elif (
+                    grip_position is not None and self.grip_start_position is not None
+                    and float(np.dot(self.grip_start_position - head_vec, self.grab_axis)) > 1e-6
+                ):
+                    # Polar hand radius is unchanged by a sweep around the head.
+                    travel = float(np.linalg.norm(np.asarray(grip_position) - head_vec)) - float(
+                        np.linalg.norm(self.grip_start_position - head_vec)
+                    )
+                else:
+                    # Aim-only fallback: wrist rotation changes angles, whereas
+                    # translation along the initial viewing axis changes depth.
+                    travel = float(np.dot(translation, self.grab_axis))
+                radius = (
+                    float(self.base_radius)
+                    if self.keyboard
+                    else max(MIN_SCREEN_DISTANCE, self.base_radius + accelerated_drag_distance(travel))
+                )
+                if not self.keyboard:
+                    radius = min(radius, MAX_SCREEN_DISTANCE)
+                if rotation_delta is not None:
+                    rotated_radial = rotation_delta @ radial
+                    rotated_axis = rotated_radial / base_length
+                    hand_radial = self.grip_start_position - head_vec
+                    residual = translation - (rotation_delta @ hand_radial - hand_radial)
+                    angular = rotated_radial + residual - rotated_axis * float(np.dot(residual, rotated_axis))
+                else:
+                    angular = radial + motion_delta - self.grab_axis * float(np.dot(translation, self.grab_axis))
+                angular_length = float(np.linalg.norm(angular))
+                unit = angular / angular_length if angular_length > 1e-6 else self.grab_axis
+                moved = head_vec + unit * radius
+                if not self.keyboard:
+                    x, y, z = unit
+                    rotation = (degrees(atan2(-x, -z)), degrees(asin(max(-1.0, min(1.0, y)))), rotation[2])
+            else:
+                # Until head tracking is available, retain Cartesian dragging.
+                normal = self.resize_normal
+                if normal is None or float(np.linalg.norm(normal)) <= 1e-6:
+                    moved = base + motion_delta
+                else:
+                    normal = np.asarray(normal, dtype=np.float64) / np.linalg.norm(normal)
+                    travel = float(np.dot(translation, normal))
+                    moved = base + motion_delta + normal * (accelerated_drag_distance(travel) - travel)
             return tuple(map(float, moved)), width, height, rotation
         axis = self.resize_axis
         span_squared = float(np.dot(axis, axis))
@@ -138,30 +355,311 @@ class ScreenHandleGrab:
         return (position, width * scale, height * scale, rotation) if isfinite(scale) else self.screen
 
 
-@lru_cache(maxsize=40)
+@lru_cache(maxsize=HANDLE_CACHE_ENTRIES)
 def window_handles_rgba(
     margins: tuple[int, int], active: tuple[int, ...] = (), grabbed: bool = False, *, aspect_steps: int = 57,
-    visible_corners: tuple[tuple[int, ...], ...] = (),
+    visible_corners: tuple[tuple[int, ...], ...] = (), stroke_scale: float = 1.0,
+    crop_button: bool = False,
+    show_bar: bool = True,
+    enabled_buttons: tuple[tuple[int, ...], ...] = (),
+    tooltip: str = "",
 ) -> np.ndarray:
     """Render the Meta Windows resize arcs and display bar."""
     return exterior_handles_rgba(
         margins, active, grabbed, aspect_steps=aspect_steps, crop=False,
-        visible_corners=visible_corners,
+        visible_corners=visible_corners, stroke_scale=stroke_scale, crop_button=crop_button, show_bar=show_bar,
+        enabled_buttons=enabled_buttons, tooltip=tooltip,
     )
+
+
+def _atlas_tile(bounds: tuple[float, float, float, float], width: int, height: int) -> tuple[int, int, int, int]:
+    """Clip one canvas-space mark box to whole supersampled tiles."""
+    x0, y0, x1, y1 = bounds
+    left = max(0, floor(x0 / _HANDLE_SUPERSAMPLE) * _HANDLE_SUPERSAMPLE)
+    top = max(0, floor(y0 / _HANDLE_SUPERSAMPLE) * _HANDLE_SUPERSAMPLE)
+    right = min(width, ceil(x1 / _HANDLE_SUPERSAMPLE) * _HANDLE_SUPERSAMPLE)
+    bottom = min(height, ceil(y1 / _HANDLE_SUPERSAMPLE) * _HANDLE_SUPERSAMPLE)
+    return left, top, max(left, right), max(top, bottom)
+
+
+def _pill(
+    painter: ImageDraw.ImageDraw, ox: float, oy: float, x: float, y: float, rx: float, ry: float,
+    straight_x: float, straight_y: float, opacity: int,
+) -> None:
+    """Draw a rounded stroke whose straight run is centered on (x, y)."""
+    x, y = x - ox, y - oy
+    if straight_y:
+        painter.rectangle((x - rx, y - straight_y, x + rx, y + straight_y), fill=opacity)
+    else:
+        painter.rectangle((x - straight_x, y - ry, x + straight_x, y + ry), fill=opacity)
+    for sign in (-1, 1):
+        xx, yy = x + sign * straight_x, y + sign * straight_y
+        painter.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=opacity)
+
+
+@lru_cache(maxsize=16)
+def _navigation_icon_mask(key: tuple[int, ...]) -> Image.Image:
+    """Author on Meta's 192 px grid; holes reveal the actual button surface."""
+    mask = Image.new("L", (192, 192))
+    draw = ImageDraw.Draw(mask)
+
+    def points(coords):
+        return [(8 * x, 8 * y) for x, y in coords]
+
+    def stroke(coords, weight=2.0):
+        path = points(coords)
+        draw.line(path, fill=255, width=round(weight * 8), joint="curve")
+        radius = weight * 4
+        for x, y in path:
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=255)
+
+    def rect(bounds, radius, fill=255):
+        draw.rounded_rectangle(tuple(8 * n for n in bounds), radius=8 * radius, fill=fill)
+
+    if key == KEYBOARD_BUTTON:
+        rect((2, 5, 22, 19), 2)
+        for y in (8, 11):
+            for x in (5, 8.5, 12, 15.5, 19):
+                rect((x - 0.8, y - 0.7, x + 0.8, y + 0.7), 0.25, 0)
+        rect((6, 14, 18, 16), 0.6, 0)
+    elif key == PASSTHROUGH_BUTTON:
+        with Image.open(Path(__file__).parent / "assets" / "passthrough.png") as source:
+            mask = source.convert("RGBA").getchannel("A").resize((192, 192), Image.Resampling.LANCZOS)
+    elif key == CROP_BUTTON:
+        # Standard crossing crop arms, rather than four corners and an X.
+        stroke(((6, 2.5), (6, 16), (7, 18), (21.5, 18)), 2.2)
+        stroke(((2.5, 6), (17, 6), (18, 7), (18, 21.5)), 2.2)
+    elif key == SOFT_EDGE_BUTTON:
+        # The supplied centre-heavy dot field, with clear space between dots.
+        for y in range(-2, 3):
+            for x in range(-2, 3):
+                distance = x * x + y * y
+                if distance > 5:
+                    continue
+                radius = 2.0 if distance <= 1 else (1.45 if distance <= 2 else 0.7)
+                cx, cy = 12 + x * 4.3, 12 + y * 4.3
+                draw.ellipse(tuple(8 * n for n in (cx-radius, cy-radius, cx+radius, cy+radius)), fill=255)
+    elif key == GLOW_BUTTON:
+        star = []
+        for index in range(65):
+            angle = 2 * np.pi * index / 64
+            # Concave sides form a smooth four-point sparkle.
+            star.append((12 + 7 * cos(angle) ** 3, 12 + 7 * sin(angle) ** 3))
+        draw.polygon(points(star), fill=255)
+        for coords in (((12, 2), (12, 3)), ((12, 21), (12, 22)),
+                       ((2, 12), (3, 12)), ((21, 12), (22, 12)),
+                       ((4.5, 4.5), (5.2, 5.2)), ((18.8, 18.8), (19.5, 19.5)),
+                       ((4.5, 19.5), (5.2, 18.8)), ((18.8, 5.2), (19.5, 4.5))):
+            stroke(coords, 1.5)
+    elif key == CURVED_SCREEN_BUTTON:
+        upper = [(3 + i * 18 / 64, 5 + 2.3 * (1 - (2*i/64-1)**2)) for i in range(65)]
+        lower = [(3 + i * 18 / 64, 19 - 2.3 * (1 - (2*i/64-1)**2)) for i in range(65)]
+        stroke(upper + list(reversed(lower)) + [upper[0]], 1.9)
+    elif key == SEAT_BUTTON:
+        # User-supplied sofa reference, converted to a transparent alpha mask.
+        with Image.open(Path(__file__).parent / "assets" / "sofa.png") as source:
+            alpha = source.convert("RGBA").getchannel("A")
+            target = 176
+            scale = min(target / alpha.width, target / alpha.height)
+            size = (max(1, round(alpha.width * scale)), max(1, round(alpha.height * scale)))
+            alpha = alpha.resize(size, Image.Resampling.LANCZOS)
+            mask = Image.new("L", (192, 192))
+            mask.paste(alpha, ((192 - size[0]) // 2, (192 - size[1]) // 2))
+    elif key == DEPTH_BUTTON:
+        stroke(((12, 2), (21, 7), (21, 17), (12, 22), (3, 17), (3, 7), (12, 2)), 1.6)
+        stroke(((3, 7), (12, 12), (21, 7)), 1.5)
+        stroke(((12, 12), (12, 22)), 1.5)
+    elif key == SETTINGS_BUTTON:
+        gear = []
+        for index in range(64):
+            angle = 2 * np.pi * index / 64 - np.pi / 2
+            radius = 9.5 if index % 8 in (1, 2, 3, 4) else 7.5
+            gear.append((12 + radius * cos(angle), 12 + radius * sin(angle)))
+        draw.polygon(points(gear), fill=255)
+        draw.ellipse((8*8.6, 8*8.6, 8*15.4, 8*15.4), fill=0)
+    return mask
+
+
+def _theme_rgba(name: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    value = MOONLIGHT_BLUE_COLORS[name].lstrip("#")
+    return tuple(bytes.fromhex(value)) + (int(alpha),)
+
+
+@lru_cache(maxsize=24)
+def navigation_bar_rgba(
+    hovered: tuple[int, ...] = (),
+    enabled_buttons: tuple[tuple[int, ...], ...] = (),
+    tooltip: str = "",
+) -> np.ndarray:
+    """Render the larger head-relative navigation rail and its circular arc."""
+    width, height = NAVIGATION_TEXTURE_SIZE
+    scale = 2
+    image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    shell = (24 * scale, 48 * scale, (width - 24) * scale, (height - 14) * scale)
+
+    # Match the settings menu's translucent Moonlight Blue glass housing.
+    draw.rounded_rectangle(
+        (shell[0] + 3 * scale, shell[1] + 5 * scale, shell[2] + 3 * scale, shell[3] + 5 * scale),
+        radius=88 * scale,
+        fill=(0, 0, 0, 72),
+    )
+    draw.rounded_rectangle(
+        shell,
+        radius=88 * scale,
+        fill=_theme_rgba("surface", 238),
+        outline=_theme_rgba("primary_hover", 224),
+        width=3 * scale,
+    )
+    icon_source = {key: _navigation_icon_mask(key) for key in _SCREEN_BUTTONS}
+    active = set(enabled_buttons)
+    for key, x_norm, v in navigation_bar_button_centers():
+        x = x_norm * width * scale
+        y = (1.0 - v) * height * scale
+        is_hovered = key == hovered
+        is_selected = key in active
+        icon_size = NAVIGATION_ICON_SIZE * scale
+        icon = icon_source[key].resize((icon_size, icon_size), Image.Resampling.LANCZOS)
+        if is_hovered or is_selected:
+            color = _theme_rgba("primary_hover", 255)
+        else:
+            color = _theme_rgba("text_primary", 250)
+        image.paste(color, (round(x - icon_size / 2), round(y - icon_size / 2)), icon)
+
+    if tooltip:
+        from .overlay_textures import load_overlay_font_for_text
+
+        font = load_overlay_font_for_text(24 * scale, tooltip)
+        center_x = width * scale * 0.5
+        center_y = 25 * scale
+        left, top, right, bottom = draw.textbbox((0, 0), tooltip, font=font, anchor="mm")
+        left += center_x
+        right += center_x
+        top += center_y
+        bottom += center_y
+        draw.rounded_rectangle(
+            (left - 13 * scale, top - 6 * scale, right + 13 * scale, bottom + 6 * scale),
+            radius=12 * scale,
+            fill=_theme_rgba("surface_header", 246),
+            outline=_theme_rgba("outline", 92),
+            width=1 * scale,
+        )
+        draw.text((center_x, center_y), tooltip, anchor="mm", font=font, fill=_theme_rgba("text_primary"))
+
+    return np.asarray(image.resize((width, height), Image.Resampling.LANCZOS), dtype=np.uint8)
+
+
+@lru_cache(maxsize=12)
+def navigation_hotspot_rgba(hovered: bool = False) -> np.ndarray:
+    """Render the closed navigation cursor in the lower spherical field of view."""
+    width, height = NAVIGATION_HOTSPOT_TEXTURE_SIZE
+    scale = 3
+    image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    inset = 8 * scale
+    ring = _theme_rgba("primary_hover" if hovered else "outline", 230 if hovered else 176)
+    fill = _theme_rgba("surface_container_high" if hovered else "surface", 242)
+    draw.ellipse((inset + 3 * scale, inset + 5 * scale, width * scale - inset + 3 * scale,
+                  height * scale - inset + 5 * scale), fill=(0, 0, 0, 80))
+    draw.ellipse(
+        (inset, inset, width * scale - inset, height * scale - inset),
+        fill=fill,
+        outline=ring,
+        width=3 * scale,
+    )
+    color = _theme_rgba("text_primary", 248)
+    for index, length in enumerate((54, 72, 54)):
+        y = (height * 0.5 + (index - 1) * 17) * scale
+        half = length * scale * 0.5
+        draw.rounded_rectangle(
+            (width * scale * 0.5 - half, y - 4 * scale, width * scale * 0.5 + half, y + 4 * scale),
+            radius=4 * scale,
+            fill=color,
+        )
+    return np.asarray(image.resize((width, height), Image.Resampling.LANCZOS), dtype=np.uint8)
+
+
+def _draw_screen_navigation_bar(
+    rgba: np.ndarray,
+    *,
+    panel_width: float,
+    panel_height: float,
+    px: float,
+    py: float,
+    width: float,
+    height: float,
+    aspect_steps: int,
+    button_y: float,
+    enabled_buttons: tuple[tuple[int, ...], ...],
+    hovered: tuple[int, ...],
+) -> np.ndarray:
+    """Supersample only the bar tile, retaining fine contours at low cost."""
+    aspect = max(1, int(aspect_steps)) / 32.0
+    radius = min(_CROP_BUTTON_RADIUS, 0.04 * aspect)
+    rx, ry = panel_width / aspect * radius, panel_height * radius
+    center_x = px + panel_width * 0.5
+    half_width = rx * (len(_SCREEN_BUTTONS) + 26.0 / 48.0)
+    left, top = floor(center_x - half_width - 2), floor(button_y - ry - 2)
+    right, bottom = ceil(center_x + half_width + 2), ceil(button_y + ry + 2)
+    scale = _HANDLE_SUPERSAMPLE
+    layer = Image.new("RGBA", ((right-left)*scale, (bottom-top)*scale))
+    draw = ImageDraw.Draw(layer)
+    cy = (button_y - top) * scale
+    cx = (center_x - left) * scale
+    draw.rounded_rectangle(
+        (cx-half_width*scale, cy-ry*scale, cx+half_width*scale, cy+ry*scale),
+        radius=ry*scale,
+        fill=(255, 255, 255, 144),
+    )
+    for key, u in _screen_button_centers(aspect_steps):
+        x = (px + panel_width * u - left) * scale
+        selected = key in enabled_buttons
+        if key == hovered:
+            fill = tuple(bytes.fromhex(MOONLIGHT_BLUE_COLORS["primary_hover"][1:])) + (255,)
+            draw.ellipse((x-rx*scale*0.88, cy-ry*scale*0.88,
+                          x+rx*scale*0.88, cy+ry*scale*0.88), fill=fill)
+        # 24 dp artwork centred within each 48 dp circular hit target.
+        iw, ih = max(1, round(rx*scale)), max(1, round(ry*scale))
+        mask = _navigation_icon_mask(key).resize((iw, ih), Image.Resampling.BOX)
+        if key == hovered:
+            color = (255, 255, 255, 255)
+        elif selected:
+            color = tuple(bytes.fromhex(MOONLIGHT_BLUE_COLORS["primary"][1:])) + (255,)
+        else:
+            color = (32, 40, 50, 255)
+        layer.paste(color, (round(x-iw/2), round(cy-ih/2)), mask)
+    tile = layer.resize((right-left, bottom-top), Image.Resampling.BOX)
+    result = Image.fromarray(rgba, "RGBA")
+    result.alpha_composite(tile, (left, top))
+    return np.asarray(result, dtype=np.uint8)
 
 
 def exterior_handles_rgba(
     margins: tuple[int, int], active: tuple[int, ...], grabbed: bool, *, aspect_steps: int, crop: bool,
-    visible_corners: tuple[tuple[int, ...], ...] = (),
+    visible_corners: tuple[tuple[int, ...], ...] = (), stroke_scale: float = 1.0,
+    crop_button: bool = False,
+    show_bar: bool = True,
+    enabled_buttons: tuple[tuple[int, ...], ...] = (),
+    tooltip: str = "",
 ) -> np.ndarray:
-    """Share the window-handle styling without showing move and crop controls together."""
-    # Filter coverage only. Lanczos on a narrow translucent stroke produces
-    # bright/dark ringing; area reduction keeps a single clean contour.
-    width, height = 1536, 864
-    coverage = Image.new("L", (width, height))
-    draw = ImageDraw.Draw(coverage)
+    """Share the window-handle styling without showing move and crop controls together.
+
+    ``stroke_scale`` is the panel's uniform mark scale: every arc, pill and stroke
+    is drawn at that multiple of its authored size. The presenter derives it from
+    the panel's angular height, so a panel keeps the same *visual* mark size when
+    it is resized and a small keyboard reads as heavy as a wall-sized screen.
+    """
+    mark = max(0.25, min(12.0, float(stroke_scale)))
+    atlas_width, atlas_height = _HANDLE_ATLAS
+    # Rasterize on a supersampled canvas and reduce with area averaging. Lanczos
+    # on a narrow translucent stroke produced bright/dark ringing, and area
+    # reduction keeps a single clean contour.
+    width, height = atlas_width * _HANDLE_SUPERSAMPLE, atlas_height * _HANDLE_SUPERSAMPLE
     pad_x, pad_y = (step / 64.0 for step in margins)
-    w, h = width / (1.0 + 2.0 * pad_x), height / (1.0 + (2.0 if crop else 3.0) * pad_y)
+    bottom_pad = pad_y if crop else 2.0 * pad_y
+    if crop_button:
+        bottom_pad = max(bottom_pad, 0.40)
+    w, h = width / (1.0 + 2.0 * pad_x), height / (1.0 + pad_y + bottom_pad)
     px, py = pad_x * w, pad_y * h
     # Express the glyphs in panel-height units so strokes stay round even
     # when the panel aspect and the fixed atlas aspect differ.
@@ -170,6 +668,7 @@ def exterior_handles_rgba(
     size = min(1.0, pad_x * aspect / 0.055, pad_y / 0.055)
     corner_gap, corner_radius, corner_size = _window_corner_metrics(margins, aspect)
     stroke_x, stroke_y = 0.0055 * unit_x * size, 0.0055 * unit_y * size
+    alpha = np.zeros((atlas_height, atlas_width), dtype=np.uint8)
 
     def opacity_for(key):
         if key != active:
@@ -179,54 +678,139 @@ def exterior_handles_rgba(
     def emphasis_for(key):
         return (1.30 if grabbed else 1.14) if key == active else 1.0
 
-    def pill(key, x, y, rx, ry, straight_x, straight_y):
+    def paint(bounds, emit):
+        x0, y0, x1, y1 = _atlas_tile(bounds, width, height)
+        if x1 <= x0 or y1 <= y0:
+            return
+        tile = Image.new("L", (x1 - x0, y1 - y0))
+        emit(ImageDraw.Draw(tile), x0, y0)
+        reduced = np.asarray(
+            tile.resize(
+                ((x1 - x0) // _HANDLE_SUPERSAMPLE, (y1 - y0) // _HANDLE_SUPERSAMPLE),
+                Image.Resampling.BOX,
+            )
+        )
+        # Marks never overlap, so the per-tile coverage can merge by maximum.
+        ox, oy = x0 // _HANDLE_SUPERSAMPLE, y0 // _HANDLE_SUPERSAMPLE
+        window = alpha[oy:oy + reduced.shape[0], ox:ox + reduced.shape[1]]
+        np.maximum(window, reduced, out=window)
+
+    def corner_mark(
+        key, center_x, center_y, sx, sy, arc_x, arc_y, rx, ry, arm_x, arm_y,
+    ):
         opacity = opacity_for(key)
-        if straight_y:
-            draw.rectangle((x - rx, y - straight_y, x + rx, y + straight_y), fill=opacity)
-        else:
-            draw.rectangle((x - straight_x, y - ry, x + straight_x, y + ry), fill=opacity)
-        for sign in (-1, 1):
-            xx, yy = x + sign * straight_x, y + sign * straight_y
-            draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=opacity)
+        arm = bool(arm_x or arm_y)
+
+        def emit(painter, ox, oy):
+            if arm:
+                # Straight arms and a rounded 90-degree bend distinguish crop from resize.
+                _pill(painter, ox, oy, center_x - sx * arm_x, center_y + sy * arc_y, rx, ry, arm_x, 0.0, opacity)
+                _pill(painter, ox, oy, center_x + sx * arc_x, center_y - sy * arm_y, rx, ry, 0.0, arm_y, opacity)
+            for degree in (range(91) if arm else range(4, 87)):
+                angle = radians(degree)
+                xx = center_x + sx * arc_x * cos(angle) - ox
+                yy = center_y + sy * arc_y * sin(angle) - oy
+                painter.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=opacity)
+
+        paint(
+            (center_x - max(arc_x, 2.0 * arm_x) - rx, center_y - max(arc_y, 2.0 * arm_y) - ry,
+             center_x + max(arc_x, 2.0 * arm_x) + rx, center_y + max(arc_y, 2.0 * arm_y) + ry),
+            emit,
+        )
 
     for x_side, x, sx in ((0, px, -1), (2, width - px, 1)):
         for y_side, y, sy in ((1, py, -1), (3, py + h, 1)):
             key = (x_side, y_side)
             if not crop and key != active and key not in visible_corners:
                 continue
-            center = 0.020 * size if crop else corner_gap
-            center_x = x + sx * unit_x * center
-            center_y = y + sy * unit_y * center
-            radius = 0.020 * size if crop else corner_radius
-            emphasis = emphasis_for(key)
-            s = size if crop else corner_size
-            rx, ry = 0.0055 * unit_x * s * emphasis, 0.0055 * unit_y * s * emphasis
             if crop:
-                # Straight arms and a rounded 90-degree bend distinguish crop from resize.
-                arm_x, arm_y = 0.022 * size * unit_x, 0.022 * size * unit_y
-                pill(key, center_x - sx * arm_x, center_y + sy * radius * unit_y, rx, ry, arm_x, 0.0)
-                pill(key, center_x + sx * radius * unit_x, center_y - sy * arm_y, rx, ry, 0.0, arm_y)
-            for degree in (range(91) if crop else range(4, 87)):
-                angle = radians(degree)
-                xx = center_x + sx * unit_x * radius * cos(angle)
-                yy = center_y + sy * unit_y * radius * sin(angle)
-                draw.ellipse((xx - rx, yy - ry, xx + rx, yy + ry), fill=opacity_for(key))
+                center, radius, s = 0.020 * size, 0.020 * size, size
+            else:
+                # The mark is anchored where its hit region is, so it never
+                # drifts off the edge: only its radius and weight scale, and
+                # only as far as the angular band allows.
+                band_x, band_y = px, py
+                center = corner_gap
+                radius = min(corner_radius * mark, 0.55 * max(band_x, band_y))
+                s = min(corner_size * mark, 2.6 * size)
+            emphasis = emphasis_for(key)
+            arm_x, arm_y = (0.022 * size * unit_x, 0.022 * size * unit_y) if crop else (0.0, 0.0)
+            rx = min(0.0055 * unit_x * s * emphasis, band_x * 0.45) if not crop else 0.0055 * unit_x * s * emphasis
+            ry = min(0.0055 * unit_y * s * emphasis, band_y * 0.45) if not crop else 0.0055 * unit_y * s * emphasis
+            corner_mark(
+                key,
+                x + sx * unit_x * center, y + sy * unit_y * center, sx, sy,
+                unit_x * radius, unit_y * radius, rx, ry, arm_x, arm_y,
+            )
 
     if crop:
         # Mutually independent edge controls; keep each pill wholly in its hit band.
         gap = 0.027 * size
         for side, x in ((0, px - unit_x * gap), (2, width - px + unit_x * gap)):
             key = (side,)
-            rx, ry = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key)
-            pill(key, x, height * 0.5, rx, ry, 0.0, 0.08 * unit_y - ry)
+            rx, ry, half = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key), 0.08 * unit_y
+            paint(
+                (x - rx, height * 0.5 - half, x + rx, height * 0.5 + half),
+                lambda painter, ox, oy, x=x, rx=rx, ry=ry, half=half, key=key: _pill(
+                    painter, ox, oy, x, height * 0.5, rx, ry, 0.0, half - ry, opacity_for(key),
+                ),
+            )
         for side, y in ((1, py - unit_y * gap), (3, height - py + unit_y * gap)):
             key = (side,)
-            rx, ry = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key)
-            pill(key, width * 0.5, y, rx, ry, min(0.08 * unit_x, 0.16 * w) - rx, 0.0)
+            rx, ry, half = stroke_x * emphasis_for(key), stroke_y * emphasis_for(key), min(0.08 * unit_x, 0.16 * w)
+            paint(
+                (width * 0.5 - half, y - ry, width * 0.5 + half, y + ry),
+                lambda painter, ox, oy, y=y, rx=rx, ry=ry, half=half, key=key: _pill(
+                    painter, ox, oy, width * 0.5, y, rx, ry, half - rx, 0.0, opacity_for(key),
+                ),
+            )
     else:
-        ry = h * 0.006 * emphasis_for(MOVE_HANDLE)
+        ry = min(h * 0.006 * emphasis_for(MOVE_HANDLE) * mark, py * 0.45)
         rx = unit_x * ry / unit_y
-        pill(MOVE_HANDLE, width * 0.5, py + h * (1.0 + _BAR_DROP), rx, ry, w * _BAR_WIDTH * 0.5 - rx, 0.0)
-    rgba = np.full((216, 384, 4), 255, dtype=np.uint8)
-    rgba[:, :, 3] = np.asarray(coverage.resize((384, 216), Image.Resampling.BOX))
+        # Keep the move bar's length tied to the panel width. ``mark`` only
+        # scales its thickness; applying it to length made a small keyboard's
+        # bar stretch across most of the panel and no longer match its hit area.
+        half = min(w * _BAR_WIDTH * 0.5, w * 0.48)
+        # The bar stays at its authored drop: the hit region is defined around
+        # that offset, so scaling its position would make it unclickable.
+        bar_y = py + h * (1.0 + _BAR_DROP)
+        if show_bar:
+            paint(
+                (width * 0.5 - half - rx, bar_y - ry, width * 0.5 + half + rx, bar_y + ry),
+                lambda painter, ox, oy: _pill(
+                    painter, ox, oy, width * 0.5, bar_y, rx, ry, half - rx, 0.0, opacity_for(MOVE_HANDLE),
+                ),
+            )
+        button_y = py + h * (1.0 + _SCREEN_BUTTON_DROP)
+    rgba = np.full((atlas_height, atlas_width, 4), 255, dtype=np.uint8)
+    rgba[:, :, 3] = alpha
+    if crop_button:
+        rgba = _draw_screen_navigation_bar(
+            rgba,
+            panel_width=w / _HANDLE_SUPERSAMPLE,
+            panel_height=h / _HANDLE_SUPERSAMPLE,
+            px=px / _HANDLE_SUPERSAMPLE,
+            py=py / _HANDLE_SUPERSAMPLE,
+            width=width / _HANDLE_SUPERSAMPLE,
+            height=height / _HANDLE_SUPERSAMPLE,
+            aspect_steps=aspect_steps,
+            button_y=button_y / _HANDLE_SUPERSAMPLE,
+            enabled_buttons=enabled_buttons,
+            hovered=active,
+        )
+    if tooltip:
+        from .overlay_textures import load_overlay_font_for_text
+
+        image = Image.fromarray(rgba)
+        draw = ImageDraw.Draw(image)
+        font = load_overlay_font_for_text(max(14, round(h / _HANDLE_SUPERSAMPLE * 0.055)), tooltip)
+        center = next((u for key, u in _screen_button_centers(aspect_steps) if key == active), 0.5)
+        x = (px + w * center) / _HANDLE_SUPERSAMPLE
+        y = (button_y + h * 0.10) / _HANDLE_SUPERSAMPLE
+        left, top, right, bottom = draw.textbbox((0, 0), tooltip, font=font, anchor="mm")
+        x = min(atlas_width - right - 8, max(8 - left, x))
+        draw.rounded_rectangle((x+left-7, y+top-4, x+right+7, y+bottom+4),
+                               radius=7, fill=(20, 32, 50, 245))
+        draw.text((x, y), tooltip, anchor="mm", font=font, fill="white")
+        return np.asarray(image)
     return rgba

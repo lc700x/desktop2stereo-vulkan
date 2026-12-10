@@ -55,21 +55,29 @@ def test_local_viewer_render_size_limit_uses_selected_output_display() -> None:
     ) is None
 
 
-def test_openxr_capture_floor_is_opt_in(monkeypatch) -> None:
-    from app_runtime.runtime_entry import _openxr_auto_capture_floor
+def test_openxr_capture_floor_defaults_to_base_and_allows_override(monkeypatch) -> None:
+    from app_runtime.runtime_entry import _is_openxr_run_mode, _openxr_auto_capture_floor
 
+    monkeypatch.delenv("D2S_OPENXR_CAPTURE_FLOOR", raising=False)
     monkeypatch.delenv("D2S_OPENXR_MIN_CAPTURE_FPS", raising=False)
-    assert _openxr_auto_capture_floor(72) == 0
+    assert _is_openxr_run_mode("OpenXR")
+    assert _is_openxr_run_mode("OpenXR Link")
+    assert not _is_openxr_run_mode("Local Viewer")
+    assert _openxr_auto_capture_floor(72) == 72
 
     monkeypatch.setenv("D2S_OPENXR_MIN_CAPTURE_FPS", "45")
     assert _openxr_auto_capture_floor(72) == 45
+
+    monkeypatch.setenv("D2S_OPENXR_CAPTURE_FLOOR", "0")
+    assert _openxr_auto_capture_floor(72) == 0
 
 
 def test_openxr_capture_floor_rejects_invalid_or_oversized_values(monkeypatch) -> None:
     from app_runtime.runtime_entry import _openxr_auto_capture_floor
 
+    monkeypatch.delenv("D2S_OPENXR_CAPTURE_FLOOR", raising=False)
     monkeypatch.setenv("D2S_OPENXR_MIN_CAPTURE_FPS", "invalid")
-    assert _openxr_auto_capture_floor(72) == 0
+    assert _openxr_auto_capture_floor(72) == 72
 
     monkeypatch.setenv("D2S_OPENXR_MIN_CAPTURE_FPS", "120")
     assert _openxr_auto_capture_floor(72) == 72

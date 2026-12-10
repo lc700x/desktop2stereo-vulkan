@@ -32,7 +32,7 @@ def test_stream_output_quality_uses_selected_headset_and_pico4_default() -> None
         depth_only=False,
     )
 
-    assert DEFAULT_XR_HEADSET_MODEL == "Pico 4 / 4 Ultra"
+    assert DEFAULT_XR_HEADSET_MODEL == "PICO 4 / 4 Ultra"
     # The encoder owns the final canvas. Leaving headset-tier output quality
     # enabled here can inflate a Quality-Scale 4K source to 6528x3672 before
     # the encoder shrinks it back, undoing the whole render-scale saving.

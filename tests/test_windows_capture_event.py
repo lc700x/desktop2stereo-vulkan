@@ -131,6 +131,32 @@ def test_bundled_rocm_capture_patch_returns_unknown_when_hip_identity_fails():
     assert namespace["get_luid"](0) == (0, 0)
 
 
+def test_high_refresh_capture_uses_native_minimum_update_interval():
+    config = CaptureConfig(
+        capture_tool="WindowsCaptureROCm",
+        capture_mode="Monitor",
+        monitor_index=1,
+        fps=120,
+    )
+
+    kwargs = windows_capture_event._windows_capture_kwargs(
+        config, "WindowsCaptureROCm"
+    )
+
+    assert kwargs["minimum_update_interval"] == 8
+
+
+def test_native_wgc_applies_requested_interval_instead_of_default_60_limit():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    for relative in ("native/wc_rocm/src/lib.rs", "native/wc_cuda/src/lib.rs"):
+        source = (root / relative).read_text(encoding="utf-8")
+        assert "minimum_update_interval_ms: Option<u64>" in source
+        assert "GraphicsCaptureApi::is_minimum_update_interval_supported()" in source
+        assert "MinimumUpdateIntervalSettings::Custom(Duration::from_millis(ms))" in source
+
+
 class FakeControl:
     def __init__(self):
         self.stopped = False
@@ -299,7 +325,6 @@ def test_windows_capture_runner_uses_copy_or_clone_buffers(monkeypatch):
     assert capture.kwargs == {
         "monitor_index": 3,
         "cursor_capture": True,
-        "minimum_update_interval": 16,
         "device_id": 1,
         "reuse_output_buffer": True,
         "output_buffer_count": 6,
@@ -382,7 +407,7 @@ def test_windows_capture_native_resource_is_primary_with_explicit_cpu_compat_cop
 
 
 def test_windows_capture_cuda_software_limiter_maps_120hz_callbacks_to_60fps(monkeypatch):
-    monkeypatch.delenv("D2S_WGC_SOFTWARE_THROTTLE", raising=False)
+    monkeypatch.setenv("D2S_WGC_SOFTWARE_THROTTLE", "1")
     runner = windows_capture_event.WindowsCaptureEventRunner(
         CaptureConfig(capture_tool="WindowsCaptureCUDA", capture_mode="Monitor", monitor_index=1, fps=60)
     )
@@ -408,7 +433,7 @@ def test_windows_capture_cuda_keeps_60hz_callbacks_with_delivery_jitter(monkeypa
 
 
 def test_windows_capture_cuda_software_limiter_reads_runtime_fps_provider(monkeypatch):
-    monkeypatch.delenv("D2S_WGC_SOFTWARE_THROTTLE", raising=False)
+    monkeypatch.setenv("D2S_WGC_SOFTWARE_THROTTLE", "1")
     target = {"fps": 60}
     runner = windows_capture_event.WindowsCaptureEventRunner(
         CaptureConfig(
@@ -830,7 +855,6 @@ def test_windows_capture_cuda_accepts_env_capture_options(monkeypatch):
     assert windows_capture_event._windows_capture_kwargs(config, "WindowsCaptureCUDA") == {
         "monitor_index": 1,
         "cursor_capture": True,
-        "minimum_update_interval": 8,
         "reuse_output_buffer": True,
         "output_buffer_count": 6,
     }
@@ -841,10 +865,17 @@ def test_windows_capture_cuda_accepts_env_capture_options(monkeypatch):
     assert windows_capture_event._windows_capture_kwargs(config, "WindowsCaptureCUDA") == {
         "monitor_index": 1,
         "cursor_capture": True,
-        "minimum_update_interval": 8,
         "reuse_output_buffer": False,
         "output_buffer_count": 8,
     }
+
+
+def test_windows_capture_cuda_legacy_pacing_can_be_enabled(monkeypatch):
+    monkeypatch.setenv("D2S_WGC_SOFTWARE_THROTTLE", "1")
+    config = CaptureConfig(capture_tool="WindowsCaptureCUDA", capture_mode="Monitor", monitor_index=1)
+    kwargs = windows_capture_event._windows_capture_kwargs(config, "WindowsCaptureCUDA")
+
+    assert kwargs["minimum_update_interval"] == 8
 
 
 def test_windows_capture_rocm_uses_bounded_gpu_tensor_pool(monkeypatch):
@@ -908,6 +939,55 @@ def test_create_windows_capture_keeps_native_cursor_support():
     assert isinstance(cap, ModernCapture)
     assert enabled is False
     assert calls == [{"monitor_index": 1, "cursor_capture": False}]
+
+
+@pytest.mark.parametrize("requested_cursor", (True, False))
+def test_create_windows_capture_repairs_wrapper_forwarding_legacy_cursor(
+    monkeypatch, requested_cursor
+):
+    module_name = "d2s_fake_wc_rocm"
+    module = types.ModuleType(module_name)
+    native_calls = []
+
+    class LegacyNativeCapture:
+        def __init__(self, **kwargs):
+            native_calls.append(dict(kwargs))
+            if "cursor_capture" in kwargs:
+                raise TypeError(
+                    "WcCapture.__new__() got an unexpected keyword argument 'cursor_capture'"
+                )
+
+    module._NativeWcCapture = LegacyNativeCapture
+    monkeypatch.setitem(sys.modules, module_name, module)
+
+    wrapper_calls = []
+
+    class WrapperCapture:
+        def __init__(self, cursor_capture=True, **kwargs):
+            wrapper_calls.append({**kwargs, "cursor_capture": cursor_capture})
+            self.inner = module._NativeWcCapture(
+                monitor_index=kwargs["monitor_index"],
+                cursor_capture=cursor_capture,
+            )
+
+    WrapperCapture.__module__ = module_name
+
+    cap, enabled = windows_capture_event._create_windows_capture(
+        WrapperCapture,
+        {"monitor_index": 1, "cursor_capture": requested_cursor},
+    )
+
+    assert isinstance(cap, WrapperCapture)
+    assert isinstance(cap.inner, LegacyNativeCapture)
+    assert enabled is False
+    assert wrapper_calls == [
+        {"monitor_index": 1, "cursor_capture": requested_cursor},
+        {"monitor_index": 1, "cursor_capture": True},
+    ]
+    assert native_calls == [
+        {"monitor_index": 1, "cursor_capture": requested_cursor},
+        {"monitor_index": 1},
+    ]
 
 
 def test_windows_capture_can_disable_source_cursor_for_sbs_overlay():

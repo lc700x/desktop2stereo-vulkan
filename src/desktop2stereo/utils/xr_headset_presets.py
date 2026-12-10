@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 
-DEFAULT_XR_HEADSET_MODEL = "Pico 4 / 4 Ultra"
+DEFAULT_XR_HEADSET_MODEL = "PICO 4 / 4 Ultra"
 XR_HEADSET_HORIZONTAL_FOV_DEG = 60.0
 
 
@@ -36,21 +36,44 @@ class XRHeadsetPreset:
         return round(math.hypot(self.width_m, self.height_m) / 0.0254)
 
 
-XR_HEADSET_PRESETS = (
+XR_HEADSET_PRESETS = tuple(sorted((
     # Use published panel-to-default-eye-buffer ratios in Headset optimized
     # mode where vendors document both values. Other models retain the runtime
     # recommendation; projection sampling adapts to the live swapchain.
+    # Huawei VR Glass: 1600x1600 per eye; vendor states 70/90 Hz by mode.
+    XRHeadsetPreset("Huawei VR Glass", "vr", "Huawei VR Glass", 1.5, 2),
+    # Meta official default render target is 1728x1760 per eye at scale 1.0.
+    XRHeadsetPreset("Meta VR Glasses", "vr", "Meta VR Glasses", 1.5, 4, 1.0),
+    # YVR 1: published product specs list 2160x2160 per eye at 90 Hz.
+    XRHeadsetPreset("YVR 1", "vr", "YVR 1", 1.5, 4),
+    # YVR2 official recommended eye buffer is 1600x1600.
+    XRHeadsetPreset("YVR 2", "vr", "YVR 2", 1.5, 4, 1.0),
+    # Play For Dream MR: official display 3840x3552/eye; recommended buffer 2880x2664.
+    XRHeadsetPreset("Play For Dream MR", "vr", "Play For Dream MR", 1.5, 8, 4.0 / 3.0),
+    # Qiyu X: 2560x2560 per eye with pancake optics (user-provided spec).
+    XRHeadsetPreset("Qiyu X", "vr", "Qiyu X", 1.5, 8),
+    # QIYU official spec: 2160x2160 per eye, 90 Hz.
+    XRHeadsetPreset("Qiyu 3", "vr", "Qiyu 3", 1.5, 4),
+    # QIYU official spec: 2560x1440 total, 90 Hz (1280x1440 per eye).
+    XRHeadsetPreset("Qiyu Dream", "vr", "Qiyu Dream", 1.5, 2),
+    # QIYU official spec: 3664x1920 total, 90 Hz.
+    XRHeadsetPreset("Qiyu Dream Pro", "vr", "Qiyu Dream Pro", 1.5, 4),
+    # QIYU official spec: 3664x1920 total, 90 Hz.
+    XRHeadsetPreset("Qiyu Mix", "vr", "Qiyu Mix", 1.5, 4),
+    # Lenovo product material gives 3664x1920 total and 72/90 Hz; support article
+    # specifies 93-degree FOV.
+    XRHeadsetPreset("Lenovo Legion VR700", "vr", "Lenovo Legion VR700", 1.5, 4),
     XRHeadsetPreset("Meta Quest 2", "vr", "Meta Quest 2", 1.3, 2, 1.24),
     XRHeadsetPreset("Meta Quest 3", "vr", "Meta Quest 3", 1.3, 4, 1.24),
     XRHeadsetPreset("Meta Quest 3S", "vr", "Meta Quest 3S", 1.3, 4, 1.09),
     XRHeadsetPreset("Meta Quest Pro", "vr", "Meta Quest Pro", 1.1, 4, 1.23),
     # PICO documents 2160px/eye against a 1504px default eye buffer for PICO 4.
-    XRHeadsetPreset("Pico 4 / 4 Ultra", "vr", "Pico 4 / 4 Ultra", 20.0, 4, 1.44),
+    XRHeadsetPreset("PICO 4 / 4 Ultra", "vr", "PICO 4 / PICO 4 Ultra", 20.0, 4, 1.44),
     # Neo 3's 1832x1920 panel/eye and ~1500x1500 default buffer give a
     # geometric-mean scale of about 1.25.
-    XRHeadsetPreset("Pico Neo 3", "vr", "Pico Neo 3", 1.5, 4, 1.25),
+    XRHeadsetPreset("PICO Neo3", "vr", "PICO Neo3", 1.5, 4, 1.25),
     # PICO lists 3840x3552 per eye, but not a default OpenXR eye buffer.
-    XRHeadsetPreset("Pico Space Pro", "vr", "PICO Space Pro", 1.5, 8),
+    XRHeadsetPreset("PICO Space Pro", "vr", "PICO Space Pro", 1.5, 8),
     XRHeadsetPreset("HTC VIVE XR Elite", "vr", "HTC VIVE XR Elite", 20.0, 4),
     XRHeadsetPreset("HTC VIVE Focus 3 / Vision", "vr", "HTC VIVE Focus 3 / Vision", 1.5, 4),
     XRHeadsetPreset("HTC VIVE Pro / Cosmos", "vr", "HTC VIVE Pro / Cosmos", 1.5, 2),
@@ -71,7 +94,7 @@ XR_HEADSET_PRESETS = (
     XRHeadsetPreset("Rokid Max / Max Pro / AR Lite", "ar", "Rokid Max / Max Pro / AR Lite", 6.0, 2),
     XRHeadsetPreset("Huawei Vision Glass", "ar", "Huawei Vision Glass", 4.0, 2),
     XRHeadsetPreset("Thunderobot Air 1S", "ar", "Thunderobot Air 1S", 4.0, 2),
-)
+), key=lambda preset: preset.display_name.casefold()))
 
 _PRESETS_BY_KEY = {preset.key: preset for preset in XR_HEADSET_PRESETS}
 _PRESETS_BY_DISPLAY = {preset.display_name: preset for preset in XR_HEADSET_PRESETS}
@@ -85,15 +108,34 @@ _PRESET_ALIASES = {
     "雷鸟 Air 2 / 3 / 2s / Plus": "RayNeo Air 2 / 3 / 2s / Plus",
     "雷神 Air 1S": "Thunderobot Air 1S",
     "华为 Vision Glass": "Huawei Vision Glass",
+    "Pico 4 / 4 Ultra": "PICO 4 / PICO 4 Ultra",
+    "PICO 4 / PICO 4 Ultra": "PICO 4 / PICO 4 Ultra",
+    "Pico Neo 3": "PICO Neo3",
+    "Pico Space Pro": "PICO Space Pro",
+    "YVR1": "YVR 1",
+    "YVR2": "YVR 2",
+    "Play for Dream MR": "Play For Dream MR",
 }
 _SYSTEM_NAME_PRESETS = (
+    (("qiyudreampro",), "Qiyu Dream Pro"),
+    (("qiyudream",), "Qiyu Dream"),
+    (("huaweivrglass",), "Huawei VR Glass"),
+    (("metavrglasses",), "Meta VR Glasses"),
+    (("qiyux",), "Qiyu X"),
+    (("qiyu3",), "Qiyu 3"),
+    (("qiyumix",), "Qiyu Mix"),
+    (("lenovolegionvr700",), "Lenovo Legion VR700"),
+    (("yvr2",), "YVR 2"),
+    (("yvr1",), "YVR 1"),
+    (("playfordreammr",), "Play For Dream MR"),
     (("quest3s",), "Meta Quest 3S"),
     (("quest3",), "Meta Quest 3"),
     (("questpro",), "Meta Quest Pro"),
     (("quest2",), "Meta Quest 2"),
     (("picospacepro",), "Pico Space Pro"),
-    (("pico4",), "Pico 4 / 4 Ultra"),
-    (("piconeo3",), "Pico Neo 3"),
+    (("pico4ultra",), "PICO 4 / 4 Ultra"),
+    (("pico4",), "PICO 4 / 4 Ultra"),
+    (("piconeo3",), "PICO Neo3"),
     (("vivexrelite",), "HTC VIVE XR Elite"),
     (("vivefocus3", "vivefocusvision"), "HTC VIVE Focus 3 / Vision"),
     (("vivepro", "vivecosmos", "cosmos"), "HTC VIVE Pro / Cosmos"),
@@ -130,7 +172,7 @@ def controller_model_for_xr_headset(headset_key: str | None) -> str | None:
     key = resolve_xr_headset_preset(headset_key).key
     if key.startswith("Meta Quest"):
         return "QUEST"
-    if key.startswith("Pico"):
+    if key.startswith("PICO"):
         return "PICO"
     if key == "Valve Index":
         return "INDEX"

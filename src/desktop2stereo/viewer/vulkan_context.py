@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from threading import Condition, RLock
 from time import perf_counter
 from typing import Any, Callable, Iterable
@@ -1329,6 +1329,7 @@ class VulkanContext:
         destination_rect: tuple[int, int, int, int] | None = None,
         destination_host_readable: bool = False,
         destination_sampled: bool = False,
+        destination_storage: bool = False,
         signal_semaphore: Any | None = None,
         signal_semaphore_value: int | None = None,
     ) -> int:
@@ -1415,10 +1416,15 @@ class VulkanContext:
 
         source_stage = source_state.stage_mask or vk.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
         destination_stage = destination_state.stage_mask or vk.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
-        if destination_host_readable and destination_sampled:
-            raise ValueError(
-                "destination_host_readable and destination_sampled are mutually exclusive"
-            )
+        # PREINITIALIZED is a creation layout. Restore a first-use host upload
+        # source to GENERAL so it remains writable by the host.
+        final_source_state = (
+            replace(source_state, layout=vk.VK_IMAGE_LAYOUT_GENERAL)
+            if source_state.layout == vk.VK_IMAGE_LAYOUT_PREINITIALIZED
+            else source_state
+        )
+        if sum((destination_host_readable, destination_sampled, destination_storage)) > 1:
+            raise ValueError("image copy destination access modes are mutually exclusive")
         if destination_host_readable:
             final_destination_layout = vk.VK_IMAGE_LAYOUT_GENERAL
             final_destination_access = vk.VK_ACCESS_HOST_READ_BIT
@@ -1430,6 +1436,10 @@ class VulkanContext:
                 vk.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
                 | vk.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
             )
+        elif destination_storage:
+            final_destination_layout = vk.VK_IMAGE_LAYOUT_GENERAL
+            final_destination_access = vk.VK_ACCESS_SHADER_READ_BIT | vk.VK_ACCESS_SHADER_WRITE_BIT
+            final_destination_stage = vk.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
         else:
             final_destination_layout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
             final_destination_access = vk.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
@@ -1544,9 +1554,9 @@ class VulkanContext:
                 vk.VkImageMemoryBarrier(
                     sType=vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                     srcAccessMask=vk.VK_ACCESS_TRANSFER_READ_BIT,
-                    dstAccessMask=source_state.access_mask,
+                    dstAccessMask=final_source_state.access_mask,
                     oldLayout=vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    newLayout=source_state.layout,
+                    newLayout=final_source_state.layout,
                     srcQueueFamilyIndex=vk.VK_QUEUE_FAMILY_IGNORED,
                     dstQueueFamilyIndex=vk.VK_QUEUE_FAMILY_IGNORED,
                     image=source.image,
@@ -1571,7 +1581,7 @@ class VulkanContext:
             vk.vkCmdPipelineBarrier(
                 command_buffer,
                 vk.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                final_destination_stage | destination_stage,
+                final_destination_stage | source_stage,
                 0,
                 0,
                 None,
@@ -1601,7 +1611,7 @@ class VulkanContext:
         )
         self._image_states.update(
             source_key,
-            source_state,
+            final_source_state,
         )
         return timeline_value
 

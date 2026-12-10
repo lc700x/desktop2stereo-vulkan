@@ -105,14 +105,27 @@ void screen_glow() {
 
 void veil_glow() {
     vec2 uv = clamp(texture_uv, vec2(0.0), vec2(1.0));
-    float depth = clamp(effect_uv.x, 0.0, 1.0);
-    float beam = 1.0 - smoothstep(0.0, 1.0, depth);
+    const float beam = 1.0;
     float inset = 0.02;
     float edge_distance = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
     float edge = 1.0 - smoothstep(inset, inset * 4.0, edge_distance);
     vec2 sample_uv = uv;
-    // Low-frequency screen colour, not a stretched repeat of the picture.
-    vec3 source = sample_region_average(mix(sample_uv, vec2(0.5), 0.12));
+    vec3 source = textureLod(glow_texture, sample_uv, 0.0).rgb;
+    // Dampen isolated high-contrast texels from subtitles and specular details.
+    // They otherwise appear as single white sparks when the low-resolution
+    // source is stretched across the veil. Broad highlights remain unchanged.
+    vec2 texel = 1.0 / vec2(textureSize(glow_texture, 0));
+    vec3 neighborhood = (
+        textureLod(glow_texture, clamp(sample_uv + vec2(texel.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).rgb
+        + textureLod(glow_texture, clamp(sample_uv - vec2(texel.x, 0.0), vec2(0.0), vec2(1.0)), 0.0).rgb
+        + textureLod(glow_texture, clamp(sample_uv + vec2(0.0, texel.y), vec2(0.0), vec2(1.0)), 0.0).rgb
+        + textureLod(glow_texture, clamp(sample_uv - vec2(0.0, texel.y), vec2(0.0), vec2(1.0)), 0.0).rgb
+    ) * 0.25;
+    float source_luma = dot(source, vec3(0.2126, 0.7152, 0.0722));
+    float neighborhood_luma = dot(neighborhood, vec3(0.2126, 0.7152, 0.0722));
+    if (source_luma > neighborhood_luma * 1.8 + 0.08) {
+        source = mix(source, neighborhood, 0.65);
+    }
     float alpha = edge * beam * state.veil.y * state.veil.x * state.glow.z;
     if (alpha <= 0.002) discard;
     alpha = min(alpha, 1.0);

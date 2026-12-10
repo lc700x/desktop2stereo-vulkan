@@ -104,16 +104,17 @@ Cycle through saved lighting configurations with **long-press Y** (left controll
 }
 ```
 
-When a `screen` section is present, the environment is **locked** by default — the virtual screen snaps to the configured position and the user cannot freely move it with controllers. This is ideal for rooms where the screen should align with a modelled TV, projector wall, or cinema screen in the GLB. Set `allow_controller_move: true` inside `screen` for large free-navigation scenes where the configured screen is only an initial placement.
+In OpenXR, a GLB room's authored `screen` stays at its configured position and orientation. **Screen size** and the corner handles scale the surface about its centre. Size and supported curvature settings are saved independently for each environment. Seat changes, head motion and panel resets preserve those settings. Crop settings adjust the video shown on the surface. Calibrate the screen in the profile to align it with a modelled TV or projection wall.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `width` / `screen_width` | float | — | Screen width in metres. |
-| `position` / `screen_position` | [x, y, z] | — | World-space centre of the screen. |
+| `height` | float | `width × 9/16` | Screen height in metres. Set it when the display in the model uses a different aspect ratio. |
+| `position` / `screen_position` | [x, y, z] | — | Screen centre. `screen_space: "scene"` makes it relative to the GLB transform; otherwise world coordinates are used. |
 | `rotation_deg` / `screen_rotation_deg` | [yaw, pitch, roll] | `[0, 0, 0]` | Screen orientation in **degrees**. |
 | `curve_axis` | string | `"none"` | Initial curve mode: `"horizontal"`, `"vertical"`, or `"none"`. Older `curved: true` profiles are still read as `"horizontal"`; `curved: false` is read as `"none"`. |
 | `allow_curve` | bool | `true` | Whether the user can toggle curved mode. |
-| `allow_controller_move` | bool | `false` | If `true`, this profile keeps the initial screen placement but does not lock controller grip move/resize controls. |
+| `allow_controller_move` | bool | `false` | Legacy profile field. An authored GLB screen remains fixed in OpenXR. |
 
 ### Viewer Seating (View Poses)
 

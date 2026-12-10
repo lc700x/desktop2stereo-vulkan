@@ -58,7 +58,9 @@ def test_compact_dropdown_material_highlight_uses_rounded_surface() -> None:
     assert button.theme.highlight_color == ft.Colors.TRANSPARENT
     assert button.theme.focus_color == ft.Colors.TRANSPARENT
     assert button.clip_behavior == ft.ClipBehavior.HARD_EDGE
-    assert button.border_radius == dropdown._CORNER_RADIUS
+    # Older Flet builds rely on the rounded shape and clipped trigger below.
+    if "border_radius" in inspect.signature(ft.PopupMenuButton.__init__).parameters:
+        assert button.border_radius == dropdown._CORNER_RADIUS
     assert isinstance(button.shape, ft.RoundedRectangleBorder)
     assert button.shape.radius == dropdown._CORNER_RADIUS
     assert isinstance(button.style, ft.ButtonStyle)
@@ -709,6 +711,36 @@ def test_media_file_row_sits_between_media_source_and_stereo_output() -> None:
     )
     assert "self.media_file_label," in builders
     assert "self.media_path_text," in builders
+
+
+def test_headset_model_dropdown_auto_sizes_within_a_safe_range() -> None:
+    dropdown = CompactDropdown(
+        options=["PICO 4 / PICO 4", "Pimax Crystal Super"],
+        value="PICO 4 / PICO 4",
+        min_width=S(130),
+        max_width=S(300),
+    )
+    compact_width = dropdown._calc_auto_width()
+    assert dropdown.width is None
+    assert compact_width >= S(130)
+
+    dropdown.value = "Pimax Crystal Super"
+    assert dropdown._calc_auto_width() > compact_width
+    assert dropdown._calc_auto_width() <= S(300)
+    assert dropdown.width is None
+
+    source = BUILDERS_SOURCE.read_text(encoding="utf-8")
+    start = source.index("self.xr_headset_dd = CompactDropdown(")
+    end = source.index("self.openxr_controls_button =", start)
+    headset_source = source[start:end]
+    assert "min_width=S(130)" in headset_source
+    assert "max_width=S(300)" in headset_source
+    row_start = source.index("self.xr_headset_row = ft.Row(")
+    row_end = source.index("self.row7b = ft.Row(", row_start)
+    row_source = source[row_start:row_end]
+    assert row_source.index("self.xr_headset_dd") < row_source.index(
+        "self.openxr_controls_button"
+    )
 
 
 def test_capture_mode_dropdown_is_compact_and_keeps_source_group_aligned():

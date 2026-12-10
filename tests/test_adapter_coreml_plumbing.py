@@ -1,5 +1,7 @@
 """CoreML settings plumbing tests through the runtime adapter (ported)."""
 
+from dataclasses import replace
+
 import pytest
 import torch
 
@@ -204,12 +206,7 @@ def test_presenters_get_two_inference_slots_by_default(monkeypatch, run_mode) ->
     assert config.convergence == 0.5
 
 
-def test_openxr_cuda_graph_is_opt_in_and_keeps_opt_out(monkeypatch) -> None:
-    """Cross-adapter OpenXR keeps the conservative single-slot default.
-
-    A live A/B on this machine was order-confounded by headset warm-up, so
-    the two-slot graph remains a measured opt-in, not a silent default change.
-    """
+def test_openxr_cuda_graph_is_opt_in_but_native_tensorrt_uses_two_slots(monkeypatch) -> None:
     monkeypatch.setattr(torch.version, "hip", None)
     settings = {
         "Depth Model": "Distill-Any-Depth-Small",
@@ -220,7 +217,9 @@ def test_openxr_cuda_graph_is_opt_in_and_keeps_opt_out(monkeypatch) -> None:
     monkeypatch.delenv("D2S_OPENXR_CUDA_GRAPH", raising=False)
     default = runtime_config_from_d2s_settings(settings, cache_dir="/tmp/d2s-models", device="cuda")
     assert default.use_cuda_graph is False
-    assert depth_provider_config_from_runtime(default).execution_slot_count == 1
+    assert depth_provider_config_from_runtime(default).execution_slot_count == 2
+    assert depth_provider_config_from_runtime(replace(default, parallel_inference_workers=3)).execution_slot_count == 3
+    assert depth_provider_config_from_runtime(replace(default, depth_backend="onnx_cuda")).execution_slot_count == 1
 
     monkeypatch.setenv("D2S_OPENXR_CUDA_GRAPH", "1")
     enabled = runtime_config_from_d2s_settings(settings, cache_dir="/tmp/d2s-models", device="cuda")

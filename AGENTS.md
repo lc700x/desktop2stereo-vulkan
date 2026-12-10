@@ -49,6 +49,14 @@ MCP tools with the local OpenXR-Simulator runtime selected through
 `XR_RUNTIME_JSON`. Do not substitute MetaXRSimulator / `metavr xrsim` unless the
 user explicitly requests it.
 
+After every XR/OpenXR behavior or UI change, run the application against the
+local OpenXR-Simulator and inspect the changed behavior with its MCP tools
+before reporting completion. For panel sizing or placement changes, capture
+the affected panel and check its actual submitted size, distance, and per-eye
+visibility, including reopening and saved-position restoration. Unit tests
+alone are insufficient. If simulator validation cannot run, report the blocker
+and do not claim that the change has been verified.
+
 ## Commit & Pull Request Guidelines
 
 Use Conventional Commits such as `fix(capture): handle lost monitor` or

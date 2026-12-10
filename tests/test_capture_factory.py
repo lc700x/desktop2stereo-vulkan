@@ -126,6 +126,24 @@ def test_desktop_duplication_is_polling_runner():
     assert isinstance(runner, PollingCaptureRunner)
 
 
+def test_gpu_required_does_not_override_explicit_desktop_duplication(monkeypatch):
+    monkeypatch.setattr(
+        "capture.factory._desktop_duplication_native_available",
+        lambda: True,
+    )
+
+    runner = create_capture_runner(
+        CaptureConfig(
+            os_name="Windows",
+            capture_tool="DesktopDuplication",
+            gpu_required=True,
+        )
+    )
+
+    assert isinstance(runner, PollingCaptureRunner)
+    assert runner.config.capture_tool == "DesktopDuplication"
+
+
 def test_desktop_duplication_tries_windows_capture_when_native_bridge_is_missing(monkeypatch):
     monkeypatch.setattr("capture.factory._desktop_duplication_native_available", lambda: False)
 

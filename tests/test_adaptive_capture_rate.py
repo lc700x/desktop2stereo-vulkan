@@ -121,6 +121,12 @@ def test_auto_network_probe_retains_selected_rate_headroom() -> None:
     assert rate.finish_stream_probe(30) == 35
 
 
+def test_auto_network_probe_cannot_exceed_detected_refresh_ceiling() -> None:
+    rate = AdaptiveCaptureRate(60, enabled=True)
+
+    assert rate.begin_stream_probe(58) == 60
+
+
 def test_calibration_limit_caps_capture_during_tier_test() -> None:
     rate = AdaptiveCaptureRate(60, enabled=True, evaluation_interval_s=1.0)
 
@@ -148,6 +154,5 @@ def test_capture_fps_gui_exposes_24_and_30_with_adaptive_tooltip() -> None:
     assert '[t["Auto"]] + [str(fps) for fps in range(5, 95, 5)]' in handlers_source
     tooltip = get_messages("ZH")["tooltip_target_fps"]
     assert "SBS" in tooltip
-    assert "+ 5 FPS" in tooltip
-    assert "每 15 秒" in tooltip
-    assert "持续输出窗口" in tooltip
+    assert "显示器刷新率为上限" in tooltip
+    assert "不会超过该上限" in tooltip

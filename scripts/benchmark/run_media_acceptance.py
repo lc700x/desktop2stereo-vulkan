@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import socket
 import sys
 import threading
 import time
@@ -20,7 +21,20 @@ os.chdir(APP)
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--backend", choices=["cuda", "rocm"], required=True)
-    parser.add_argument("--mode", choices=["local", "openxr"], required=True)
+    parser.add_argument("--mode", choices=["local", "openxr", "moonlight"], required=True)
+    parser.add_argument(
+        "--synthetic-moonlight-client",
+        action="store_true",
+        help="Use a loopback bridge handshake to measure host AMF encoding without client timing",
+    )
+    parser.add_argument(
+        "--gui-reset-defaults",
+        action="store_true",
+        help="Start from the GUI Reset Defaults profile in memory without reading saved settings",
+    )
+    parser.add_argument("--model", help="Override Depth Model for this process")
+    parser.add_argument("--resolution", type=int, help="Override Depth Resolution for this process")
+    parser.add_argument("--environment-model", help="Override Environment Model for this process")
     parser.add_argument("--seconds", type=float, default=90)
     parser.add_argument("--media", type=Path, help="Video to test without changing saved settings")
     parser.add_argument("--start-position", type=float, default=15.0)
@@ -39,9 +53,19 @@ def main():
     parser.add_argument(
         "--capture-stages", action="store_true", help="Read back each eye once for black-screen diagnosis"
     )
+    parser.add_argument(
+        "--cuda-stage-events",
+        choices=("on", "off"),
+        default="on",
+        help="Record CUDA stage timings; disable for an uninstrumented FPS run",
+    )
     parser.add_argument("--isolate-tools", action="store_true")
     parser.add_argument("--set", action="append", default=[])
     args = parser.parse_args()
+    if args.mode == "moonlight" and not args.synthetic_moonlight_client:
+        parser.error("Moonlight host-only measurement requires --synthetic-moonlight-client")
+    if args.mode != "moonlight" and args.synthetic_moonlight_client:
+        parser.error("--synthetic-moonlight-client is only valid with --mode moonlight")
     import torch
 
     expected_hip = args.backend == "rocm"
@@ -55,7 +79,7 @@ def main():
     output = Path(args.output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     os.environ.update(
-        D2S_CUDA_STAGE_EVENTS="1",
+        D2S_CUDA_STAGE_EVENTS="1" if args.cuda_stage_events == "on" else "0",
         D2S_FPS_BREAKDOWN="1",
         D2S_FPS_BREAKDOWN_INTERVAL="5",
         D2S_FPS_BREAKDOWN_LIMIT="0",
@@ -89,19 +113,51 @@ def main():
     set_per_monitor_dpi_v2()
     import utils
 
-    settings = dict(utils._get_settings())
+    if args.gui_reset_defaults:
+        from gui.capture_sources import get_primary_monitor_index
+        from gui.config import (
+            DEFAULT_MODEL_LIST,
+            DEFAULTS,
+            default_base_depth_model,
+            default_coreml_enabled,
+        )
+
+        settings = dict(DEFAULTS)
+        settings["Monitor Index"] = get_primary_monitor_index()
+        settings["Depth Model"] = (
+            "Distill-Any-Depth-Base"
+            if "Distill-Any-Depth-Base" in DEFAULT_MODEL_LIST
+            else default_base_depth_model()
+        )
+        settings["CoreML"] = default_coreml_enabled()
+        settings["Hole Fill Mode"] = "none"
+        settings["OpenVINO"] = False
+        settings["XR Preview Window"] = False
+    else:
+        settings = dict(utils._get_settings())
     settings.update(
         {
-            "Run Mode": "Local Viewer" if args.mode == "local" else "OpenXR Link",
+            "Run Mode": {
+                "local": "Local Viewer",
+                "openxr": "OpenXR Link",
+                "moonlight": "Moonlight Streamer",
+            }[args.mode],
             "Capture Mode": "File",
             "TensorRT": args.backend == "cuda",
             "MIGraphX": args.backend == "rocm",
             "Computing Device": 0,
-            "XR Headset Model": "Meta Quest 2",
             "Parallel Inference": False,
             "Parallel Inference Workers": 1,
         }
     )
+    if not args.gui_reset_defaults:
+        settings["XR Headset Model"] = "Meta Quest 2"
+    if args.model:
+        settings["Depth Model"] = args.model
+    if args.resolution is not None:
+        settings["Depth Resolution"] = int(args.resolution)
+    if args.environment_model is not None:
+        settings["Environment Model"] = args.environment_model
     if args.media is not None:
         media = args.media.resolve(strict=True)
         if not media.is_file():
@@ -125,9 +181,92 @@ def main():
     captures, presents, observations, scenario_events = [], [], [], []
     media_sessions = {}
     scenario_errors = []
+    moonlight_submissions = []
+    moonlight_handshake = {}
+    moonlight_sink_bytes = [0]
     first_presented = threading.Event()
     scenario_stop = threading.Event()
     started = time.perf_counter()
+
+    def connect_synthetic_moonlight_client():
+        deadline = time.monotonic() + min(30.0, max(10.0, args.seconds * 0.5))
+        connection = None
+        try:
+            while not scenario_stop.is_set() and time.monotonic() < deadline:
+                owner = callback_owner[0]
+                output_owner = getattr(owner, "stream_output", None) if owner is not None else None
+                bridge = getattr(output_owner, "_bridge", None)
+                if bridge is None:
+                    scenario_stop.wait(0.1)
+                    continue
+                connection = socket.create_connection(bridge.address, timeout=5.0)
+                connection.settimeout(5.0)
+                config = {
+                    "type": "hello",
+                    "token": bridge.token,
+                    "width": 1920,
+                    "height": 1080,
+                    "fps_x100": 6000,
+                    "bitrate_kbps": 30000,
+                    "codec": "h264",
+                    "source_width": 3840,
+                    "source_height": 2160,
+                    "source_left": 0,
+                    "source_top": 0,
+                    "desktop_width": 3840,
+                    "desktop_height": 2160,
+                    "dynamic_range": 0,
+                }
+                with connection.makefile("rwb") as stream:
+                    stream.write((json.dumps(config) + "\n").encode("utf-8"))
+                    stream.flush()
+                    response = json.loads(stream.readline().decode("utf-8"))
+                moonlight_handshake.update(response)
+                if not response.get("ok"):
+                    scenario_errors.append(
+                        "synthetic Moonlight handshake rejected: " + str(response.get("error"))
+                    )
+                    return
+                print(
+                    "[Acceptance] synthetic_moonlight_handshake="
+                    + json.dumps(response, sort_keys=True),
+                    flush=True,
+                )
+                connection.settimeout(0.5)
+                while not scenario_stop.wait(0.25):
+                    try:
+                        payload = connection.recv(65536)
+                        if not payload:
+                            break
+                        moonlight_sink_bytes[0] += len(payload)
+                    except TimeoutError:
+                        pass
+                return
+            scenario_errors.append("synthetic Moonlight bridge did not become available")
+        except (OSError, ValueError, TypeError) as exc:
+            scenario_errors.append(f"synthetic Moonlight client failed: {type(exc).__name__}: {exc}")
+            print("[Acceptance] " + scenario_errors[-1], flush=True)
+        finally:
+            if connection is not None:
+                connection.close()
+
+    if args.mode == "moonlight":
+        from streaming.moonlight_output import MoonlightSbsOutput
+
+        original_moonlight_submit = MoonlightSbsOutput.submit_runtime_result
+
+        def record_moonlight_submit(output_owner, runtime_result, capture_timestamp, **kwargs):
+            before = int(getattr(output_owner, "_frame_index", 0))
+            result = original_moonlight_submit(
+                output_owner, runtime_result, capture_timestamp, **kwargs
+            )
+            after = int(getattr(output_owner, "_frame_index", before))
+            moonlight_submissions.append(
+                {"t": time.perf_counter() - started, "accepted": max(0, after - before)}
+            )
+            return result
+
+        MoonlightSbsOutput.submit_runtime_result = record_moonlight_submit
 
     def record(target, metadata):
         metadata = metadata or {}
@@ -594,12 +733,28 @@ def main():
             print("[Acceptance] scenario_failed=" + error, flush=True)
     if args.pause_at is not None or next_media:
         threading.Thread(target=execute_scenario, name="MediaPlaybackAcceptance", daemon=True).start()
+    if args.mode == "moonlight":
+        threading.Thread(
+            target=connect_synthetic_moonlight_client,
+            name="SyntheticMoonlightClient",
+            daemon=True,
+        ).start()
     rc = None
     try:
         rc = run_processing_runtime(max_seconds=args.seconds)
     finally:
         scenario_stop.set()
-        if not presents and rc == 0:
+        if not presents and not moonlight_submissions and rc == 0:
+            rc = 3
+        if (
+            args.mode == "moonlight"
+            and rc == 0
+            and (
+                not moonlight_handshake.get("ok")
+                or len(moonlight_submissions) < 60
+                or moonlight_sink_bytes[0] == 0
+            )
+        ):
             rc = 3
         observed_paths = {info.get("path") for info in media_sessions.values()}
         missing_paths = [str(path) for path in next_media if str(path) not in observed_paths]
@@ -618,6 +773,20 @@ def main():
                     "requested_media_paths": [settings["Media Path"], *(str(path) for path in next_media)],
                     "backend": args.backend,
                     "mode": args.mode,
+                    "profile": "GUI Reset Defaults" if args.gui_reset_defaults else "saved settings overrides",
+                    "moonlight_host_only": {
+                        "synthetic_bridge_handshake": bool(moonlight_handshake.get("ok")),
+                        "client_timing_available": False,
+                        "handshake": moonlight_handshake,
+                        "encoded_bytes_drained": moonlight_sink_bytes[0],
+                        "submission_count": len(moonlight_submissions),
+                        "sustained_host_run": (
+                            bool(moonlight_handshake.get("ok"))
+                            and len(moonlight_submissions) >= 60
+                            and moonlight_sink_bytes[0] > 0
+                        ),
+                        "submissions": moonlight_submissions,
+                    } if args.mode == "moonlight" else None,
                     "rc": rc,
                     "gpu": torch.cuda.get_device_name(0),
                     "media": {
@@ -631,7 +800,8 @@ def main():
                     "settings": {
                         key: settings.get(key)
                         for key in (
-                            "Depth Model", "Depth Resolution", "Stereo Quality", "Render Scale", "Media Path"
+                            "Depth Model", "Depth Resolution", "Stereo Quality", "Render Scale",
+                            "XR Headset Model", "Media Path",
                         )
                     },
                     "elapsed": time.perf_counter() - started,

@@ -4,9 +4,39 @@ import torch
 from stereo_runtime.depth_provider import DepthProfileResult
 from stereo_runtime.providers.nvidia.tensorrt_native import (
     NativeTensorRtDepthProvider,
+    _parse_tensorrt_onnx,
+    _tensorrt_needs_attention_stabilization,
     _tensorrt_needs_fp16_residual_stabilization,
     _tensorrt_output_stats,
 )
+
+
+def test_parse_tensorrt_onnx_supplies_external_data_path(tmp_path):
+    onnx_path = tmp_path / "model.onnx"
+    onnx_path.write_bytes(b"onnx-bytes")
+    calls = []
+
+    class Parser:
+        def parse(self, data, path=None):
+            calls.append((data, path))
+            return True
+
+    assert _parse_tensorrt_onnx(Parser(), onnx_path) is True
+    assert calls == [(b"onnx-bytes", str(onnx_path))]
+
+
+def test_parse_tensorrt_onnx_supports_legacy_single_argument_parser(tmp_path):
+    onnx_path = tmp_path / "model.onnx"
+    onnx_path.write_bytes(b"onnx-bytes")
+    calls = []
+
+    class LegacyParser:
+        def parse(self, data):
+            calls.append(data)
+            return True
+
+    assert _parse_tensorrt_onnx(LegacyParser(), onnx_path) is True
+    assert calls == [b"onnx-bytes"]
 
 
 def test_tensorrt_output_stats_flags_nonfinite_values():
@@ -41,6 +71,12 @@ def test_tensorrt_stabilizes_fp16_residual_for_large_depthpro2_models():
     assert _tensorrt_needs_fp16_residual_stabilization("lc700x/DepthPro2", "DepthPro2-H") is True
     assert _tensorrt_needs_fp16_residual_stabilization("lc700x/DepthPro2", "DepthPro2-S") is False
     assert _tensorrt_needs_fp16_residual_stabilization("lc700x/DepthPro2", "DepthPro2-B") is False
+
+
+def test_tensorrt_stabilizes_attention_for_moge3_g():
+    assert _tensorrt_needs_attention_stabilization("Ruicheng/moge-3-vitg", "MoGe3-G") is True
+    assert _tensorrt_needs_attention_stabilization("Ruicheng/moge-3-vitl", "MoGe3-L") is False
+    assert _tensorrt_needs_attention_stabilization("lc700x/DepthPro2", "DepthPro2-H") is False
 
 
 def test_native_tensorrt_rejects_invalid_fp16_output(monkeypatch):

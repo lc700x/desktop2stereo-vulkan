@@ -1280,6 +1280,28 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
     )
 
     presenter = None
+    rocm_openxr = False
+    if OS_NAME == "Windows" and _is_openxr_run_mode(RUN_MODE) and getattr(DEVICE, "type", None) == "cuda":
+        import torch
+
+        rocm_openxr = bool(getattr(torch.version, "hip", None))
+
+    rocm_start_failed = False
+
+    def _on_rocm_inference_error(exc: Exception) -> bool:
+        nonlocal rocm_start_failed
+        if presenter is not None:
+            return presenter.handle_rocm_device_error(exc, stage="inference")
+        from viewer.rocm_vulkan_interop import is_fatal_rocm_error
+
+        if not is_fatal_rocm_error(exc):
+            return False
+        if not shutdown_event.is_set():
+            rocm_start_failed = True
+            shutdown_event.set()
+            print(f"[Main] ROCm OpenXR startup stopped: {type(exc).__name__}: {exc}", flush=True)
+        return True
+
     preview_q = None
     if (
         str(RUN_MODE).strip().lower() == "openxr"
@@ -1315,6 +1337,7 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
         openxr_presenter_pressure=lambda: bool(
             presenter is not None and presenter.inference_backpressure_active()
         ),
+        on_rocm_device_error=_on_rocm_inference_error if rocm_openxr else None,
     )
 
     defer_capture_start_until_viewer_ready = bool(
@@ -1391,8 +1414,8 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
     pipeline_thread.start()
     try:
         if str(RUN_MODE).strip().lower() == "openxr":
-            if not _wait_for_runtime_ready(runtime_ready_event, pipeline_thread):
-                return 0
+            if not _wait_for_runtime_ready(runtime_ready_event, pipeline_thread) or shutdown_event.is_set():
+                return 77 if rocm_start_failed else 0
             from xr_viewer.core_openxr_vulkan import (
                 OpenXrVulkanConfig,
                 OpenXrVulkanPresenter,
@@ -1400,6 +1423,13 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
 
             presenter_config = _openxr_projection_config(settings)
             presenter_config.update(_openxr_filament_config(settings))
+            source_refresh_hz = None
+            if str(CAPTURE_MODE).strip().casefold() in {"monitor", "window"}:
+                # Display enumeration can block. Resolve the source rate before
+                # starting the presenter so its frame loop only reads a value.
+                source_refresh_hz = float(
+                    get_fps(window_title=WINDOW_TITLE, monitor_index=int(MONITOR_INDEX))
+                )
             presenter = OpenXrVulkanPresenter(
                 OpenXrVulkanConfig(**presenter_config),
                 on_headset_state=callbacks.on_openxr_headset_state,
@@ -1411,10 +1441,7 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                 on_capture_fps=callbacks.capture_fps,
                 on_sbs_fps=observe_sbs_fps if adaptive_capture_rate.enabled else None,
                 source_refresh_hz_provider=(
-                    (lambda: float(get_fps(monitor_index=int(MONITOR_INDEX))))
-                    if str(settings.get("Capture Mode", "")).strip().casefold()
-                    in {"monitor", "window"}
-                    else None
+                    (lambda: source_refresh_hz) if source_refresh_hz is not None else None
                 ),
                 preview_queue=preview_q,
             )
@@ -2140,6 +2167,7 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
         # shared stereo runtime while either worker can still be inside a
         # native call; a bounded join would turn shutdown into a use-after-close.
         pipeline_thread.join()
+        context.stereo_hot_reloader.close()
         if output_thread is not None:
             output_thread.join(timeout=2.0)
         if output_consumer is not None:
@@ -2156,6 +2184,8 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             # Do not let the main thread race that teardown after a timeout.
             presenter_thread.join()
         runtime_exit_code = _openxr_runtime_exit_code(presenter)
+        if rocm_start_failed and not getattr(presenter, "_runtime_stop_requested", False):
+            runtime_exit_code = 77
         if local_viewer_thread is not None:
             local_viewer_thread.join(timeout=2.0)
         if presenter is not None:

@@ -5,6 +5,8 @@ from __future__ import annotations
 import ctypes
 import glob
 import os
+from contextlib import suppress
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,103 @@ from .vulkan_resources import VulkanExportableImage, VulkanExportableSemaphore
 
 class RocmVulkanInteropError(RuntimeError):
     pass
+
+
+class RocmHipError(RocmVulkanInteropError):
+    def __init__(self, operation: str, code: int | None = None):
+        self.code = code
+        super().__init__(operation if code is None else f"{operation} failed with HIP error {code}")
+
+
+class RocmCompletionEventError(RocmHipError):
+    """HIP could not establish whether the frame is ready to consume."""
+
+
+def is_fatal_rocm_error(exc: BaseException) -> bool:
+    if isinstance(exc, RocmCompletionEventError):
+        return True
+    if isinstance(exc, RocmHipError):
+        return exc.code in {214, 700, 709, 710, 719}
+    # PyTorch on HIP reports some of these errors under its CUDA API names.
+    message = str(exc).casefold()
+    return any(marker in message for marker in (
+        "hiperrorlaunchfailure",
+        "hiperrorillegaladdress",
+        "hiperrorcontextisdestroyed",
+        "hiperrorassert",
+        "cuda error: unspecified launch failure",
+        "cuda error: an illegal memory access",
+        "cuda error: device-side assert triggered",
+    ))
+
+
+@lru_cache(maxsize=1)
+def _hip_completion_runtime() -> Any:
+    hip = RocmVulkanImageImporter._load_hip_runtime(None)
+    pointer = ctypes.c_void_p
+    for name, parameters in (
+        ("hipEventCreateWithFlags", (ctypes.POINTER(pointer), ctypes.c_uint)),
+        ("hipEventRecord", (pointer, pointer)),
+        ("hipEventQuery", (pointer,)),
+        ("hipEventDestroy", (pointer,)),
+    ):
+        function = getattr(hip, name)
+        function.argtypes = parameters
+        function.restype = ctypes.c_int
+    return hip
+
+
+class RocmCompletionEvent:
+    """One-shot stream marker with cleanup that never switches HIP devices."""
+
+    def __init__(self, hip: Any, stream: int):
+        self._hip = hip
+        self._event = ctypes.c_void_p()
+        self._complete = False
+        # hipEventDisableTiming keeps the same semantics as torch's ready event.
+        code = hip.hipEventCreateWithFlags(ctypes.byref(self._event), 0x2)
+        if code:
+            raise RocmCompletionEventError("hipEventCreateWithFlags", code)
+        code = hip.hipEventRecord(self._event, ctypes.c_void_p(stream))
+        if code:
+            self.close()
+            raise RocmCompletionEventError("hipEventRecord", code)
+
+    @classmethod
+    def record_current_stream(cls, device: Any) -> RocmCompletionEvent:
+        import torch
+
+        try:
+            hip = _hip_completion_runtime()
+        except (AttributeError, OSError, RocmVulkanInteropError) as exc:
+            raise RocmCompletionEventError(f"HIP event API unavailable: {exc}") from exc
+        with torch.cuda.device(device):
+            stream = int(torch.cuda.current_stream(device).cuda_stream)
+            return cls(hip, stream)
+
+    def query(self) -> bool:
+        if self._complete:
+            return True
+        code = self._hip.hipEventQuery(self._event)
+        if code == 600:  # hipErrorNotReady
+            return False
+        if code:
+            raise RocmCompletionEventError("hipEventQuery", code)
+        code = self.close()
+        if code:
+            raise RocmCompletionEventError("hipEventDestroy", code)
+        self._complete = True
+        return True
+
+    def close(self) -> int:
+        event, self._event = self._event, None
+        return self._hip.hipEventDestroy(event) if event else 0
+
+    def __del__(self) -> None:
+        # A dropped frame can be collected after the driver has reset. Avoid
+        # PyTorch's throwing CUDAGuard in the event destructor on that path.
+        with suppress(Exception):
+            self.close()
 
 
 class _Win32Handle(ctypes.Structure):
@@ -327,7 +426,7 @@ class RocmVulkanImageImporter:
     @staticmethod
     def _check(result: int, operation: str) -> None:
         if int(result) != 0:
-            raise RocmVulkanInteropError(f"{operation} failed with HIP error {int(result)}")
+            raise RocmHipError(operation, int(result))
 
     def register_slot(self, target: VulkanExportableImage, *, wait: bool = True, defer: bool = False):
         key = id(target)

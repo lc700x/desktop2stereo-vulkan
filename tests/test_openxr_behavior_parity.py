@@ -78,7 +78,7 @@ def test_left_grip_guide_preserves_both_legacy_rotation_sticks() -> None:
     assert rotations[1]["pitch_delta"] > 0.0
 
 
-def test_keyboard_left_grip_orbit_does_not_require_stick_click() -> None:
+def test_keyboard_left_grip_stick_no_longer_moves_the_panel() -> None:
     presenter = OpenXrVulkanPresenter()
     actions: list[tuple[str, dict]] = []
     presenter._dispatch_controller_shortcut = (
@@ -98,7 +98,7 @@ def test_keyboard_left_grip_orbit_does_not_require_stick_click() -> None:
 
     presenter._handle_controller_guide_input(1.0 / 90.0)
 
-    assert [action for action, _values in actions] == ["orbit_keyboard"]
+    assert actions == []
 
 
 def test_reference_space_recreation_restarts_profile_application() -> None:

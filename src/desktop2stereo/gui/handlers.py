@@ -2103,6 +2103,9 @@ class GUIHandlerMixin:
         self.xr_headset_dd.visible = True
         self._sync_device_advanced_visibility(mode)
         openxr_controls_button = getattr(self, "openxr_controls_button", None)
+        floating_widget_cb = getattr(self, "openxr_floating_widget_cb", None)
+        if floating_widget_cb is not None:
+            floating_widget_cb.visible = is_openxr
         if openxr_controls_button is not None:
             openxr_controls_button.visible = is_openxr
             refresh_controls_button = getattr(
@@ -2614,6 +2617,9 @@ class GUIHandlerMixin:
             openxr_controls_button.content.value = t.get(
                 "OpenXR Controls", "OpenXR Controls"
             )
+        floating_widget_cb = getattr(self, "openxr_floating_widget_cb", None)
+        if floating_widget_cb is not None:
+            floating_widget_cb.label = t.get("Floating Widget", "Floating Widget")
         self.report_issue_btn.content.value = t.get("Report issue", "Report bug")
         self.open_log_file_btn.content.value = t.get("Open log file", "Open log folder")
         for button in (self.report_issue_btn, self.open_log_file_btn):
@@ -2632,6 +2638,14 @@ class GUIHandlerMixin:
                     pass
 
         _set_tooltip(self.window_dd, t["tooltip_window"])
+        if floating_widget_cb is not None:
+            _set_tooltip(
+                floating_widget_cb,
+                t.get(
+                    "tooltip_openxr_floating_widget",
+                    "Show or hide the floating XR settings panel.",
+                ),
+            )
         if openxr_controls_button is not None:
             _set_tooltip(
                 openxr_controls_button,

@@ -74,7 +74,9 @@ def _software_throttle_enabled(capture_tool):
     override = _env_bool("D2S_WGC_SOFTWARE_THROTTLE")
     if override is not None:
         return bool(override)
-    return capture_tool == "WindowsCaptureCUDA"
+    # CUDA WGC callbacks already follow display updates. A second application
+    # cadence gate discards otherwise valid frames on NVIDIA systems.
+    return False
 
 
 def _windows_capture_kwargs(config, capture_tool, *, include_window_exclusion=True):
@@ -84,10 +86,11 @@ def _windows_capture_kwargs(config, capture_tool, *, include_window_exclusion=Tr
         kwargs = {"monitor_index": config.monitor_index}
     kwargs["cursor_capture"] = bool(getattr(config, "cursor_capture", True))
     if capture_tool in {"WindowsCaptureCUDA", "WindowsCaptureROCm"}:
+        software_paced = _software_throttle_enabled(capture_tool)
         optional = {
             "minimum_update_interval": _fps_to_minimum_update_interval_ms(
-                config.fps, software_paced=_software_throttle_enabled(capture_tool)
-            ),
+                config.fps, software_paced=software_paced
+            ) if capture_tool == "WindowsCaptureROCm" or software_paced else None,
         }
         handles_provider = getattr(config, "excluded_window_handles_provider", None)
         if include_window_exclusion and callable(handles_provider):

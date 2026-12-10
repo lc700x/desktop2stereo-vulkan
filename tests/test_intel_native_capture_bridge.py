@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import ctypes
+from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("win32gui", reason="Windows native capture is not installed on this host")
 
+import desktop2stereo.capture.backends.desktop_duplication_native as desktop_duplication_native
 import desktop2stereo.capture.backends.windows_desktop_duplication as desktop_duplication
 from desktop2stereo.capture.backends.desktop_duplication_native import (
     NativeDesktopDuplication,
@@ -41,6 +43,64 @@ def _grabber_with_frame(frame: _Frame) -> DesktopGrabber:
     grabber = DesktopGrabber.__new__(DesktopGrabber)
     grabber.acquire_native_frame = lambda: frame
     return grabber
+
+
+def test_desktop_duplication_timeout_defaults_to_40ms(monkeypatch) -> None:
+    calls = []
+
+    def create(output_index, timeout_ms):
+        calls.append((output_index, timeout_ms))
+        return 1
+
+    library = SimpleNamespace(
+        d2s_desktop_duplication_create=create,
+        d2s_desktop_duplication_acquire=lambda *_args: 0,
+        d2s_desktop_duplication_copy_frame=lambda *_args: 0,
+        d2s_desktop_duplication_device=lambda _handle: 0,
+        d2s_desktop_duplication_release_frame=lambda _handle: 0,
+        d2s_desktop_duplication_destroy=lambda _handle: None,
+    )
+    monkeypatch.delenv("D2S_DD_TIMEOUT_MS", raising=False)
+    monkeypatch.setattr(desktop_duplication_native, "_load_library", lambda: library)
+
+    capture = NativeDesktopDuplication(output_index=2)
+    assert calls == [(2, 40)]
+    capture.close()
+
+
+def test_desktop_duplication_bgra_conversion_keeps_bgr_channel_order() -> None:
+    import numpy as np
+
+    frame = np.asarray([[[10, 20, 30, 255]]], dtype=np.uint8)
+    converted = desktop_duplication._dd_bgra_to_bgr(frame)
+
+    assert converted.tolist() == [[[10, 20, 30]]]
+
+
+def test_desktop_duplication_output_detection_uses_thumbnail_match(monkeypatch) -> None:
+    import numpy as np
+
+    reference = np.zeros((27, 48, 3), dtype=np.uint8)
+    different = np.full((27, 48, 3), 255, dtype=np.uint8)
+    monkeypatch.delenv("D2S_DD_OUTPUT_INDEX", raising=False)
+    monkeypatch.setattr(
+        desktop_duplication,
+        "_monitor_thumbnail",
+        lambda _index: reference,
+    )
+    monkeypatch.setattr(
+        desktop_duplication,
+        "_native_output_thumbnail",
+        lambda index: reference if index == 2 else different,
+    )
+
+    assert desktop_duplication._detect_output_index(1) == 2
+
+
+def test_desktop_duplication_output_index_override(monkeypatch) -> None:
+    monkeypatch.setenv("D2S_DD_OUTPUT_INDEX", "3")
+
+    assert desktop_duplication._detect_output_index(1) == 3
 
 
 def test_probe_does_not_promote_staging_readback_to_end_to_end_zero_copy(monkeypatch):

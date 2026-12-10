@@ -139,12 +139,13 @@
     }
   ],
   "screen": {
+    "screen_space": "scene",
     "allow_controller_move": true,
     "width": 5.3075,
     "position": [
       0.0,
       1.5344,
-      3.8504
+      3.4117
     ],
     "rotation_deg": [
       -180.0,

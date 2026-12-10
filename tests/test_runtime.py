@@ -30,8 +30,26 @@ from stereo_runtime.depth_provider import (
     _raise_model_resolution_error,
     _resolve_hf_model_file,
 )
+from stereo_runtime.pipeline import _gpu_capture_input_requires_device_residency
 from stereo_runtime.runtime import RollingRuntimeStats
 from stereo_runtime.synthesis import StereoConfig
+
+
+def test_gpu_capture_residency_allows_desktop_duplication_host_frames() -> None:
+    ctx = type("Ctx", (), {"gpu_required": True})()
+    dd_frame = type(
+        "Frame",
+        (),
+        {"capture_mode": "Monitor", "capture_tool": "DesktopDuplication"},
+    )()
+    wgc_frame = type(
+        "Frame",
+        (),
+        {"capture_mode": "Monitor", "capture_tool": "WindowsCaptureCUDA"},
+    )()
+
+    assert not _gpu_capture_input_requires_device_residency(ctx, dd_frame)
+    assert _gpu_capture_input_requires_device_residency(ctx, wgc_frame)
 
 
 class FakeDepthProvider:
@@ -858,3 +876,28 @@ def test_cuda_stage_events_require_explicit_opt_in(monkeypatch, module_name):
     module._record_cuda_event(events, "start", object())
 
     assert events == {}
+
+
+@pytest.mark.parametrize("runtime_class", [runtime_module.DepthRuntime, StereoRuntime])
+def test_runtime_load_binds_selected_cuda_device_before_loading_provider(monkeypatch, runtime_class) -> None:
+    from types import SimpleNamespace
+
+    current = 0
+    calls = []
+
+    def set_device(device):
+        nonlocal current
+        current = device.index
+        calls.append(("select", current))
+
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current)
+    monkeypatch.setattr(torch.cuda, "set_device", set_device)
+    runtime = runtime_class.__new__(runtime_class)
+    runtime.config = SimpleNamespace(device="cuda:1")
+    runtime.depth_provider = SimpleNamespace(load=lambda: calls.append(("load", current)))
+    runtime._loaded = False
+
+    runtime.load()
+    runtime.load()
+
+    assert calls == [("select", 1), ("load", 1)]

@@ -167,16 +167,15 @@ void glow_band_range(
 
 vec3 veil_front(float u, float v) {
     vec3 local_head = state.head_mode.xyz - screen.center.xyz;
-    float screen_distance = abs(dot(local_head, screen_forward()));
-    float half_short = min(screen.size_curve.x, screen.size_curve.y);
-    // Keep the veil near the panel. The old plane extended past the head,
-    // turning the four walls into long visible spokes across the view.
-    float front_depth = min(screen_distance * 0.30, half_short * 0.70);
-    float spread = half_short * 0.60;
-    float front_half_width = screen.size_curve.x + spread;
-    float front_half_height = screen.size_curve.y + spread;
+    float head_x = dot(local_head, screen.right.xyz);
+    float head_y = dot(local_head, screen.up.xyz);
+    float head_z = dot(local_head, screen_forward());
+    float screen_distance = abs(head_z);
+    float front_depth = max(max(head_z + 0.55, screen_distance + 0.35), 0.75);
+    float front_half_width = max(screen.size_curve.x, abs(head_x) + 0.65);
+    float front_half_height = max(screen.size_curve.y, abs(head_y) + 0.65);
     return screen.center.xyz
-        + screen.right.xyz * ((u * 2.0 - 1.0) * front_half_width)
+        + screen.right.xyz * ((u * 2.0 - 1.0) * front_half_width + screen.size_curve.w)
         + screen.up.xyz * ((v * 2.0 - 1.0) * front_half_height)
         + screen_forward() * front_depth;
 }

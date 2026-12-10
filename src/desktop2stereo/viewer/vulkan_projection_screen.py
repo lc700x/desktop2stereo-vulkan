@@ -45,7 +45,7 @@ class VulkanProjectionScreenPass:
     _QUALITY_SLOT_COUNT = 3
     _DEFAULT_MIP_LOD_BIAS = -0.35
     _DEFAULT_MAX_MIP_LOD = 0.35
-    _DEFAULT_RCAS_SHARPNESS = 0.5
+    _DEFAULT_RCAS_SHARPNESS = 0.25
 
     def __init__(
         self,
@@ -1614,6 +1614,20 @@ class VulkanProjectionScreenPass:
     def _create_panorama_pipeline(self, vertex_module: Any, fragment_module: Any) -> None:
         """Create optional GPU panorama pass without taking down screen output."""
         vk = self.vk
+        panorama_stages = [
+            vk.VkPipelineShaderStageCreateInfo(
+                sType=vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                stage=vk.VK_SHADER_STAGE_VERTEX_BIT,
+                module=vertex_module,
+                pName="main",
+            ),
+            vk.VkPipelineShaderStageCreateInfo(
+                sType=vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                stage=vk.VK_SHADER_STAGE_FRAGMENT_BIT,
+                module=fragment_module,
+                pName="main",
+            ),
+        ]
         self.creation_stage = "create_panorama_pipeline_layout"
         try:
             self.panorama_pipeline_layout = vk.vkCreatePipelineLayout(
@@ -1641,21 +1655,8 @@ class VulkanProjectionScreenPass:
                 1,
                 [vk.VkGraphicsPipelineCreateInfo(
                     sType=vk.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-                    stageCount=2,
-                    pStages=[
-                        vk.VkPipelineShaderStageCreateInfo(
-                            sType=vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                            stage=vk.VK_SHADER_STAGE_VERTEX_BIT,
-                            module=vertex_module,
-                            pName="main",
-                        ),
-                        vk.VkPipelineShaderStageCreateInfo(
-                            sType=vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                            stage=vk.VK_SHADER_STAGE_FRAGMENT_BIT,
-                            module=fragment_module,
-                            pName="main",
-                        ),
-                    ],
+                    stageCount=len(panorama_stages),
+                    pStages=panorama_stages,
                     pVertexInputState=vk.VkPipelineVertexInputStateCreateInfo(
                         sType=vk.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO
                     ),
@@ -1970,6 +1971,7 @@ class VulkanProjectionScreenPass:
                 push_constants=item["push_constants"],
                 clear_color=item["clear_color"],
                 source_crop_uv=item.get("source_crop_uv"),
+                content_fit_ratio=float(item.get("content_fit_ratio", 1.0)),
                 edge_softening=bool(item.get("edge_softening", False)),
                 target_rect=item.get("target_rect"),
                 overlay=bool(load_target),
@@ -2301,6 +2303,7 @@ class VulkanProjectionScreenPass:
                 push_constants=item["push_constants"],
                 clear_color=item["clear_color"],
                 source_crop_uv=item.get("source_crop_uv"),
+                content_fit_ratio=float(item.get("content_fit_ratio", 1.0)),
                 edge_softening=bool(item.get("edge_softening", False)),
             )
             filtered["target_old_layout"] = self.context.image_state(scratch.image).layout
@@ -2453,6 +2456,7 @@ class VulkanProjectionScreenPass:
                     push_constants=item["push_constants"],
                     clear_color=item["clear_color"],
                     source_crop_uv=item.get("source_crop_uv"),
+                    content_fit_ratio=float(item.get("content_fit_ratio", 1.0)),
                     edge_softening=bool(item.get("edge_softening", False)),
                     target_rect=item.get("target_rect"),
                     source_ready_in_submission=True,
@@ -2876,6 +2880,7 @@ class VulkanProjectionScreenPass:
                     eye_index=eye_index, frame_slot=int(item["frame_slot"]),
                     push_constants=item["push_constants"], clear_color=item["clear_color"],
                     source_crop_uv=item.get("source_crop_uv"),
+                    content_fit_ratio=float(item.get("content_fit_ratio", 1.0)),
                     edge_softening=bool(item.get("edge_softening", False)),
                     target_rect=item.get("target_rect"),
                     source_ready_in_submission=True,
@@ -3092,6 +3097,9 @@ class VulkanProjectionScreenPass:
         prepared = []
         for index, item in enumerate(draws):
             descriptor_index = (index * 3 + int(item.get("frame_slot", 0))) % self._DESCRIPTOR_COUNT
+            last_use = self.descriptor_timelines[descriptor_index]
+            if last_use:
+                self.context.wait_for_timeline(last_use)
             descriptor = self.descriptor_sets[descriptor_index]
             self.vk.vkUpdateDescriptorSets(self.context.device, 1, [self.vk.VkWriteDescriptorSet(
                 sType=self.vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -3133,10 +3141,6 @@ class VulkanProjectionScreenPass:
             lambda command_buffer: [self._record_draw(command_buffer, draw) for draw in prepared],
             wait_for_timeline=int(wait_for_timeline),
         )
-        # Panorama currently uses the shared sampler descriptor pool. Wait for
-        # this one-time background draw before later screen/Glow submissions
-        # update those descriptors for the same frame.
-        self.context.wait_for_timeline(timeline)
         for draw in prepared:
             self.descriptor_timelines[draw["descriptor_index"]] = int(timeline)
             self.context.register_image_state(draw["target"].image, ImageState(
@@ -3146,6 +3150,7 @@ class VulkanProjectionScreenPass:
                 queue_family_index=self.context.queue_family_index,
             ))
         self._last_submit_timeline = int(timeline)
+        self.context.wait_for_timeline(timeline)
         return int(timeline)
 
     def _supports_linear_blit(self, format_value: int) -> bool:
@@ -3657,6 +3662,7 @@ class VulkanProjectionScreenPass:
         push_constants: bytes,
         clear_color: tuple[float, float, float, float],
         source_crop_uv: tuple[float, float, float, float] | None = None,
+        content_fit_ratio: float = 1.0,
         edge_softening: bool = False,
         target_rect: tuple[int, int, int, int] | None = None,
         source_ready_in_submission: bool = False,
@@ -3712,7 +3718,7 @@ class VulkanProjectionScreenPass:
             (crop_buffer or self.screen_crop_buffers[descriptor_index]).write_bytes(
                 struct.pack(
                     "<8f", crop_x, crop_y, crop_width, crop_height,
-                    float(target.width), float(target.height), float(edge_softening), 0.0,
+                    float(target.width), float(target.height), float(edge_softening), content_fit_ratio,
                 )
             )
         self.vk.vkUpdateDescriptorSets(

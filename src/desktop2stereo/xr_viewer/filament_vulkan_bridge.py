@@ -214,6 +214,7 @@ class FilamentVulkanBridge:
         self._environment_screen_lights_abi_available = False
         self._environment_screen_area_light_abi_available = False
         self._finished_drawing_semaphore_abi_available = False
+        self._animation_info_abi_available = False
         self._image_ready_semaphore_abi_available = False
         self._controller_overlay_abi_available = False
         self._controller_overlay_batch_abi_available = False
@@ -1182,6 +1183,22 @@ class FilamentVulkanBridge:
             "apply_animations",
         )
 
+    def animation_count(self) -> int:
+        self._ensure_loaded()
+        if not self._animation_info_abi_available:
+            return 0
+        return int(self._library.filament_bridge_animation_count(self._handle))
+
+    def animation_duration(self, animation_index: int) -> float:
+        self._ensure_loaded()
+        if not self._animation_info_abi_available:
+            return 0.0
+        return float(
+            self._library.filament_bridge_animation_duration(
+                self._handle, int(animation_index)
+            )
+        )
+
     def close(self) -> None:
         if self._handle is not None:
             self._ensure_owner_thread()
@@ -1644,6 +1661,18 @@ class FilamentVulkanBridge:
             ctypes.c_void_p, ctypes.c_double
         ]
         library.filament_bridge_apply_animations.restype = ctypes.c_int
+        animation_count = getattr(
+            library, "filament_bridge_animation_count", None
+        )
+        animation_duration = getattr(
+            library, "filament_bridge_animation_duration", None
+        )
+        if animation_count is not None and animation_duration is not None:
+            animation_count.argtypes = [ctypes.c_void_p]
+            animation_count.restype = ctypes.c_uint32
+            animation_duration.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            animation_duration.restype = ctypes.c_float
+            self._animation_info_abi_available = True
         library.filament_bridge_last_error.argtypes = [ctypes.c_void_p]
         library.filament_bridge_last_error.restype = ctypes.c_char_p
 

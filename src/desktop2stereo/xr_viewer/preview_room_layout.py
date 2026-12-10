@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import os
+import socket
 import sys
 import warnings
 import time
@@ -261,6 +262,7 @@ def main():
     parser.add_argument("--skybox-brightness", type=float, default=None, help="Skybox brightness multiplier")
     parser.add_argument("--fill-light-intensity", type=float, default=None, help="Filament directional fill light intensity")
     parser.add_argument("--center-view", action="store_true", help="Start camera at the transformed model bounds center")
+    parser.add_argument("--ipc-port", type=int, default=0, help="Optional localhost UDP port for live calibrator IPC")
     args = parser.parse_args()
 
     os.chdir(APP_DIR)
@@ -392,6 +394,12 @@ def main():
     last_time = glfw.get_time()
     animation_start_time = last_time
     next_frame_time = last_time
+    ipc_sock = None
+    if args.ipc_port > 0:
+        ipc_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        ipc_sock.bind(("127.0.0.1", int(args.ipc_port)))
+        ipc_sock.setblocking(False)
+
     while not glfw.window_should_close(window):
         now = glfw.get_time()
         dt = max(0.001, min(0.05, now - last_time))
@@ -541,6 +549,74 @@ def main():
             _set_pose_rotation_deg(view_pose, view_rot_deg)
             view_rot = [math.radians(v) for v in view_rot_deg]
 
+        if ipc_sock is not None:
+            while True:
+                try:
+                    raw_msg, _addr = ipc_sock.recvfrom(65535)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    break
+                try:
+                    msg = json.loads(raw_msg.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                cmd = msg.get("cmd")
+                if cmd == "quit":
+                    glfw.set_window_should_close(window, True)
+                elif cmd == "set_screen":
+                    if "position" in msg:
+                        screen["position"] = [round(float(v), 4) for v in _vec3(msg["position"], pos)]
+                    if "rotation_deg" in msg:
+                        screen["rotation_deg"] = [round(_normalize_angle_deg(float(v)), 3) for v in _vec3(msg["rotation_deg"], rot)]
+                    if "width" in msg:
+                        screen["width"] = round(max(0.05, float(msg["width"])), 4)
+                    if "height" in msg and msg["height"] is not None:
+                        screen["height"] = round(max(0.05, float(msg["height"])), 4)
+                    sw = float(screen.get("width", 2.4))
+                    sh = float(screen.get("height", sw * 9.0 / 16.0))
+                    preview.set_screen(
+                        _vec3(screen.get("position"), [0.0, 1.2, -2.0]),
+                        sw,
+                        sh,
+                        _vec3(screen.get("rotation_deg"), [0.0, 0.0, 0.0]),
+                    )
+                elif cmd == "set_seat":
+                    try:
+                        idx = int(msg.get("view_pose_index", 0)) % len(view_poses)
+                    except (TypeError, ValueError):
+                        idx = 0
+                    view_pose_index = idx
+                    profile["view_pose_index"] = view_pose_index
+                    view_pose = view_poses[view_pose_index]
+                    view_pos = _pose_position_in_scene(profile, view_pose)
+                    view_rot_deg = [
+                        _normalize_angle_deg(value)
+                        for value in _pose_rotation_deg(view_pose, [0.0, 0.0, 0.0])
+                    ]
+                    view_rot = [math.radians(value) for value in view_rot_deg]
+                elif cmd == "reload_room":
+                    new_room = str(msg.get("room") or args.room)
+                    args.room = new_room
+                    room_dir, profile_path, profile, glb_path = _load_profile(new_room)
+                    projection_near, projection_far = _profile_projection_planes(profile)
+                    view_poses = _ensure_three_view_poses(profile)
+                    view_pose_index = int(profile["view_pose_index"])
+                    view_pose = view_poses[view_pose_index]
+                    screen = profile.setdefault("screen", {})
+                    view_pos = _pose_position_in_scene(profile, view_pose)
+                    view_rot_deg = [_normalize_angle_deg(value) for value in _pose_rotation_deg(view_pose, [0.0, 0.0, 0.0])]
+                    view_rot = [math.radians(v) for v in view_rot_deg]
+                    preview.load_glb(glb_path.read_bytes(), max_texture_dimension=args.max_texture_size)
+                    sw = float(screen.get("width", 2.4))
+                    sh = float(screen.get("height", sw * 9.0 / 16.0))
+                    preview.set_screen(
+                        _vec3(screen.get("position"), [0.0, 1.2, -2.0]),
+                        sw,
+                        sh,
+                        _vec3(screen.get("rotation_deg"), [0.0, 0.0, 0.0]),
+                    )
+
         if glfw.get_key(window, glfw.KEY_P) == glfw.PRESS:
             _save_profile(profile_path, profile)
             saved_flash = 1.0
@@ -606,6 +682,8 @@ def main():
         else:
             next_frame_time = glfw.get_time()
 
+    if ipc_sock is not None:
+        ipc_sock.close()
     preview.close()
     glfw.terminate()
 

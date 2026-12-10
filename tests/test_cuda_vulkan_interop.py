@@ -27,6 +27,7 @@ from viewer.cuda_vulkan_interop import (
     _ExternalSemaphoreWaitParams,
     _SemaphoreSignalParams,
 )
+from viewer.rocm_vulkan_interop import RocmCompletionEvent, RocmCompletionEventError
 from viewer.vulkan_context import VulkanContext, VulkanContextConfig
 from viewer.vulkan_resources import VulkanExportableImage, VulkanExportableSemaphore, VulkanImageResource
 
@@ -53,6 +54,117 @@ def test_cuda_external_buffer_desc_matches_runtime_abi() -> None:
     assert _ExternalMemoryBufferDesc.flags.offset == ctypes.sizeof(ctypes.c_size_t) * 2
     # CUDA aligns the trailing uint32 field to the host size_t alignment.
     assert ctypes.sizeof(_ExternalMemoryBufferDesc) == 24
+
+
+def test_rocm_screen_light_samples_cover_all_edges() -> None:
+    adapter = CudaVulkanOutputAdapter.__new__(CudaVulkanOutputAdapter)
+    source = torch.zeros((120, 160, 3), dtype=torch.uint8)
+    source[..., 0] = torch.arange(160, dtype=torch.uint8).view(1, -1)
+    source[..., 1] = torch.arange(120, dtype=torch.uint8).view(-1, 1)
+    whole, edges = adapter._screen_edge_light_samples(
+        source, torch_module=torch
+    )
+    assert whole.shape == (3,)
+    assert edges.shape == (24, 3)
+    assert torch.all(edges[1:8, 0] > edges[:7, 0])
+    assert torch.all(edges[9:12, 1] > edges[8:11, 1])
+    assert torch.all(edges[13:20, 0] < edges[12:19, 0])
+    assert torch.all(edges[21:24, 1] < edges[20:23, 1])
+
+
+def test_rocm_screen_light_samples_the_visible_4k_crop() -> None:
+    adapter = CudaVulkanOutputAdapter.__new__(CudaVulkanOutputAdapter)
+    image = torch.full((2160, 3840, 4), 255, dtype=torch.uint8)
+    image[540:1620, 960:2880, :3] = torch.tensor([128, 0, 255], dtype=torch.uint8)
+    whole, edges = adapter._screen_edge_light_samples(
+        image, torch_module=torch, source_crop_uv=(0.25, 0.25, 0.5, 0.5)
+    )
+    rgb = torch.tensor([((128.0 / 255.0 + 0.055) / 1.055) ** 2.4, 0.0, 1.0])
+    torch.testing.assert_close(whole, rgb)
+    torch.testing.assert_close(edges, rgb.expand(24, -1))
+    _, rows, columns = adapter._screen_light_sample_grid
+    assert rows.shape == columns.shape == (25, 8)
+
+
+def test_rocm_room_light_uses_torch_reduction_without_external_image(
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("D2S_ROCM_TENSOR_SCREEN_LIGHT", raising=False)
+    adapter = RocmVulkanOutputAdapter.__new__(RocmVulkanOutputAdapter)
+    crop = (0.1, 0.2, 0.8, 0.6)
+    sampled_crops = []
+    adapter.presenter = SimpleNamespace(
+        _filament_glow_mode="off",
+        _environment_screen_light_enabled=True,
+        _screen_crop_source_request=lambda: (crop, False),
+        config=SimpleNamespace(filament_glb_path="room.glb"),
+        vulkan=object(),
+    )
+    adapter._glow_environment_enabled = lambda: True
+    adapter._glow_gpu_status = None
+    adapter._update_screen_light_sample = lambda *_args, source_crop_uv: sampled_crops.append(
+        source_crop_uv
+    )
+    adapter._set_glow_gpu_status = lambda _status: None
+    adapter._screen_light_rgb = (0.1, 0.2, 0.3)
+    adapter._screen_light_edge_rgb = tuple((0.1, 0.2, 0.3) for _ in range(24))
+    adapter._screen_light_sample_path = "vulkan_compute_reduction"
+
+    metadata = adapter._update_glow_gpu_source(object(), frame_id=1)
+
+    assert metadata["screen_light_sample_path"] == "rocm_tensor_reduction"
+    assert metadata["screen_light_linear_rgb"] == (0.1, 0.2, 0.3)
+    assert len(metadata["screen_edge_light_linear_rgb"]) == 24
+    assert sampled_crops == [crop]
+
+
+def _recorded_hip_event(query_statuses, *, destroy_status=0):
+    calls = []
+
+    def create(handle, flags):
+        calls.append(("create", flags))
+        ctypes.cast(handle, ctypes.POINTER(ctypes.c_void_p))[0] = 17
+        return 0
+
+    def record(handle, stream):
+        calls.append(("record", handle.value, stream.value))
+        return 0
+
+    def query(handle):
+        calls.append(("query", handle.value))
+        return next(query_statuses)
+
+    def destroy(handle):
+        calls.append(("destroy", handle.value))
+        return destroy_status
+
+    hip = SimpleNamespace(
+        hipEventCreateWithFlags=create,
+        hipEventRecord=record,
+        hipEventQuery=query,
+        hipEventDestroy=destroy,
+    )
+    return RocmCompletionEvent(hip, 29), calls
+
+
+def test_rocm_completion_event_releases_ready_frame_before_queue_handoff():
+    event, calls = _recorded_hip_event(iter((600, 0)))
+    assert event.query() is False
+    assert event.query() is True
+    assert event.query() is True
+    assert event.close() == 0
+    assert calls == [
+        ("create", 2), ("record", 17, 29), ("query", 17), ("query", 17), ("destroy", 17)
+    ]
+
+
+@pytest.mark.parametrize(("query_code", "failed_call"), [(0, "hipEventDestroy"), (719, "hipEventQuery")])
+def test_rocm_completion_event_never_publishes_a_failed_frame(query_code, failed_call):
+    event, calls = _recorded_hip_event(iter((query_code,)), destroy_status=719)
+    with pytest.raises(RocmCompletionEventError, match=f"{failed_call} failed with HIP error 719"):
+        event.query()
+    del event
+    assert calls.count(("destroy", 17)) == 1
 
 
 def test_cuda_external_semaphore_is_default_and_can_be_disabled(monkeypatch) -> None:
@@ -311,6 +423,47 @@ def test_rocm_external_semaphore_is_opt_in(monkeypatch) -> None:
     assert not RocmVulkanOutputAdapter._external_semaphore_requested()
     monkeypatch.setenv("D2S_ENABLE_ROCM_EXTERNAL_SEMAPHORE", "0")
     assert not RocmVulkanOutputAdapter._external_semaphore_requested()
+
+
+def test_rocm_shares_one_buffer_pair_per_slot_and_keeps_eye_images_local(monkeypatch):
+    import vulkan as vk
+
+    monkeypatch.setenv("D2S_ENABLE_ROCM_EXTERNAL_SEMAPHORE", "0")
+    monkeypatch.setenv("D2S_ROCM_EYE_HOST_STAGING", "0")
+    image_options = []
+    registered_buffers = []
+    importer = SimpleNamespace(
+        capabilities=SimpleNamespace(external_semaphore=False),
+        register_buffer=registered_buffers.append,
+    )
+
+    def create_image(_context, width, height, **kwargs):
+        image_options.append((width, height, kwargs))
+        return SimpleNamespace(resource=object())
+
+    monkeypatch.setattr(runtime_output_module, "VulkanTransientImage", create_image)
+    monkeypatch.setattr(
+        runtime_output_module, "VulkanExportableBuffer",
+        lambda _context, size, **kwargs: SimpleNamespace(size=size, **kwargs),
+    )
+    presenter = SimpleNamespace(initialized=True, vulkan=SimpleNamespace(vk=vk))
+    adapter = RocmVulkanOutputAdapter(presenter)
+    monkeypatch.setattr(adapter, "_create_importer", lambda: importer)
+    adapter._ensure_slots(3840, 2160)
+
+    expected_usage = (
+        vk.VK_IMAGE_USAGE_SAMPLED_BIT
+        | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT
+    )
+    assert len(adapter._eye_buffers) == adapter.ring_size
+    assert len(registered_buffers) == len(image_options) == 2 * adapter.ring_size
+    assert len({buffer.label for buffer in registered_buffers}) == len(registered_buffers)
+    for width, height, options in image_options:
+        assert (width, height) == (3840, 2160)
+        assert options["format"] == vk.VK_FORMAT_R8G8B8A8_SRGB
+        assert options["usage"] == expected_usage
+        assert "memory_handle_type" not in options
 
 
 @pytest.mark.parametrize(
@@ -726,3 +879,40 @@ def test_cuda_tensor_reaches_vulkan_output_slot_without_cpu_roundtrip(monkeypatc
         if destination is not None:
             destination.close()
         context.close()
+
+
+def test_bind_cuda_device_for_luid_selects_matching_gpu(monkeypatch) -> None:
+    from viewer import cuda_vulkan_interop
+
+    current = 0
+    switches = []
+
+    def set_device(index):
+        nonlocal current
+        current = index
+        switches.append(index)
+
+    monkeypatch.setattr(cuda_vulkan_interop, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setitem(sys.modules, "wc_cuda", SimpleNamespace(get_luid=lambda i: (42, (-1, 2))[i]))
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current)
+    monkeypatch.setattr(torch.cuda, "set_device", set_device)
+
+    cuda_vulkan_interop.bind_cuda_device_for_luid(0x2FFFFFFFF)
+    cuda_vulkan_interop.bind_cuda_device_for_luid(0x2FFFFFFFF)
+    with pytest.raises(cuda_vulkan_interop.CudaVulkanInteropError, match="No CUDA device matches"):
+        cuda_vulkan_interop.bind_cuda_device_for_luid(99)
+    assert switches == [1]
+
+
+def test_cuda_output_importer_binds_source_not_cross_adapter_target(monkeypatch) -> None:
+    calls = []
+    adapter = CudaVulkanOutputAdapter(SimpleNamespace())
+    adapter._cuda_adapter_luid = 11
+    adapter._vulkan_adapter_luid = 22
+    monkeypatch.setattr(runtime_output_module, "bind_cuda_device_for_luid", calls.append)
+    monkeypatch.setattr(runtime_output_module, "CudaVulkanImageImporter", lambda: calls.append("import"))
+
+    adapter._create_importer()
+
+    assert calls == [11, "import"]

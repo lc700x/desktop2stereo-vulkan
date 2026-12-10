@@ -146,6 +146,9 @@ class GUIConfigMixin:
         self.display_mode_dd.value = cfg.get("Display Mode", DEFAULTS["Display Mode"])
         self.xr_headset_dd.value = xr_headset_to_display(
             cfg.get("XR Headset Model", DEFAULTS["XR Headset Model"]), self.locale)
+        self.openxr_floating_widget_cb.value = bool(
+            cfg.get("OpenXR Floating Widget", DEFAULTS["OpenXR Floating Widget"])
+        )
         self.xr_preview_cb.value = cfg.get("XR Preview Window", DEFAULTS["XR Preview Window"])
         self.local_vsync_cb.value = cfg.get("VSync", DEFAULTS["VSync"])
         self.window_preview_cb.value = cfg.get("Window Preview", DEFAULTS["Window Preview"])
@@ -497,6 +500,7 @@ class GUIConfigMixin:
             "Language": self.locale,
             "Run Mode": self.run_mode_key,
             "XR Headset Model": display_to_xr_headset(self.xr_headset_dd.value),
+            "OpenXR Floating Widget": bool(self.openxr_floating_widget_cb.value),
             "XR Preview Window": self.xr_preview_cb.value,
             "XR Display Refresh": {
                 "Auto": "auto",

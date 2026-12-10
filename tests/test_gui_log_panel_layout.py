@@ -25,30 +25,67 @@ def test_log_panel_matches_left_control_group_insets() -> None:
         assert "margin=ft.Margin" not in group_source
 
 
-def test_log_horizontal_scrollbar_is_pinned_to_the_panel_bottom() -> None:
+def test_log_uses_native_flet_vertical_and_horizontal_scrollbars() -> None:
     source = BUILDERS_SOURCE.read_text(encoding="utf-8")
-    viewport_start = source.index("self.log_viewport = ft.Column(")
-    scroll_end = source.index("self.log_panel = ft.Container(", viewport_start)
-    scroll_source = source[viewport_start:scroll_end]
+    scroll_start = source.index("self.log_lines = ft.Column(")
+    scroll_end = source.index("self.log_panel = ft.Container(", scroll_start)
+    scroll_source = source[scroll_start:scroll_end]
 
-    assert "width=S(900)" in scroll_source
-    assert "orientation=ft.ScrollbarOrientation.RIGHT" in scroll_source
-    assert "thumb_visibility=False" in scroll_source
-    assert "track_visibility=False" in scroll_source
-    assert "thickness=0" in scroll_source
-    assert "on_scroll=self.on_log_viewport_scroll" in scroll_source
-    assert "self.log_scroll_row = ft.Row(" in scroll_source
-    assert "expand=True" in scroll_source
-    assert "orientation=ft.ScrollbarOrientation.BOTTOM" in scroll_source
-    assert "vertical_alignment=ft.CrossAxisAlignment.STRETCH" in scroll_source
-    assert "self.log_vertical_scrollbar = ft.GestureDetector(" in scroll_source
-    assert "right=0" in scroll_source
-    assert "bottom=S(6)" in scroll_source
-    assert "ft.Colors.with_opacity(0.62, ft.Colors.WHITE)" in scroll_source
-    assert "ft.Colors.with_opacity(0.14, ft.Colors.WHITE)" in scroll_source
-    assert "on_hover=self.on_log_vertical_scrollbar_hover" in scroll_source
-    assert "[self.log_scroll_row, self.log_scroll_overlay]" in scroll_source
-    assert "on_size_change=self.on_log_body_size_change" in scroll_source
+    assert "self.log_lines = ft.Column(" in scroll_source
+    assert "content=self.log_lines" in scroll_source
+    assert "self.log_scroll_body = ft.Container(" in scroll_source
+    assert "self.log_scroll_row = ft.ListView(" in scroll_source
+    assert "[self.log_scroll_body]" in scroll_source
+    assert "self.log_horizontal_track = ft.Container" in scroll_source
+    assert "self.log_horizontal_scrollbar = ft.ListView(" in scroll_source
+    assert "[self.log_horizontal_track]" in scroll_source
+    assert "horizontal=True" in scroll_source
+    assert "on_scroll=self.on_log_horizontal_scrollbar" in scroll_source
+    assert "on_size_change=self.on_log_scroll_size_change" in scroll_source
+    assert scroll_source.count("scroll=ft.ScrollMode.ALWAYS") == 2
+    assert "ft.Scrollbar(" not in scroll_source
+    assert "thickness=" not in scroll_source
+    assert "radius=" not in scroll_source
+    assert "self.log_viewport = ft.Column(" in scroll_source
+    assert "[self.log_scroll_row, self.log_horizontal_scrollbar]" in scroll_source
+    assert "content=self.log_viewport" in scroll_source
+    assert "GestureDetector" not in scroll_source
+    assert "log_horizontal_proxy_scroll_to" not in scroll_source
+    assert "log_vertical_proxy" not in scroll_source
+
+
+def test_log_scroll_extent_adapts_to_content_and_translates_horizontal_scroll() -> None:
+    body = SimpleNamespace(width=S(1), height=S(18), offset=None)
+    track = SimpleNamespace(width=S(1))
+    log_lines = SimpleNamespace(
+        controls=[
+            ft.Text(value="x" * 40, no_wrap=True, width=S(1)),
+            ft.Text(value="中文日志行", no_wrap=True, width=S(1)),
+        ],
+        width=S(1),
+    )
+    gui = SimpleNamespace(
+        log_scroll_body=body,
+        log_horizontal_scrollbar=SimpleNamespace(visible=True),
+        log_horizontal_track=track,
+        log_lines=log_lines,
+        _log_viewport_width=300,
+    )
+
+    GUIProcessMixin._sync_log_scroll_extent(gui)
+
+    assert body.height == 40
+    assert body.width >= 300
+    assert track.width == body.width
+    assert body.offset == ft.Offset(0, 0)
+
+    updates = []
+    gui._safe_update = lambda *controls: updates.extend(controls)
+    body.width = 1000
+    GUIProcessMixin.on_log_horizontal_scrollbar(gui, SimpleNamespace(pixels=250))
+
+    assert body.offset == ft.Offset(-0.25, 0)
+    assert updates == [body]
 
 
 def test_log_panel_expands_to_the_available_window_width() -> None:
@@ -59,49 +96,7 @@ def test_log_panel_expands_to_the_available_window_width() -> None:
 
     assert "visible=False" in panel_source
     assert "expand=True" in panel_source
-    assert "self.log_body_stack = ft.Stack(" in source
-
-
-def test_vertical_scrollbar_geometry_tracks_overflow_and_position() -> None:
-    max_extent, thumb_height, thumb_top, visible = GUIProcessMixin._log_vertical_scrollbar_geometry(
-        2000,
-        500,
-        300,
-        750,
-    )
-
-    assert max_extent == 1500
-    assert thumb_height == 75
-    assert thumb_top == 112.5
-    assert visible is True
-
-    max_extent, thumb_height, thumb_top, visible = GUIProcessMixin._log_vertical_scrollbar_geometry(
-        400,
-        500,
-        300,
-        0,
-    )
-
-    assert max_extent == 0
-    assert thumb_height == 0
-    assert thumb_top == 0
-    assert visible is False
-
-
-def test_vertical_scrollbar_hover_keeps_the_default_white_highlight() -> None:
-    thumb = SimpleNamespace(bgcolor=None)
-    updates = []
-    gui = SimpleNamespace(
-        log_vertical_thumb=thumb,
-        _safe_update=lambda *controls: updates.extend(controls),
-    )
-
-    GUIProcessMixin.on_log_vertical_scrollbar_hover(gui, SimpleNamespace(data="true"))
-    assert thumb.bgcolor == ft.Colors.with_opacity(0.92, ft.Colors.WHITE)
-    assert updates == [thumb]
-
-    GUIProcessMixin.on_log_vertical_scrollbar_hover(gui, SimpleNamespace(data="false"))
-    assert thumb.bgcolor == ft.Colors.with_opacity(0.62, ft.Colors.WHITE)
+    assert "content=self.log_viewport" in source
 
 
 def test_log_panel_internal_spacing_matches_left_control_groups() -> None:

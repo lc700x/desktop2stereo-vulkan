@@ -31,6 +31,8 @@ from .paths import (
     GUI_ACTIVATION_FILE,
     GUI_LOCK_FILE,
     GUI_PID_FILE,
+    LAUNCHER_STDERR_LOG,
+    LAUNCHER_STDOUT_LOG,
     LOG_DIR,
     LOG_FILE,
     STOP_REQUEST_FILE,
@@ -453,6 +455,32 @@ def _release_file_log_handler():
             pass
 
 
+def _truncate_log_file(path: str) -> None:
+    """Empty one log file without disturbing a handler that appends to it."""
+    try:
+        with open(path, "w", encoding="utf-8"):
+            pass
+    except OSError:
+        pass
+
+
+def reset_run_log() -> None:
+    """Start the run log from empty for a new GUI launch.
+
+    The launcher truncates these files only when it can start a new process. A
+    second launch of a running GUI is an activation instead, so the running
+    window has to drop the old lines itself; otherwise the panel keeps showing
+    the previous session and the new launch looks like it never happened.
+    """
+    os.makedirs(LOG_DIR, exist_ok=True)
+    for path in (LOG_FILE, LAUNCHER_STDOUT_LOG, LAUNCHER_STDERR_LOG):
+        _truncate_log_file(path)
+    logger.info(
+        "Desktop2Stereo log restarted %s (new GUI launch)",
+        datetime.datetime.now().isoformat(timespec="seconds"),
+    )
+
+
 def _setup_console_logging():
     """Configure console logging, file logging, and GUI log queue."""
     global _console_logging_installed, _gui_log_handler
@@ -462,10 +490,7 @@ def _setup_console_logging():
         return _gui_log_handler
 
     os.makedirs(LOG_DIR, exist_ok=True)
-    try:
-        open(LOG_FILE, "w", encoding="utf-8").close()
-    except Exception:
-        pass
+    _truncate_log_file(LOG_FILE)
 
     try:
         persistent_paths = {
@@ -763,11 +788,94 @@ class GUIProcessMixin:
     def _set_openxr_controls_window_state(self, visible: bool) -> None:
         self._openxr_controls_visible = bool(visible)
 
+    def _persist_openxr_floating_widget(self, visible: bool) -> None:
+        value = bool(visible)
+        self._config["OpenXR Floating Widget"] = value
+        path = os.path.join(BASE_DIR, "settings.yaml")
+        settings = read_yaml(path)
+        if not isinstance(settings, dict):
+            settings = {}
+        settings["OpenXR Floating Widget"] = value
+        ok, error = save_yaml(path, settings)
+        if not ok:
+            logger.warning("Could not save OpenXR floating widget preference: %s", error)
+
+    def on_openxr_floating_widget_change(self, event=None) -> None:
+        control = getattr(event, "control", None) or getattr(
+            self, "openxr_floating_widget_cb", None
+        )
+        if control is None:
+            return
+        visible = bool(control.value)
+        self._persist_openxr_floating_widget(visible)
+        if getattr(self, "run_mode_key", "") == "OpenXR Link":
+            path = getattr(self, "_openxr_controls_request_path", None)
+            if path:
+                try:
+                    with open(f"{path}.widget", "w", encoding="ascii") as request_file:
+                        request_file.write("1" if visible else "0")
+                except OSError as exc:
+                    logger.warning("Could not change floating widget visibility: %s", exc)
+
+    def _request_openxr_controls_visibility(self, visible: bool) -> bool:
+        visible = bool(visible)
+        was_visible = bool(getattr(self, "_openxr_controls_visible", False))
+        was_pending = bool(getattr(self, "_openxr_controls_pending", False))
+        process = getattr(self, "process", None)
+        request_path = getattr(self, "_openxr_controls_request_path", None)
+        if (
+            self.run_mode_key != "OpenXR Link"
+            or process is None
+            or process.returncode is not None
+            or not request_path
+        ):
+            if not visible:
+                self._set_openxr_controls_window_state(False)
+            self._refresh_openxr_controls_button()
+            return False
+        if (
+            not visible
+            and not was_visible
+            and not was_pending
+        ):
+            return True
+
+        revision = max(
+            time.monotonic_ns(),
+            int(getattr(self, "_openxr_controls_request_revision", 0)) + 1,
+        )
+        temporary_path = f"{request_path}.{process.pid}.{revision}.tmp"
+        try:
+            with open(temporary_path, "w", encoding="utf-8") as request_file:
+                request_file.write(f"{process.pid}\n{revision}\n{int(visible)}\n")
+            os.replace(temporary_path, request_path)
+            self._openxr_controls_request_revision = revision
+            self._openxr_controls_pending = visible
+            if visible:
+                self._set_xr_controls_status("xr_controls_opening")
+            else:
+                self._set_openxr_controls_window_state(False)
+                if was_visible or was_pending:
+                    self._set_xr_controls_status("Running")
+            return True
+        except OSError as exc:
+            self._openxr_controls_pending = False
+            logger.warning("Could not request OpenXR controls visibility: %s", exc)
+            if visible:
+                self._set_xr_controls_status("xr_controls_open_failed")
+            return False
+        finally:
+            try:
+                os.unlink(temporary_path)
+            except OSError:
+                pass
+
     def _refresh_openxr_controls_button(self) -> None:
         control = getattr(self, "openxr_controls_button", None)
         if control is None:
             return
         is_openxr = getattr(self, "run_mode_key", "") == "OpenXR Link"
+        widget_checkbox = getattr(self, "openxr_floating_widget_cb", None)
         process = getattr(self, "process", None)
         active = bool(
             is_openxr
@@ -787,39 +895,16 @@ class GUIProcessMixin:
             self._openxr_controls_pending = False
         if changed:
             self._safe_update(control)
+        if widget_checkbox is not None and widget_checkbox.visible != is_openxr:
+            widget_checkbox.visible = is_openxr
+            self._safe_update(widget_checkbox)
 
     def open_openxr_controls(self, event=None) -> None:
         process = getattr(self, "process", None)
-        request_path = getattr(self, "_openxr_controls_request_path", None)
-        if (
-            self.run_mode_key != "OpenXR Link"
-            or process is None
-            or process.returncode is not None
-            or not request_path
-        ):
+        if self.run_mode_key != "OpenXR Link" or process is None or process.returncode is not None:
             self._refresh_openxr_controls_button()
             return
-        revision = max(
-            time.monotonic_ns(),
-            int(getattr(self, "_openxr_controls_request_revision", 0)) + 1,
-        )
-        temporary_path = f"{request_path}.{process.pid}.{revision}.tmp"
-        try:
-            with open(temporary_path, "w", encoding="utf-8") as request_file:
-                request_file.write(f"{process.pid}\n{revision}\n1\n")
-            os.replace(temporary_path, request_path)
-            self._openxr_controls_request_revision = revision
-            self._openxr_controls_pending = True
-            self._set_xr_controls_status("xr_controls_opening")
-        except OSError as exc:
-            self._openxr_controls_pending = False
-            logger.warning("Could not request OpenXR controls window: %s", exc)
-            self._set_xr_controls_status("xr_controls_open_failed")
-        finally:
-            try:
-                os.unlink(temporary_path)
-            except OSError:
-                pass
+        self._request_openxr_controls_visibility(True)
 
     def _set_xr_controls_status(self, key: str) -> None:
         if getattr(self, "status_text", None) is not None:
@@ -1854,6 +1939,9 @@ class GUIProcessMixin:
                 )
                 self._openxr_controls_request_path = request_path
                 child_env["D2S_OPENXR_CONTROLS_REQUEST_FILE"] = request_path
+                child_env["D2S_OPENXR_FLOATING_WIDGET"] = str(int(bool(
+                    getattr(getattr(self, "openxr_floating_widget_cb", None), "value", True)
+                )))
                 child_env.setdefault("D2S_FPS_BREAKDOWN", "1")
                 child_env.setdefault("D2S_OPENXR_DEBUG", "1")
                 child_env.setdefault("D2S_OPENXR_ASYNC_EFFECTS", "0")
@@ -2708,32 +2796,93 @@ class GUIProcessMixin:
             return levelno == logging.CRITICAL
         return True
 
-    def _make_log_span(self, item, line=None):
+    def _make_log_line(self, item, line=None):
         levelno, name, _, _ = item
         line = self._format_gui_log_line(item) if line is None else line
         color = self._log_color(levelno, line)
         style_kwargs = {
             "size": 12,
             "weight": ft.FontWeight.BOLD if name == "status" else ft.FontWeight.NORMAL,
+            "height": 1.5,
         }
         if color is not None:
             style_kwargs["color"] = color
-        return ft.TextSpan(text=f"{line}\n", style=ft.TextStyle(**style_kwargs))
+        return ft.Text(
+            value=line,
+            max_lines=1,
+            no_wrap=True,
+            overflow=ft.TextOverflow.VISIBLE,
+            selectable=False,
+            width=S(1),
+            style=ft.TextStyle(**style_kwargs),
+        )
 
-    def _append_log_span(self, span):
-        log_text = getattr(self, "log_text", None)
-        if log_text is None:
+    def _sync_log_scroll_extent(self):
+        """Size the native log scrollers to the current log lines."""
+        body = getattr(self, "log_scroll_body", None)
+        horizontal = getattr(self, "log_horizontal_scrollbar", None)
+        track = getattr(self, "log_horizontal_track", None)
+        log_lines = getattr(self, "log_lines", None)
+        if body is None or horizontal is None or track is None or log_lines is None:
             return
-        if log_text.spans is None:
-            log_text.spans = []
-        log_text.spans.append(span)
-        if len(log_text.spans) > 1000:
-            kept_spans = log_text.spans[-500:]
-            kept_ids = {id(item) for item in kept_spans}
-            log_text.spans = kept_spans
-            progress_spans = getattr(self, "_progress_log_spans", {})
+        lines = list(log_lines.controls or [])
+        viewport_width = float(getattr(self, "_log_viewport_width", 0.0) or 0.0)
+        max_chars = 0
+        for line_control in lines:
+            line = str(getattr(line_control, "value", "") or "")
+            max_chars = max(max_chars, sum(30 if ord(ch) > 127 else 20 for ch in line))
+        target_height = 20 * max(len(lines), 1)
+        target_width = max(240, max_chars + 32)
+        wants_horizontal = viewport_width <= 0 or target_width > viewport_width + 1
+        if horizontal.visible != wants_horizontal:
+            horizontal.visible = wants_horizontal
+        offset = max(0.0, float(getattr(self, "_log_horizontal_offset", 0.0) or 0.0))
+        offset = min(offset, max(0.0, target_width - S(24)))
+        self._log_horizontal_offset = offset
+        if abs(float(body.height or 0) - target_height) > 0.5:
+            body.height = target_height
+        if abs(float(body.width or 0) - target_width) > 0.5:
+            body.width = target_width
+            log_lines.width = target_width
+        for line_control in lines:
+            if abs(float(line_control.width or 0) - target_width) > 0.5:
+                line_control.width = target_width
+        if abs(float(track.width or 0) - target_width) > 0.5:
+            track.width = target_width
+        body.offset = ft.Offset(-offset / max(target_width, 1), 0)
+
+    def on_log_scroll_size_change(self, e):
+        width = max(0.0, float(getattr(e, "width", 0.0) or 0.0))
+        if abs(width - float(getattr(self, "_log_viewport_width", 0.0) or 0.0)) <= 0.5:
+            return
+        self._log_viewport_width = width
+        self._sync_log_scroll_extent()
+        self._safe_update(getattr(self, "log_horizontal_scrollbar", None), getattr(self, "log_scroll_body", None))
+
+    def on_log_horizontal_scrollbar(self, e):
+        """Translate the native horizontal scrollbar movement to the log body."""
+        body = getattr(self, "log_scroll_body", None)
+        if body is None:
+            return
+        pixels = max(0.0, float(getattr(e, "pixels", 0.0) or 0.0))
+        self._log_horizontal_offset = pixels
+        body.offset = ft.Offset(-pixels / max(float(body.width or 1), 1), 0)
+        self._safe_update(body)
+
+    def _append_log_line(self, line_control):
+        log_lines = getattr(self, "log_lines", None)
+        if log_lines is None:
+            return
+        if log_lines.controls is None:
+            log_lines.controls = []
+        log_lines.controls.append(line_control)
+        if len(log_lines.controls) > 1000:
+            kept_lines = log_lines.controls[-500:]
+            kept_ids = {id(item) for item in kept_lines}
+            log_lines.controls = kept_lines
+            progress_lines = getattr(self, "_progress_log_spans", {})
             self._progress_log_spans = {
-                key: value for key, value in progress_spans.items() if id(value) in kept_ids
+                key: value for key, value in progress_lines.items() if id(value) in kept_ids
             }
 
     def _progress_event(self, item):
@@ -2831,20 +2980,20 @@ class GUIProcessMixin:
             progress_spans = getattr(self, "_progress_log_spans", {})
             existing = progress_spans.get(key)
             if existing is not None:
-                existing.text = f"{line}\n"
+                existing.value = line
                 return
-            span = self._make_log_span(item, line)
-            progress_spans[key] = span
+            line_control = self._make_log_line(item, line)
+            progress_spans[key] = line_control
             self._progress_log_spans = progress_spans
-            self._append_log_span(span)
+            self._append_log_line(line_control)
             return
-        self._append_log_span(self._make_log_span(item))
+        self._append_log_line(self._make_log_line(item))
 
     async def _poll_log_queue(self):
         while not self._closed:
             handler = getattr(self, "gui_log_handler", None)
-            log_text = getattr(self, "log_text", None)
-            if handler is None or log_text is None:
+            log_lines = getattr(self, "log_lines", None)
+            if handler is None or log_lines is None:
                 await asyncio.sleep(0.1)
                 continue
             changed = False
@@ -2861,11 +3010,14 @@ class GUIProcessMixin:
             except queue.Empty:
                 pass
             if changed:
-                self._fit_window_to_content(update=False)
+                self._sync_log_scroll_extent()
                 self._safe_update(
                     getattr(self, "log_viewport", None),
                     getattr(self, "log_scroll_row", None),
-                    log_text,
+                    getattr(self, "log_scroll_body", None),
+                    getattr(self, "log_horizontal_scrollbar", None),
+                    getattr(self, "log_horizontal_track", None),
+                    log_lines,
                     getattr(self, "download_progress_panel", None),
                     getattr(self, "log_title", None),
                     getattr(self, "report_issue_btn", None),
@@ -2887,7 +3039,7 @@ class GUIProcessMixin:
         self._safe_update(self.log_toggle_btn, self.log_body)
 
     def on_log_level_filter(self, e=None):
-        self.log_text.spans = []
+        self.log_lines.controls = []
         self._progress_log_spans.clear()
         if getattr(self, "download_progress_panel", None) is not None:
             self.download_progress_panel.visible = False
@@ -2900,14 +3052,18 @@ class GUIProcessMixin:
                 items.extend(getattr(handler, "status_cache", []))
         for item in items:
             self._append_log_item(item)
+        self._sync_log_scroll_extent()
         self._safe_update(
             getattr(self, "log_viewport", None),
             getattr(self, "log_scroll_row", None),
-            self.log_text,
+            getattr(self, "log_scroll_body", None),
+            getattr(self, "log_horizontal_scrollbar", None),
+            getattr(self, "log_horizontal_track", None),
+            self.log_lines,
         )
 
     def on_log_clear(self, e=None):
-        self.log_text.spans = []
+        self.log_lines.controls = []
         self._progress_log_spans.clear()
         handler = getattr(self, "gui_log_handler", None)
         if handler is not None:
@@ -2922,10 +3078,14 @@ class GUIProcessMixin:
         if getattr(self, "log_title", None) is not None:
             self.log_title.value = UI_MESSAGES[self.locale].get("Log panel title", "Run Log")
             self.log_title.color = None
+        self._sync_log_scroll_extent()
         self._safe_update(
             getattr(self, "log_viewport", None),
             getattr(self, "log_scroll_row", None),
-            self.log_text,
+            getattr(self, "log_scroll_body", None),
+            getattr(self, "log_horizontal_scrollbar", None),
+            getattr(self, "log_horizontal_track", None),
+            self.log_lines,
             getattr(self, "download_progress_panel", None),
             getattr(self, "log_title", None),
         )

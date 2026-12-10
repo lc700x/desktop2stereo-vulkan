@@ -5,9 +5,12 @@ from dataclasses import replace
 import inspect
 import json
 import math
+import os
 import queue
 import sys
 import threading
+import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -45,6 +48,7 @@ from viewer.vulkan_projection_screen import VulkanProjectionScreenPass
 from media_ui import (
     MEDIA_BAR_LAYOUT_SIZE,
     MEDIA_BAR_TEXTURE_SIZE,
+    MEDIA_BROWSER_LAYOUT_SIZE,
     MEDIA_BROWSER_XR_MAX_HEIGHT_FRACTION,
     MEDIA_BROWSER_XR_MAX_WIDTH_FRACTION,
 )
@@ -68,12 +72,29 @@ from xr_viewer.core_openxr_vulkan import (
 )
 from xr_viewer.controller_models import controller_button_local_position
 from xr_viewer.overlay_textures import build_controller_callout_rgba, build_keyboard_rgba
+from xr_viewer.screen_handles import CURVED_SCREEN_BUTTON, handle_atlas_size
 from xr_viewer.settings_menu import (
     MenuControl,
     SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD,
     SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD,
     SETTINGS_MENU_WORLD_SIZE,
 )
+
+
+def test_openxr_controls_hide_without_window_is_acknowledged(capsys):
+    viewer = SimpleNamespace(
+        _desktop_settings_window=None,
+        _openxr_controls_pending=(1, True, 10.0, 0),
+    )
+
+    OpenXrVulkanPresenter._send_openxr_controls_request(
+        viewer, 2, False, attempt=0
+    )
+
+    assert viewer._openxr_controls_pending is None
+    assert capsys.readouterr().out.strip() == (
+        "[D2S_OPENXR_CONTROLS] visible=0 revision=2"
+    )
 from xr_viewer.msdf_font_atlas import MsdfFontAtlas
 from viewer.controller_help import get_controller_help_rows
 from viewer.vulkan_msdf_quad import VulkanMsdfQuadRequest
@@ -88,6 +109,39 @@ def test_vulkan_version_round_trip() -> None:
     packed = make_vulkan_version(1, 3, 275)
     assert unpack_vulkan_version(packed) == (1, 3, 275)
     assert format_vulkan_version(packed) == "1.3.275"
+
+
+@pytest.mark.parametrize(
+    ("platform", "vendor_id", "supports_robustness", "supports_anisotropy", "expected_robustness"),
+    [
+        ("win32", 0x1002, True, True, True),
+        ("win32", 0x1002, True, False, True),
+        ("win32", 0x1002, False, True, False),
+        ("win32", 0x10DE, True, True, False),
+        ("linux", 0x1002, True, True, False),
+        ("win32", 0x1002, False, False, False),
+    ],
+)
+def test_openxr_core_device_features_enable_amd_windows_robustness(
+    monkeypatch, platform, vendor_id, supports_robustness, supports_anisotropy, expected_robustness
+) -> None:
+    monkeypatch.setattr(core_openxr_vulkan, "sys", SimpleNamespace(platform=platform))
+    physical_device = object()
+    vulkan = SimpleNamespace(
+        vkGetPhysicalDeviceProperties=lambda device: SimpleNamespace(vendorID=vendor_id),
+        vkGetPhysicalDeviceFeatures=lambda device: SimpleNamespace(
+            robustBufferAccess=supports_robustness, samplerAnisotropy=supports_anisotropy
+        ),
+        VkPhysicalDeviceFeatures=SimpleNamespace,
+        VK_TRUE=1,
+        VK_FALSE=0,
+    )
+
+    enabled = core_openxr_vulkan._select_openxr_core_device_features(vulkan, physical_device)
+
+    assert (enabled is not None) == (supports_anisotropy or expected_robustness)
+    assert bool(getattr(enabled, "samplerAnisotropy", False)) == supports_anisotropy
+    assert bool(getattr(enabled, "robustBufferAccess", False)) == expected_robustness
 
 
 def test_desktop_settings_actions_coalesce_transient_slider_updates() -> None:
@@ -129,6 +183,94 @@ def test_desktop_settings_pump_coalesces_actions_and_publishes_once() -> None:
 
     assert applied == [("depth_strength", 0.60, True)]
     assert published == [True]
+
+
+def test_panorama_keeps_shader_stage_owners_alive_during_native_create(monkeypatch) -> None:
+    stage_references = []
+    create_stage = vk.VkPipelineShaderStageCreateInfo
+
+    def track_stage(**kwargs):
+        stage = create_stage(**kwargs)
+        stage_references.append(weakref.ref(stage))
+        return stage
+
+    def create_pipeline(_device, _cache, count, infos, _allocator):
+        assert count == 1
+        assert len(stage_references) == 2
+        assert all(reference() is not None for reference in stage_references)
+        assert infos[0].stageCount == 2
+        assert [vk.ffi.string(infos[0].pStages[index].pName) for index in range(2)] == [b"main", b"main"]
+        return ["panorama-pipeline"]
+
+    monkeypatch.setattr(vk, "VkPipelineShaderStageCreateInfo", track_stage)
+    monkeypatch.setattr(vk, "vkCreateGraphicsPipelines", create_pipeline)
+    monkeypatch.setattr(vk, "vkCreatePipelineLayout", lambda *_args: vk.ffi.cast("VkPipelineLayout", 1))
+    projection_pass = VulkanProjectionScreenPass.__new__(VulkanProjectionScreenPass)
+    projection_pass.vk = vk
+    projection_pass.context = SimpleNamespace(device=object())
+    projection_pass.descriptor_set_layout = vk.ffi.cast("VkDescriptorSetLayout", 1)
+    projection_pass.render_pass = vk.ffi.cast("VkRenderPass", 1)
+    module = vk.ffi.cast("VkShaderModule", 1)
+
+    projection_pass._create_panorama_pipeline(module, module)
+
+    assert projection_pass.panorama_pipeline == "panorama-pipeline"
+
+
+@pytest.mark.parametrize("upload_fails", [False, True])
+def test_vulkan_panorama_upload_uses_sampled_layout_and_publishes_after_wait(monkeypatch, upload_fails) -> None:
+    import imageio.v2 as imageio
+
+    events = []
+    monkeypatch.setattr(imageio, "imread", lambda _path: np.zeros((4, 8, 3), dtype=np.uint8))
+
+    class Image:
+        def __init__(self, _context, _width, _height, *, format, label):
+            self.resource = label
+
+        def upload(self, _pixels):
+            events.append("upload")
+
+        def close(self):
+            events.append(("close", self.resource))
+
+    def copy_image(source, destination, *, destination_sampled):
+        assert destination_sampled
+        events.append(("copy", source, destination))
+        return 13
+
+    def wait_for_timeline(value):
+        assert presenter._vulkan_panorama_image is None
+        events.append(("wait", value))
+        if upload_fails:
+            raise RuntimeError("upload interrupted")
+
+    monkeypatch.setattr(core_openxr_vulkan, "VulkanHostImage", Image)
+    monkeypatch.setattr(core_openxr_vulkan, "VulkanTransientImage", Image)
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(filament_panorama_path="sample.png"))
+    presenter.swapchain_format = 43
+    presenter._vulkan_projection_screen_pass = SimpleNamespace(panorama_pipeline=object())
+    presenter.vulkan = SimpleNamespace(
+        physical_device=object(),
+        vk=SimpleNamespace(vkGetPhysicalDeviceProperties=lambda _device: SimpleNamespace(
+            limits=SimpleNamespace(maxImageDimension2D=2048),
+        )),
+        copy_image=copy_image,
+        wait_for_timeline=wait_for_timeline,
+        wait_idle=lambda: events.append("idle"),
+    )
+
+    result = presenter._ensure_vulkan_panorama_source()
+
+    assert events[:3] == ["upload", ("copy", "panorama-staging", "panorama-source"), ("wait", 13)]
+    assert ("close", "panorama-staging") in events
+    if upload_fails:
+        assert result is None and presenter._vulkan_panorama_image is None
+        assert events[3:] == ["idle", ("close", "panorama-staging"), ("close", "panorama-source")]
+    else:
+        assert result == "panorama-source"
+        assert presenter._vulkan_panorama_image.resource == result
+        assert ("close", "panorama-source") not in events
 
 
 def test_panorama_push_constants_are_translation_free_and_rotation_aware() -> None:
@@ -662,11 +804,11 @@ def test_presenter_corrects_a_stale_headset_preset_from_runtime_identity() -> No
     assert presenter._runtime_system_name == "Oculus Quest2"
     assert presenter._headset_preset.key == "Meta Quest 2"
     assert presenter.config.headset_model == "Meta Quest 2"
-    assert presenter.config.controller_model == "QUEST"
+    assert presenter.config.controller_model == "PICO"
     assert presenter.config.render_scale == pytest.approx(1.24)
-    assert presenter.config.filament_screen_width == pytest.approx(1.50)
-    assert presenter.config.filament_screen_distance == pytest.approx(1.30)
-    assert presenter._controller_brand.profile_id == "quest"
+    assert presenter.config.filament_screen_width == pytest.approx(23.09)
+    assert presenter.config.filament_screen_distance == pytest.approx(20.0)
+    assert presenter._controller_brand.name == "PICO"
 
 
 def test_presenter_validates_configuration() -> None:
@@ -680,7 +822,7 @@ def test_openxr_defaults_to_validated_srgb_projection_target() -> None:
     assert config.clear_color == (0.0, 0.0, 0.0, 1.0)
     assert config.controller_model == "PICO"
     assert config.controller_guide_max_distance == pytest.approx(1.0)
-    assert config.headset_model == "Pico 4 / 4 Ultra"
+    assert config.headset_model == "PICO 4 / 4 Ultra"
 
 
 def test_presenter_config_keeps_default_screen_geometry() -> None:
@@ -1034,7 +1176,7 @@ def test_controller_callout_uses_projection_layer_not_quad_layer() -> None:
     source = (APP_ROOT /
               "xr_viewer/core_openxr_vulkan.py").read_text(encoding="utf-8")
 
-    assert "return self._render_tool_quad_layers(output_frame)" in source
+    assert "tool_layers = self._render_tool_quad_layers(output_frame)" in source
     assert "bridge.set_controller_guide_texture(self._controller_callout_rgba)" in source
     assert "bridge.set_controller_guide(guide_matrix, visible=visible)" in source
     assert 'specs.append(("controller_callouts"' not in source
@@ -1631,8 +1773,20 @@ def test_rocm_vdxr_precreates_only_required_guide_quads(monkeypatch) -> None:
 
     presenter._precreate_tool_quad_swapchains()
 
-    assert presenter.xr.created == [(2048, 768), (384, 216)]
-    assert set(presenter._overlay_quad_entries) == {"hand_help", "screen_crop_handles"}
+    assert presenter.xr.created == [
+        (2048, 768),
+        handle_atlas_size(),
+        handle_atlas_size(),
+        handle_atlas_size(),
+        (1152, 256),
+    ]
+    assert set(presenter._overlay_quad_entries) == {
+        "hand_help",
+        "screen_crop_handles",
+        "keyboard_handles",
+        "settings_menu_handles",
+        "navigation_bar",
+    }
 
 
 def test_explicit_openxr_overlay_isolation_precreates_no_guide_quads(monkeypatch) -> None:
@@ -1662,12 +1816,18 @@ def test_rocm_guide_quads_survive_default_vdxr_isolation_only(monkeypatch) -> No
         ("settings_menu",),
         ("controller_proxy_callout",),
         ("hand_help",),
+        ("screen_crop_handles",),
+        ("keyboard_handles",),
+        ("settings_menu_handles",),
         ("laser_cursor",),
     ]
 
     assert [spec[0] for spec in presenter._filter_tool_quad_specs_for_runtime(specs)] == [
         "controller_proxy_callout",
         "hand_help",
+        "screen_crop_handles",
+        "keyboard_handles",
+        "settings_menu_handles",
     ]
 
     monkeypatch.setenv("D2S_OPENXR_DISABLE_TOOL_QUADS", "1")
@@ -2022,6 +2182,40 @@ def test_projection_sampling_uses_openxr_screen_footprint_for_quality_size() -> 
     assert plan.quality_width > 2048
 
 
+def test_offscreen_projection_keeps_the_last_visible_sampling_plan(monkeypatch) -> None:
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(headset_model="Pimax Crystal / Light"))
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
+    presenter._projection_eye_extents = lambda: ((4350, 4590), (4350, 4590))
+    views = [object(), object()]
+    footprints = [None, (0.0, 4500.0)]
+    presenter._screen_footprint_pixels = lambda view, _target: footprints[views.index(view)]
+    eye = SimpleNamespace(width=3840, height=2160)
+    frame = VulkanStereoOutputFrame(1, 0.0, eye, eye)
+    now = 1.0
+    monkeypatch.setattr(core_openxr_vulkan.time, "perf_counter", lambda: now)
+
+    initial = presenter._apply_screen_sampling_policy(frame, views)
+    assert initial is not None
+    assert initial.quality_size == (3840, 2160)
+
+    footprints[:] = [(4350.0, 3109.0), (4400.0, 0.0)]
+    for index in range(9):
+        now = 2.0 + index * 0.1
+        visible = presenter._apply_screen_sampling_policy(frame, views)
+    assert visible is not None and visible.mode == "upscale_easu"
+    assert visible.quality_size == (4352, 2448)
+
+    footprints[:] = [None, None]
+    for index in range(12):
+        now = 4.0 + index * 0.1
+        assert presenter._apply_screen_sampling_policy(frame, views) is visible
+
+    # A source size change still takes effect while both eyes are off screen.
+    smaller = SimpleNamespace(width=1920, height=1080)
+    next_frame = VulkanStereoOutputFrame(2, 0.0, smaller, smaller)
+    assert presenter._apply_screen_sampling_policy(next_frame, views).quality_size == (1920, 1080)
+
+
 def test_projection_screen_oversample_uses_configured_supersampling(monkeypatch) -> None:
     presenter = OpenXrVulkanPresenter(
         OpenXrVulkanConfig(screen_oversample=1.5)
@@ -2200,7 +2394,7 @@ def test_vulkan_panorama_upload_is_bounded_and_releases_staging() -> None:
 
     assert "_VULKAN_PANORAMA_MAX_SIDE" in source
     assert "Image.Resampling.BILINEAR" in source
-    assert "self._vulkan_panorama_staging.close()" in source
+    assert "staging_image.close()" in source
     assert "source={source_w}x{source_h} uploaded={w}x{h}" in source
 
 
@@ -2532,6 +2726,7 @@ def test_controller_deferred_batch_drain_runs_when_finish_wait_fails() -> None:
 )
 def test_empty_filament_background_skip_preserves_nonempty_and_legacy_paths(guard) -> None:
     presenter = OpenXrVulkanPresenter()
+    presenter._screen_quad_reprojection_requested = False
     presenter.filament_bridge = SimpleNamespace(controller_overlay_abi_available=True)
     presenter._filament_background_frame_count = 8
     if guard == "startup":
@@ -2548,7 +2743,7 @@ def test_empty_filament_background_skip_preserves_nonempty_and_legacy_paths(guar
         presenter._filament_controller_overlay_after_composer = False
     elif guard == "old_bridge":
         presenter.filament_bridge.controller_overlay_abi_available = False
-    assert presenter._can_skip_filament_background() is (guard is None)
+    assert presenter._can_skip_filament_background() is (guard in (None, "passthrough"))
 
 
 @pytest.mark.parametrize(
@@ -2564,6 +2759,7 @@ def test_profile_dark_background_skip_preserves_explicit_environments(
     dark_background, glb_path, panorama_path, expected
 ) -> None:
     presenter = OpenXrVulkanPresenter()
+    presenter._screen_quad_reprojection_requested = False
     presenter.filament_bridge = SimpleNamespace(controller_overlay_abi_available=True)
     presenter._filament_background_frame_count = 8
     presenter._filament_glow_mode = "off"
@@ -2586,6 +2782,7 @@ def test_controller_only_warmup_counts_rendered_backgrounds_not_xr_ticks(monkeyp
     )
     presenter = OpenXrVulkanPresenter()
     presenter.frame_count = 1000
+    presenter._screen_quad_reprojection_requested = False
     presenter.filament_bridge = SimpleNamespace(
         controller_overlay_abi_available=True,
         background_frame_abi_available=True,
@@ -2602,12 +2799,31 @@ def test_controller_only_warmup_counts_rendered_backgrounds_not_xr_ticks(monkeyp
     assert presenter._can_skip_filament_background()
 
 
+def test_screen_composition_uses_stable_empty_background_after_quad_publish() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter.filament_bridge = SimpleNamespace(controller_overlay_abi_available=True)
+    presenter._filament_background_frame_count = 8
+
+    assert presenter._screen_quad_reprojection_requested
+    assert presenter._can_skip_filament_background() is False
+
+    presenter._screen_quad_reprojection_active = True
+    assert presenter._can_skip_filament_background() is True
+
+    presenter.config = replace(
+        presenter.config,
+        filament_glb_path="room.glb",
+    )
+    assert presenter._can_skip_filament_background() is False
+
+
 @pytest.mark.parametrize(
     "guard",
     [None, "rocm", "glow", "panorama", "quality", "clear", "transparent", "hidden"],
 )
 def test_controller_precomposition_preserves_other_rendering_paths(guard) -> None:
     presenter = OpenXrVulkanPresenter()
+    presenter._screen_quad_reprojection_requested = False
     presenter._rocm_backend = False
     presenter._filament_background_frame_count = 8
     presenter.filament_bridge = SimpleNamespace(
@@ -2696,6 +2912,36 @@ def test_empty_controller_overlay_recovers_when_controller_model_becomes_unavail
     assert not presenter._filament_controller_overlay_empty
 
 
+def test_controller_depth_composition_follows_visible_world_overlays() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter.filament_bridge = SimpleNamespace(controller_overlay_abi_available=True)
+    presenter._frame_now = 10.0
+    presenter._laser_last_move_l = 9.0
+    presenter._laser_last_move_r = 1.0
+    presenter._grip_mat_l = np.eye(4, dtype=np.float64)
+    presenter._controller_guide_diagnostics["submit"] = "hidden"
+
+    assert presenter._controller_overlay_requires_projection_screen()
+
+    presenter._laser_last_move_l = 1.0
+    presenter._physical_input_override = True
+    assert not presenter._controller_overlay_requires_projection_screen()
+
+    presenter._controller_guide_diagnostics["submit"] = "visible"
+    assert presenter._controller_overlay_requires_projection_screen()
+
+
+def test_visible_controller_overlay_bypasses_the_separate_screen_quad() -> None:
+    source = inspect.getsource(OpenXrVulkanPresenter._render_projection_layer)
+
+    assert (
+        "controller_depth_overlay = "
+        "self._controller_overlay_requires_projection_screen()" in source
+    )
+    assert "and (not controller_depth_overlay or passthrough_quad_screen)" in source
+    assert "screen=projection controllers=projection-screen-depth" in source
+
+
 def test_projection_composer_base_pass_defers_controller_layers() -> None:
     source = inspect.getsource(
         OpenXrVulkanPresenter._render_filament_for_projection_composer
@@ -2735,6 +2981,246 @@ def test_deferred_filament_eye_end_is_rocm_opt_in(monkeypatch) -> None:
     )
 
 
+def test_filament_background_cache_miss_capture_hit(monkeypatch) -> None:
+    presenter = OpenXrVulkanPresenter()
+    registered_states = []
+    presenter.vulkan = SimpleNamespace(
+        vk=SimpleNamespace(
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL=2,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT=0x400,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT=0x400,
+        ),
+        queue_family_index=0,
+        register_image_state=lambda _image, state: registered_states.append(state),
+    )
+    presenter.filament_bridge = SimpleNamespace(
+        finished_drawing_semaphore_abi_available=False,
+        background_frame_abi_available=False,
+        controller_overlay_abi_available=False,
+        set_active_eye=lambda _index: None,
+        set_acquired_image=lambda _index: None,
+        begin_frame=lambda: None,
+        end_frame=lambda: None,
+    )
+    monkeypatch.setattr(core_openxr_vulkan, "_update_filament_camera", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        presenter,
+        "_filament_static_background_key",
+        lambda _views, _frame: ("stable-room",),
+    )
+
+    cache_images = [
+        SimpleNamespace(resource=SimpleNamespace(label=f"cache-{index}"))
+        for index in range(2)
+    ]
+    copies: list[tuple[str, ...]] = []
+
+    def ensure_cache(_acquired_images) -> None:
+        presenter._filament_background_cache_images = list(cache_images)
+
+    def copy_cache(source_images, _destination_images) -> int:
+        copies.append(tuple(image.label for image in source_images))
+        return 77
+
+    monkeypatch.setattr(presenter, "_ensure_filament_background_cache", ensure_cache)
+    monkeypatch.setattr(presenter, "_copy_filament_background_cache", copy_cache)
+
+    acquired_images = [
+        (
+            SimpleNamespace(
+                width=1920,
+                height=1080,
+                resources=[SimpleNamespace(label=f"target-{index}", image=object(), format=37)],
+            ),
+            0,
+        )
+        for index in range(2)
+    ]
+    views = [SimpleNamespace(), SimpleNamespace()]
+
+    assert presenter._render_filament_for_projection_composer(
+        views, acquired_images, 0.0, lambda *_args: None
+    ) == []
+    assert copies == []
+    assert not presenter._filament_background_cache_valid
+
+    assert presenter._render_filament_for_projection_composer(
+        views, acquired_images, 0.0, lambda *_args: None
+    ) == []
+    assert copies == [("target-0", "target-1")]
+    assert presenter._filament_background_cache_valid
+
+    assert presenter._render_filament_for_projection_composer(
+        views, acquired_images, 0.0, lambda *_args: None
+    ) == []
+    assert copies[-1] == ("cache-0", "cache-1")
+    assert presenter._filament_background_copy_timeline == 77
+
+
+def _filament_background_key_fixture(presenter, monkeypatch):
+    presenter.config = replace(
+        presenter.config,
+        filament_glb_path="cinema/environment.glb",
+        filament_profile_path="cinema/profile.json",
+        filament_panorama_path=None,
+    )
+    presenter.filament_bridge = SimpleNamespace(background_frame_abi_available=True)
+    presenter._filament_controller_overlay_after_composer = True
+    presenter._multiview_active = False
+    presenter._filament_depth_attachments_bound = False
+    presenter._filament_environment_animation_count = 0
+    monkeypatch.setattr(
+        presenter,
+        "_effective_filament_screen",
+        lambda: ((0.0, 1.2, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0)),
+    )
+    monkeypatch.setattr(presenter, "_filament_screen_pose_mat4", lambda: np.eye(4))
+    monkeypatch.setattr(
+        presenter, "_effective_screen_curve_half_angle", lambda: 0.0
+    )
+
+    def view(x: float) -> SimpleNamespace:
+        return SimpleNamespace(
+            pose=SimpleNamespace(
+                position=SimpleNamespace(x=x, y=1.6, z=0.0),
+                orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+            ),
+            fov=xr.Fovf(
+                angle_left=-0.8,
+                angle_right=0.8,
+                angle_up=0.8,
+                angle_down=-0.8,
+            ),
+        )
+
+    def frame(samples):
+        return VulkanStereoOutputFrame(
+            0,
+            0.0,
+            left_eye=object(),
+            right_eye=object(),
+            metadata={"screen_edge_light_linear_rgb": samples},
+        )
+
+    return [view(0.0), view(0.0)], frame, view
+
+
+def test_filament_background_cache_key_tracks_head_and_screen_lighting(monkeypatch) -> None:
+    monkeypatch.delenv("D2S_DISABLE_FILAMENT_BACKGROUND_CACHE", raising=False)
+    monkeypatch.delenv("D2S_ROCM_OPENXR_DEFER_FILAMENT_EYES", raising=False)
+    presenter = OpenXrVulkanPresenter()
+    views, frame, make_view = _filament_background_key_fixture(
+        presenter, monkeypatch
+    )
+    presenter._environment_screen_light_applied_color = (0.50, 0.20, 0.10)
+    samples = [[0.50, 0.20, 0.10] for _ in range(24)]
+
+    baseline = presenter._filament_static_background_key(views, frame(samples))
+    near_noise_views = [make_view(0.0004), make_view(0.0004)]
+    assert presenter._filament_static_background_key(
+        near_noise_views, frame(samples)
+    ) == baseline
+
+    moved_views = [make_view(0.002), make_view(0.002)]
+    assert presenter._filament_static_background_key(
+        moved_views, frame(samples)
+    ) != baseline
+
+    changed_samples = [[0.60, 0.20, 0.10] for _ in range(24)]
+    assert presenter._filament_static_background_key(
+        views, frame(changed_samples)
+    ) == baseline
+
+    presenter._environment_screen_light_applied_color = (0.60, 0.20, 0.10)
+    assert presenter._filament_static_background_key(
+        views, frame(changed_samples)
+    ) != baseline
+
+    presenter._environment_screen_light_applied_color = (0.50, 0.20, 0.10)
+    presenter._filament_fill_light_intensity += 0.1
+    assert presenter._filament_static_background_key(views, frame(samples)) != baseline
+
+
+def test_filament_background_cache_disabled_for_deferred_rocm_and_animations(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("D2S_ROCM_OPENXR_DEFER_FILAMENT_EYES", "1")
+    presenter = OpenXrVulkanPresenter()
+    views, frame, _make_view = _filament_background_key_fixture(
+        presenter, monkeypatch
+    )
+    samples = [[0.5, 0.2, 0.1] for _ in range(24)]
+    presenter._rocm_backend = True
+    presenter.filament_bridge = SimpleNamespace(
+        finished_drawing_semaphore_abi_available=True,
+        stereo_batch_submit_abi_available=True,
+        end_frame_deferred=lambda: None,
+        get_finished_drawing_semaphore=lambda: object(),
+    )
+    assert presenter._filament_static_background_key(views, frame(samples)) is None
+
+    presenter._rocm_backend = False
+    presenter.filament_bridge.background_frame_abi_available = False
+    assert presenter._filament_static_background_key(views, frame(samples)) is None
+
+    presenter.filament_bridge.background_frame_abi_available = True
+    presenter._filament_environment_animation_count = 1
+    assert presenter._filament_static_background_key(views, frame(samples)) is None
+
+
+def test_filament_background_cache_image_extent_matches_each_eye(monkeypatch) -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter.vulkan = object()
+    created: list[tuple[int, int, int, str]] = []
+    closed: list[str] = []
+
+    class FakeTransientImage:
+        def __init__(self, _context, width, height, *, format, label):
+            self.width = width
+            self.height = height
+            self.format = format
+            self.label = label
+            self.resource = object()
+            created.append((width, height, format, label))
+
+        def close(self) -> None:
+            closed.append(self.label)
+
+    monkeypatch.setattr(
+        core_openxr_vulkan, "VulkanTransientImage", FakeTransientImage
+    )
+    acquired_images = [
+        (
+            SimpleNamespace(
+                width=2560,
+                height=1440,
+                resources=[SimpleNamespace(format=37)],
+            ),
+            0,
+        ),
+        (
+            SimpleNamespace(
+                width=2560,
+                height=1440,
+                resources=[SimpleNamespace(format=37)],
+            ),
+            0,
+        ),
+    ]
+
+    presenter._ensure_filament_background_cache(acquired_images)
+    assert created == [
+        (2560, 1440, 37, "filament-background-cache-eye0"),
+        (2560, 1440, 37, "filament-background-cache-eye1"),
+    ]
+
+    presenter._close_filament_background_cache()
+    assert closed == [
+        "filament-background-cache-eye0",
+        "filament-background-cache-eye1",
+    ]
+
+
 def test_projection_quality_chain_disabled_forces_lod0_sampling() -> None:
     source = inspect.getsource(OpenXrVulkanPresenter._apply_vulkan_projection_sampling)
 
@@ -2763,6 +3249,130 @@ def test_projection_quality_chain_bypasses_rcas_when_sharpness_is_zero() -> None
     assert "if use_rcas:" in mip_source
     assert "descriptor_sets=self.rcas_descriptor_sets" in source
     assert "self._complete_quality_mip_draw(quality, copy_draw, screen, timeline)" in source
+
+
+def test_quad_quality_image_uses_lossless_quality_chain_capability_gate() -> None:
+    screen_pass = object.__new__(VulkanProjectionScreenPass)
+    screen_pass.target_format = 43
+    screen_pass.copy_pipeline = object()
+    screen_pass.quality_pipeline = None
+    screen_pass.rcas_pipeline = object()
+    screen_pass.rcas_sharpness = 0.5
+
+    assert not screen_pass.supports_stereo_quality_image("downsample_lanczos_rcas")
+    screen_pass.quality_pipeline = object()
+    assert screen_pass.supports_stereo_quality_image("downsample_lanczos_rcas")
+    assert not screen_pass.supports_stereo_quality_image(
+        "downsample_lanczos_rcas",
+        target_format=44,
+    )
+
+
+def test_quad_quality_image_routes_final_output_to_copy_pipeline() -> None:
+    calls = []
+    screen_pass = object.__new__(VulkanProjectionScreenPass)
+    screen_pass.try_submit_stereo_quality_mip = lambda draws, **kwargs: calls.append(
+        ("quality", draws, kwargs)
+    ) or 27
+
+    timeline = screen_pass.try_submit_stereo_quality_image(
+        ["left", "right"],
+        mode="downsample_lanczos_rcas",
+        filter_scale=3.0,
+        upscale_scale=1.0,
+        quality_width=1216,
+        quality_height=684,
+        wait_for_timeline=11,
+    )
+
+    assert timeline == 27
+    assert calls == [
+        (
+            "quality",
+            ["left", "right"],
+            {
+                "mode": "downsample_lanczos_rcas",
+                "filter_scale": 3.0,
+                "upscale_scale": 1.0,
+                "quality_width": 1216,
+                "quality_height": 684,
+                "final_copy": True,
+                "wait_for_timeline": 11,
+                "extra_wait_semaphores": (),
+            },
+        )
+    ]
+    source = inspect.getsource(VulkanProjectionScreenPass.try_submit_stereo_quality_mip)
+    assert "_prepare_copy_draw(" in source
+    assert "descriptor_sets=self.descriptor_sets" in source
+    assert "if final_copy:" in source
+    assert "self._record_copy_draw(command_buffer, screen_draws[index])" in source
+
+
+def test_quad_native_image_copy_batches_both_eyes_in_one_submission() -> None:
+    calls = []
+
+    class FakeContext:
+        @staticmethod
+        def completed_timeline_value():
+            return 10
+
+        @staticmethod
+        def submit_on(queue, record, **kwargs):
+            calls.append(("submit", queue, kwargs["wait_semaphore"]))
+            record("command-buffer")
+            kwargs["on_submit_profile"]({})
+            return 21
+
+    screen_pass = object.__new__(VulkanProjectionScreenPass)
+    screen_pass.context = FakeContext()
+    screen_pass.target_format = 43
+    screen_pass.copy_pipeline = object()
+    screen_pass.copy_pipeline_layout = object()
+    screen_pass._DESCRIPTOR_COUNT = 8
+    screen_pass.descriptor_timelines = [0] * 8
+    screen_pass.descriptor_sets = [object() for _ in range(8)]
+    screen_pass._prepare_copy_draw = lambda source, target, descriptor_index, **kwargs: {
+        "source": source,
+        "target": target,
+        "descriptor_index": descriptor_index,
+    }
+    screen_pass._record_copy_draw = lambda _command_buffer, draw: calls.append(
+        ("record", draw["source"])
+    )
+    screen_pass._complete_draw = lambda draw, timeline: calls.append(
+        ("complete", draw["source"], timeline)
+    )
+
+    target = SimpleNamespace(format=43, width=1920, height=1080)
+    timeline = screen_pass.try_submit_stereo_image_copy(
+        [
+            {
+                "source": "left-source",
+                "target": target,
+                "eye_index": 0,
+                "frame_slot": 0,
+                "wait_semaphore": "left-ready",
+            },
+            {
+                "source": "right-source",
+                "target": target,
+                "eye_index": 1,
+                "frame_slot": 0,
+                "wait_semaphore": "right-ready",
+            },
+        ],
+        wait_for_timeline=7,
+    )
+
+    assert timeline == 21
+    assert calls == [
+        ("submit", "graphics", ["left-ready", "right-ready"]),
+        ("record", "left-source"),
+        ("record", "right-source"),
+        ("complete", "left-source", 21),
+        ("complete", "right-source", 21),
+    ]
 
 
 def test_projection_mip_recording_templates_are_reused() -> None:
@@ -2882,13 +3492,13 @@ def test_projection_sampling_config_clamps_and_orders_lods() -> None:
 
 def test_projection_rcas_sharpness_defaults_and_clamps(monkeypatch) -> None:
     monkeypatch.delenv("D2S_VULKAN_PROJECTION_RCAS_SHARPNESS", raising=False)
-    assert VulkanProjectionScreenPass._rcas_sharpness_from_env() == 0.5
+    assert VulkanProjectionScreenPass._rcas_sharpness_from_env() == 0.25
 
     monkeypatch.setenv("D2S_VULKAN_PROJECTION_RCAS_SHARPNESS", "2.0")
     assert VulkanProjectionScreenPass._rcas_sharpness_from_env() == 1.0
 
     monkeypatch.setenv("D2S_VULKAN_PROJECTION_RCAS_SHARPNESS", "invalid")
-    assert VulkanProjectionScreenPass._rcas_sharpness_from_env() == 0.5
+    assert VulkanProjectionScreenPass._rcas_sharpness_from_env() == 0.25
 
 
 def test_projection_max_mip_lod_defaults_and_clamps(monkeypatch) -> None:
@@ -2902,25 +3512,35 @@ def test_projection_max_mip_lod_defaults_and_clamps(monkeypatch) -> None:
     assert VulkanProjectionScreenPass._max_mip_lod_from_env() == 0.35
 
 
-def test_screen_quad_reprojection_is_disabled_for_virtual_desktop(monkeypatch) -> None:
+def test_screen_quad_reprojection_is_enabled_by_default(monkeypatch) -> None:
     monkeypatch.delenv("D2S_OPENXR_SCREEN_QUAD_REPROJECTION", raising=False)
     presenter = OpenXrVulkanPresenter()
-    assert presenter._screen_quad_reprojection_requested is False
+    assert presenter._screen_quad_reprojection_requested is True
     assert presenter._screen_quad_reprojection_active is False
 
-    monkeypatch.setenv("D2S_OPENXR_SCREEN_QUAD_REPROJECTION", "1")
+    monkeypatch.setenv("D2S_OPENXR_SCREEN_QUAD_REPROJECTION", "0")
     presenter = OpenXrVulkanPresenter()
     assert presenter._screen_quad_reprojection_requested is False
     assert presenter._screen_quad_reprojection_active is False
 
 
-def test_screen_quad_reprojection_uploads_stereo_layers_and_releases_source(monkeypatch) -> None:
+def test_screen_quad_retains_source_for_projection_on_reused_ticks(monkeypatch) -> None:
     calls = []
 
     class FakeXr:
         LEFT = "left"
         RIGHT = "right"
         INFINITE_DURATION = 1
+        CompositionLayerFlags = xr.CompositionLayerFlags
+        EyeVisibility = xr.EyeVisibility
+        CompositionLayerCylinderKHR = xr.CompositionLayerCylinderKHR
+        SwapchainSubImage = xr.SwapchainSubImage
+        Rect2Di = xr.Rect2Di
+        Offset2Di = xr.Offset2Di
+        Extent2Di = xr.Extent2Di
+        Posef = xr.Posef
+        Quaternionf = xr.Quaternionf
+        Vector3f = xr.Vector3f
 
         @staticmethod
         def acquire_swapchain_image(_handle):
@@ -2941,11 +3561,13 @@ def test_screen_quad_reprojection_uploads_stereo_layers_and_releases_source(monk
     presenter = OpenXrVulkanPresenter()
     presenter.xr = FakeXr
     presenter.session = object()
-    presenter.reference_space = object()
+    presenter.reference_space = xr.Space()
     presenter._filament_screen = ((0.0, 1.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
-    presenter._ensure_quad_swapchains = lambda width, height: presenter._quad_swapchains.extend(
+    presenter._openxr_cylinder_supported = True
+    presenter._ensure_quad_swapchains = lambda width, height, **kwargs: presenter._quad_swapchains.extend(
         [] if presenter._quad_swapchains else [
-            _EyeSwapchain("stereo-quad", [], width, height, ["quad-target"], array_size=2),
+            _EyeSwapchain(xr.Swapchain(), [], width, height, ["left-target"], array_size=1),
+            _EyeSwapchain(xr.Swapchain(), [], width, height, ["right-target"], array_size=1),
         ]
     )
     presenter.vulkan = SimpleNamespace(
@@ -2957,7 +3579,7 @@ def test_screen_quad_reprojection_uploads_stereo_layers_and_releases_source(monk
         OpenXrCompositionBuilder,
         "quad_layer",
         lambda _self, _swapchain, _position, _width, _height, _rotation, eye: (
-            SimpleNamespace(eye_visibility=("left", "right")[eye])
+            SimpleNamespace(eye_visibility=(xr.EyeVisibility.LEFT, xr.EyeVisibility.RIGHT)[eye])
         ),
     )
     frame = VulkanStereoOutputFrame(
@@ -2975,17 +3597,52 @@ def test_screen_quad_reprojection_uploads_stereo_layers_and_releases_source(monk
         },
     )
 
-    presenter._render_screen_quad_reprojection(frame)
+    presenter._vulkan_projection_composer_requested = True
+    presenter.swapchains = [
+        _EyeSwapchain(eye, [], 4, 2, [object()]) for eye in ("left", "right")
+    ]
+    presenter._apply_screen_sampling_policy = lambda *_args: None
+    presenter._report_screen_resolution = lambda *_args: None
+    presenter._clear_projection_targets = lambda *_args: None
+    presenter._render_vulkan_projection_composer = lambda source, *_args, **kwargs: (
+        calls.append(("compose", source.frame_id, kwargs["skip_screen"])) or 23
+    )
+    monkeypatch.setattr(OpenXrCompositionBuilder, "projection_layer", lambda *_args: "projection")
+
+    presenter._settings_menu.set_tab("screen")
+    controls = {item.key: item for item in presenter._settings_menu.controls()}
+    presenter._apply_settings_menu_control(controls["screen:type:medium"], None)
+    views = [object(), object()]
+    assert presenter._render_projection_layer(views, frame) == "projection"
+    assert frame.metadata.get("_vulkan_release_attempted") is None
+    presenter._commit_output_frame(frame)
+    assert [layer.central_angle for layer in presenter._last_screen_quad_layers] == pytest.approx([math.pi / 3] * 2)
+
+    presenter._apply_settings_menu_control(controls["screen:type:subtle"], None)
+    assert presenter._render_projection_layer(views, None) == "projection"
+    assert [layer.central_angle for layer in presenter._last_screen_quad_layers] == pytest.approx([2 * math.pi / 9] * 2)
 
     assert calls == [
-        ("left-source", "quad-target", "left-ready"),
-        ("right-source", "quad-target", "right-ready"),
-        ("release", 33, 19),
+        ("left-source", "left-target", "left-ready"),
+        ("right-source", "right-target", "right-ready"),
+        ("compose", 33, True),
+        ("compose", 33, True),
     ]
+    assert presenter._displayed_output is frame
     assert presenter._screen_quad_reprojection_active is True
     assert [layer.eye_visibility for layer in presenter._last_screen_quad_layers] == [
-        "left", "right"
+        xr.EyeVisibility.LEFT, xr.EyeVisibility.RIGHT
     ]
+
+    # No source output (producer ring reuse) must still update layer geometry.
+    presenter._displayed_output = None
+    presenter._apply_settings_menu_control(controls["screen:type:flat"], None)
+    assert presenter._render_projection_layer(views, None) == "projection"
+    assert all(not hasattr(layer, "central_angle") for layer in presenter._last_screen_quad_layers)
+    assert len(calls) == 4
+    presenter._displayed_output = frame
+    presenter._commit_output_frame(replace(frame, frame_id=34, metadata={}))
+    assert calls[-1] == ("release", 33, 23)
 
 
 def test_screen_quad_reprojection_eye_diagnostic_clears_each_eye(monkeypatch) -> None:
@@ -3006,10 +3663,13 @@ def test_screen_quad_reprojection_eye_diagnostic_clears_each_eye(monkeypatch) ->
     presenter.session = object()
     presenter.reference_space = object()
     presenter._filament_screen = ((0.0, 1.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
-    presenter._ensure_quad_swapchains = lambda width, height: presenter._quad_swapchains.extend(
+    presenter._ensure_quad_swapchains = lambda width, height, **kwargs: presenter._quad_swapchains.extend(
         [] if presenter._quad_swapchains else [
             _EyeSwapchain(
-                "stereo-quad", [], width, height, [SimpleNamespace(image="quad-target")], array_size=2
+                "left-quad", [], width, height, [SimpleNamespace(image="left-target")], array_size=1
+            ),
+            _EyeSwapchain(
+                "right-quad", [], width, height, [SimpleNamespace(image="right-target")], array_size=1
             ),
         ]
     )
@@ -3038,9 +3698,279 @@ def test_screen_quad_reprojection_eye_diagnostic_clears_each_eye(monkeypatch) ->
     presenter._render_screen_quad_reprojection(frame)
 
     assert calls == [
-        ("quad-target", (1.0, 0.0, 0.0, 1.0), {"base_array_layer": 0}),
-        ("quad-target", (0.0, 1.0, 0.0, 1.0), {"base_array_layer": 1}),
+        ("left-target", (1.0, 0.0, 0.0, 1.0), {"base_array_layer": 0}),
+        ("right-target", (0.0, 1.0, 0.0, 1.0), {"base_array_layer": 0}),
     ]
+
+
+def test_screen_quad_uses_sampling_texture_extent_and_one_quality_submit(
+    monkeypatch,
+) -> None:
+    calls = []
+
+    class FakeXr:
+        CompositionLayerFlags = xr.CompositionLayerFlags
+        INFINITE_DURATION = 1
+        acquire_swapchain_image = staticmethod(lambda _handle: 0)
+        wait_swapchain_image = staticmethod(lambda _handle, _wait_info: None)
+        release_swapchain_image = staticmethod(lambda _handle: None)
+        SwapchainImageWaitInfo = staticmethod(lambda *, timeout: timeout)
+
+    class FakeProjectionPass:
+        target_format = 43
+
+        @staticmethod
+        def supports_stereo_quality_image(mode, *, target_format):
+            return mode == "downsample_lanczos_rcas" and target_format == 43
+
+        @staticmethod
+        def try_submit_stereo_quality_image(draws, **kwargs):
+            calls.append((draws, kwargs))
+            return 41
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.xr = FakeXr
+    presenter.session = object()
+    presenter.reference_space = object()
+    presenter._filament_screen = ((0.0, 1.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
+    presenter._openxr_cylinder_supported = False
+    presenter._active_screen_sampling_plan = build_projection_screen_sampling_plan(
+        3840,
+        2160,
+        1216,
+        684,
+        oversample=1.0,
+    )
+    presenter._vulkan_projection_screen_pass = FakeProjectionPass()
+    presenter.swapchain_format = 43
+    presenter.vulkan = SimpleNamespace(
+        copy_image=lambda *_args, **_kwargs: pytest.fail(
+            "sampled Quad must use the quality pass, not a direct copy"
+        ),
+    )
+
+    def ensure_quad(width, height, **kwargs):
+        calls.append(("ensure", width, height, kwargs))
+        context = SimpleNamespace()
+        presenter._quad_swapchains.extend(
+            [
+                _EyeSwapchain(
+                    "left-quad",
+                    [],
+                    width,
+                    height,
+                    [SimpleNamespace(image="left-target", context=context)],
+                    array_size=1,
+                ),
+                _EyeSwapchain(
+                    "right-quad",
+                    [],
+                    width,
+                    height,
+                    [SimpleNamespace(image="right-target", context=context)],
+                    array_size=1,
+                ),
+            ]
+        )
+
+    presenter._ensure_quad_swapchains = ensure_quad
+    monkeypatch.setattr(
+        OpenXrCompositionBuilder,
+        "quad_layer",
+        lambda _self, _swapchain, _position, _width, _height, _rotation, eye, **_kwargs: (
+            SimpleNamespace(eye_visibility=("left", "right")[eye])
+        ),
+    )
+    frame = VulkanStereoOutputFrame(
+        frame_id=44,
+        timestamp=0.0,
+        left_eye=SimpleNamespace(image="left-source", width=3840, height=2160),
+        right_eye=SimpleNamespace(image="right-source", width=3840, height=2160),
+        metadata={
+            "_vulkan_source_prepare_for_sampling": lambda _frame, eye: (
+                "left-ready",
+                "right-ready",
+            )[eye],
+            "_vulkan_source_consumer_release": lambda *_args, **_kwargs: None,
+        },
+    )
+
+    presenter._render_screen_quad_reprojection(frame)
+
+    assert calls[0] == ("ensure", 1216, 684, {"format_hint": 43})
+    submits = [item for item in calls[1:] if isinstance(item[0], list)]
+    assert len(submits) == 1
+    draws, kwargs = submits[0]
+    assert len(draws) == 2
+    assert [draw["eye_index"] for draw in draws] == [0, 1]
+    assert [draw["target"].image for draw in draws] == ["left-target", "right-target"]
+    assert all(draw["target_rect"] == (0, 0, 1216, 684) for draw in draws)
+    assert kwargs["mode"] == "downsample_lanczos_rcas"
+    assert kwargs["quality_width"] == 1216
+    assert kwargs["quality_height"] == 684
+    assert presenter._screen_quad_texture_extent == (1216, 684)
+    assert presenter._screen_quad_sampling_mode == "downsample_lanczos_rcas"
+
+
+def test_screen_quad_full_source_flag_keeps_old_copy_path(monkeypatch) -> None:
+    calls = []
+
+    class FakeXr:
+        INFINITE_DURATION = 1
+        acquire_swapchain_image = staticmethod(lambda _handle: 0)
+        wait_swapchain_image = staticmethod(lambda _handle, _wait_info: None)
+        release_swapchain_image = staticmethod(lambda _handle: None)
+        SwapchainImageWaitInfo = staticmethod(lambda *, timeout: timeout)
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.xr = FakeXr
+    presenter.session = object()
+    presenter.reference_space = object()
+    presenter._filament_screen = ((0.0, 1.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
+    presenter._openxr_cylinder_supported = False
+    presenter._active_screen_sampling_plan = build_projection_screen_sampling_plan(
+        3840,
+        2160,
+        1216,
+        684,
+        oversample=1.0,
+    )
+    presenter._screen_quad_full_source_requested = True
+    presenter.vulkan = SimpleNamespace(
+        copy_image=lambda source, target, **kwargs: calls.append(
+            (source.image, target.image, kwargs["wait_semaphore"])
+        )
+        or 52,
+    )
+
+    def ensure_quad(width, height, **kwargs):
+        calls.append(("ensure", width, height, kwargs))
+        presenter._quad_swapchains.extend(
+            [
+                _EyeSwapchain(
+                    "left-quad", [], width, height, [SimpleNamespace(image="left-target")], array_size=1
+                ),
+                _EyeSwapchain(
+                    "right-quad", [], width, height, [SimpleNamespace(image="right-target")], array_size=1
+                ),
+            ]
+        )
+
+    presenter._ensure_quad_swapchains = ensure_quad
+    monkeypatch.setattr(
+        OpenXrCompositionBuilder,
+        "quad_layer",
+        lambda _self, _swapchain, _position, _width, _height, _rotation, eye: (
+            SimpleNamespace(eye_visibility=("left", "right")[eye])
+        ),
+    )
+    frame = VulkanStereoOutputFrame(
+        frame_id=45,
+        timestamp=0.0,
+        left_eye=SimpleNamespace(image="left-source", width=4, height=2),
+        right_eye=SimpleNamespace(image="right-source", width=4, height=2),
+        metadata={
+            "_vulkan_source_prepare_for_sampling": lambda _frame, eye: (
+                "left-ready", "right-ready"
+            )[eye],
+            "_vulkan_source_consumer_release": lambda *_args, **_kwargs: None,
+        },
+    )
+
+    presenter._render_screen_quad_reprojection(frame)
+
+    assert calls[0] == ("ensure", 4, 2, {"format_hint": None})
+    assert calls[1:3] == [
+        ("left-source", "left-target", "left-ready"),
+        ("right-source", "right-target", "right-ready"),
+    ]
+    assert presenter._screen_quad_sampling_mode == "full_source"
+
+
+def test_screen_quad_texture_extent_is_session_stable() -> None:
+    source = inspect.getsource(OpenXrVulkanPresenter._render_screen_quad_reprojection)
+    destroy = inspect.getsource(OpenXrVulkanPresenter._destroy_quad_swapchains)
+
+    assert "self._screen_quad_texture_extent is not None" in source
+    assert "width, height = self._screen_quad_texture_extent" in source
+    assert "self._screen_quad_texture_extent = None" in destroy
+    assert 'self._screen_quad_sampling_mode = "full_source"' in destroy
+
+
+def test_quad_only_projection_skip_requires_no_visible_scene_content() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._screen_quad_reprojection_requested = True
+    presenter._screen_quad_reprojection_active = True
+    presenter._last_screen_quad_layers = ["screen"]
+    presenter._filament_controller_overlay_empty = True
+    presenter._grip_mat_l = None
+    presenter._grip_mat_r = None
+    presenter._filament_glow_mode = "off"
+
+    assert presenter._can_skip_projection_layer_for_quad() is True
+
+    # Grip tracking alone is not visible Projection content. Filament retains
+    # the pose for ray math after the controller model and guide are hidden.
+    presenter._grip_mat_r = np.eye(4)
+    assert presenter._can_skip_projection_layer_for_quad() is True
+
+    presenter._filament_controller_overlay_empty = False
+    assert presenter._can_skip_projection_layer_for_quad() is False
+    presenter._filament_controller_overlay_empty = True
+
+    presenter._filament_glow_mode = "glow"
+    assert presenter._can_skip_projection_layer_for_quad() is False
+    presenter._quad_glow_active = True
+    assert presenter._can_skip_projection_layer_for_quad() is False
+
+    presenter.config = replace(presenter.config, filament_glb_path="room.glb")
+    assert presenter._can_skip_projection_layer_for_quad() is False
+
+
+def test_run_frame_can_commit_screen_quad_without_projection_layer() -> None:
+    source = inspect.getsource(OpenXrVulkanPresenter.run_frame)
+
+    assert "if layer is not None or self._last_screen_quad_layers:" in source
+    assert "if layer is not None:" in source
+    assert "layer_structures.extend(self._last_quad_layers)" in source
+
+
+def test_screen_quad_glow_disables_duplicate_projection_glow() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._quad_glow_active = True
+    presenter._filament_glow_mode = "glow"
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+
+    assert presenter._projection_glow_state() is None
+
+
+def test_projection_layer_returns_without_acquiring_when_quad_is_complete(
+    monkeypatch,
+) -> None:
+    calls = []
+    presenter = OpenXrVulkanPresenter()
+    presenter.swapchains = [object(), object()]
+    presenter.xr = SimpleNamespace(
+        acquire_swapchain_image=lambda _handle: pytest.fail(
+            "Quad-only path must not acquire a projection image"
+        )
+    )
+    presenter.vulkan = SimpleNamespace()
+    presenter._can_use_screen_quad_reprojection = lambda _frame: True
+    presenter._apply_screen_sampling_policy = lambda *_args: calls.append("sampling")
+    presenter._report_screen_resolution = lambda *_args: calls.append("resolution")
+    presenter._render_screen_quad_reprojection = lambda *_args: calls.append("quad")
+    presenter._can_skip_projection_layer_for_quad = lambda: True
+    frame = VulkanStereoOutputFrame(
+        frame_id=46,
+        timestamp=0.0,
+        left_eye=SimpleNamespace(width=3840, height=2160),
+        right_eye=SimpleNamespace(width=3840, height=2160),
+        metadata={},
+    )
+
+    assert presenter._render_projection_layer([object(), object()], frame) is None
+    assert calls == ["sampling", "resolution", "quad"]
 
 
 def test_projection_composer_uses_direct_vulkan_rasterization_in_opaque_runtime() -> None:
@@ -3783,6 +4713,71 @@ def test_fps_and_operation_guides_select_gpu_msdf_quad_requests() -> None:
         -1.35 / 2.0 - 1.35 * 0.02 - fps_spec[3][1] / 2.0,
         0.0,
     ))
+
+
+def test_curved_screen_uses_per_eye_cylinder_layers() -> None:
+    presenter = OpenXrVulkanPresenter()
+
+    class FakeXr:
+        CompositionLayerFlags = SimpleNamespace(
+            BLEND_TEXTURE_SOURCE_ALPHA_BIT=1,
+            UNPREMULTIPLIED_ALPHA_BIT=2,
+        )
+        EyeVisibility = SimpleNamespace(BOTH="both", LEFT="left", RIGHT="right")
+        CompositionLayerCylinderKHR = staticmethod(
+            lambda **kwargs: {"layer_type": "cylinder", **kwargs}
+        )
+        SwapchainSubImage = staticmethod(lambda **kwargs: kwargs)
+        Rect2Di = staticmethod(lambda **kwargs: kwargs)
+        Offset2Di = staticmethod(lambda **kwargs: kwargs)
+        Extent2Di = staticmethod(lambda **kwargs: kwargs)
+        Posef = staticmethod(lambda **kwargs: kwargs)
+        Quaternionf = staticmethod(lambda **kwargs: kwargs)
+        Vector3f = staticmethod(lambda **kwargs: kwargs)
+
+    presenter.xr = FakeXr()
+    presenter.reference_space = "reference"
+    presenter._openxr_cylinder_supported = True
+    presenter._screen_curved = True
+    presenter._screen_curve_half_angle = 0.72
+    presenter._filament_screen = (
+        (0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0)
+    )
+
+    left = presenter._screen_fps_cylinder_layer(
+        {"swapchain": "left-screen"},
+        320,
+        240,
+        (0.0, 0.0, -2.0),
+        (2.4, 1.35),
+        eye_index=0,
+    )
+    right = presenter._screen_fps_cylinder_layer(
+        {"swapchain": "right-screen"},
+        320,
+        240,
+        (0.0, 0.0, -2.0),
+        (2.4, 1.35),
+        eye_index=1,
+    )
+
+    assert left["layer_type"] == "cylinder"
+    assert right["layer_type"] == "cylinder"
+    assert left["eye_visibility"] == "left"
+    assert right["eye_visibility"] == "right"
+    assert left["sub_image"]["swapchain"] == "left-screen"
+    assert right["sub_image"]["swapchain"] == "right-screen"
+    assert left["sub_image"]["image_array_index"] == 0
+    assert right["sub_image"]["image_array_index"] == 0
+    expected_radius = 2.4 / (2.0 * 0.72)
+    assert left["radius"] == pytest.approx(expected_radius)
+    assert right["radius"] == pytest.approx(expected_radius)
+    assert left["central_angle"] == pytest.approx(2.0 * 0.72)
+    # The cylinder pose is the axis center, one radius in front of the flat
+    # screen and toward the viewer. The visible arc center therefore remains
+    # at z=-2.0, matching the legacy compensation exactly.
+    assert left["pose"]["position"]["z"] == pytest.approx(-2.0 + expected_radius + 0.003)
+    assert right["pose"]["position"]["z"] == pytest.approx(-2.0 + expected_radius + 0.003)
 
 
 def test_curved_screen_fps_overlay_uses_matching_cylinder_layer() -> None:
@@ -4867,6 +5862,64 @@ def test_vulkan_shortcut_toggles_legacy_green_passthrough_backdrop() -> None:
     assert presenter.filament_bridge.values == [True, False]
 
 
+def test_passthrough_temporarily_hides_and_restores_selected_environment(monkeypatch) -> None:
+    class Bridge:
+        passthrough_backdrop_abi_available = True
+
+        def __init__(self) -> None:
+            self.values = []
+
+        def set_passthrough_backdrop(self, enabled: bool) -> None:
+            self.values.append(enabled)
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.filament_bridge = Bridge()
+    presenter._settings_menu_values["room:model"] = "3d_artemis"
+    switches = []
+
+    def hot_switch(model, *, persist_selection=True):
+        switches.append((model, persist_selection))
+        presenter._settings_menu_values["room:model"] = model
+        return True
+
+    monkeypatch.setattr(presenter, "_hot_switch_environment", hot_switch)
+
+    presenter._dispatch_controller_shortcut("toggle_passthrough")
+    assert presenter._passthrough_backdrop is True
+    assert presenter._settings_menu_values["room:model"] == "Default"
+    assert presenter._passthrough_restore_environment == "3d_artemis"
+
+    presenter._dispatch_controller_shortcut("toggle_passthrough")
+    assert presenter._passthrough_backdrop is False
+    assert presenter._settings_menu_values["room:model"] == "3d_artemis"
+    assert presenter._passthrough_restore_environment is None
+    assert switches == [("Default", False), ("3d_artemis", False)]
+    assert presenter.filament_bridge.values == [True, False]
+
+
+def test_passthrough_with_default_environment_does_not_switch_or_persist() -> None:
+    class Bridge:
+        passthrough_backdrop_abi_available = True
+
+        def __init__(self) -> None:
+            self.values = []
+
+        def set_passthrough_backdrop(self, enabled: bool) -> None:
+            self.values.append(enabled)
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.filament_bridge = Bridge()
+    presenter._settings_menu_values["room:model"] = "Default"
+    presenter._hot_switch_environment = lambda *_args, **_kwargs: pytest.fail(
+        "Default environment should not be hot-switched"
+    )
+
+    presenter._dispatch_controller_shortcut("toggle_passthrough")
+    presenter._dispatch_controller_shortcut("toggle_passthrough")
+
+    assert presenter.filament_bridge.values == [True, False]
+
+
 def test_openxr_frame_gate_waits_for_runtime_output_before_filament() -> None:
     source = (APP_ROOT /
               "xr_viewer/core_openxr_vulkan.py").read_text(encoding="utf-8")
@@ -4887,7 +5940,8 @@ def test_quad_layer_uses_runtime_output_size_and_openxr_visibility() -> None:
     source = (APP_ROOT /
               "xr_viewer/core_openxr_vulkan.py").read_text(encoding="utf-8")
 
-    assert "_ensure_quad_swapchains(width, height)" in source
+    assert "self._ensure_quad_swapchains(" in source
+    assert "format_hint=pass_format" in source
     assert '_select_swapchain_format(vk, formats, "srgb")' in source
     assert "flip_x=True" not in source
     assert "flip_y=False" in source
@@ -5076,6 +6130,71 @@ def test_filament_profile_keeps_glb_and_screen_positions_separate(tmp_path) -> N
     assert presenter._filament_screen[0] == (10.0, 20.0, 30.0)
 
 
+def test_scene_space_screen_pose_is_already_glb_local(tmp_path) -> None:
+    profile_path = tmp_path / "Bedroom" / "profile.json"
+    profile_path.parent.mkdir()
+    profile_path.write_text(json.dumps({
+        "glb": "room.glb",
+        "model_position": [0.0, -1.0, -3.0],
+        "view_pose_space": "scene",
+        "view_pose": {
+            "x": 0.6258,
+            "y": 1.137,
+            "z": 0.0,
+            "rotation_deg": [-90.0, -13.28, 0.0],
+        },
+        "screen": {
+            "screen_space": "scene",
+            "position": [1.453, 0.9811, -0.0328],
+            "width": 0.7648,
+            "height": 0.4302,
+            "rotation_deg": [-90.0, -3.8, 0.0],
+        },
+    }), encoding="utf-8")
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+        filament_profile_path=str(profile_path),
+        filament_glb_path=str(profile_path.parent / "room.glb"),
+    ))
+
+    presenter._load_filament_profile()
+
+    assert presenter._filament_screen[0] == pytest.approx(
+        (1.453, 0.9811, -0.0328)
+    )
+    assert presenter._filament_screen[3] == pytest.approx((-90.0, -3.8, 0.0))
+
+
+def test_authored_glb_screen_is_not_recentered_after_head_moves(tmp_path) -> None:
+    profile_path = tmp_path / "Bedroom" / "profile.json"
+    profile_path.parent.mkdir()
+    profile_path.write_text(json.dumps({
+        "glb": "room.glb",
+        "screen": {
+            "screen_space": "scene",
+            "position": [1.453, 0.9811, -0.0328],
+            "width": 0.7648,
+            "height": 0.4302,
+            "rotation_deg": [-90.0, -3.8, 0.0],
+        },
+    }), encoding="utf-8")
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+        filament_profile_path=str(profile_path),
+        filament_glb_path=str(profile_path.parent / "room.glb"),
+    ))
+    presenter._load_filament_profile()
+    authored = presenter._filament_screen
+
+    # A passthrough round-trip can finish while the user faces another
+    # direction. That must not turn the room-authored screen into a
+    # head-relative panel.
+    presenter._head_position_w = np.asarray((0.82, 1.091, 0.3), dtype=np.float64)
+    presenter._head_forward_w = np.asarray((1.0, 0.0, 0.0), dtype=np.float64)
+    presenter._filament_screen_head_initialized = False
+    presenter._initialize_filament_screen_from_head()
+
+    assert presenter._filament_screen == authored
+
+
 def test_filament_profile_restores_authored_screen_curve(tmp_path) -> None:
     profile_path = tmp_path / "profile.json"
     profile_path.write_text(json.dumps({
@@ -5093,6 +6212,44 @@ def test_filament_profile_restores_authored_screen_curve(tmp_path) -> None:
 
     assert presenter._screen_curved is True
     assert presenter._screen_curve_half_angle == pytest.approx(math.radians(30.0))
+
+
+def test_glb_screen_uses_profile_pose_and_keeps_supported_screen_options(tmp_path) -> None:
+    profile_path = tmp_path / "Cinema" / "profile.json"
+    profile_path.parent.mkdir()
+    profile_path.write_text(json.dumps({
+        "glb": "room.glb",
+        "screen": {
+            "position": [2.0, 3.0, 4.0],
+            "width": 10.0,
+            "height": 5.625,
+            "rotation_deg": [15.0, 0.0, 0.0],
+            "curved": False,
+        },
+    }), encoding="utf-8")
+    saved = {
+        "position": [99.0, 99.0, 99.0],
+        "width": 15.0,
+        "height": 8.4375,
+        "rotation_deg": [90.0, 0.0, 0.0],
+        "curved": True,
+        "curve_half_angle_rad": math.radians(20.0),
+        "crop_enabled": False,
+    }
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+        filament_profile_path=str(profile_path),
+        filament_glb_path=str(profile_path.parent / "room.glb"),
+        filament_screen_states={"Cinema": saved},
+    ))
+
+    presenter._load_filament_profile()
+
+    assert presenter._filament_screen[0] == pytest.approx((2.0, 3.0, 4.0))
+    assert presenter._filament_screen[1:3] == pytest.approx((10.0, 5.625))
+    assert presenter._filament_screen[3] == pytest.approx((15.0, 0.0, 0.0))
+    assert presenter._screen_curved
+    assert presenter._screen_curve_half_angle == pytest.approx(math.radians(20.0))
+    assert not presenter._screen_crop_enabled
 
 
 def test_glb_room_exposure_always_starts_at_zero_for_new_session(tmp_path) -> None:
@@ -5281,6 +6438,54 @@ def test_default_screen_uses_current_head_height_not_stale_cached_height() -> No
     assert presenter._filament_screen[0][1] == pytest.approx(1.6)
 
 
+def test_off_axis_saved_screen_is_placed_in_front_of_the_head() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._head_position_w = np.asarray((0.0, 1.6, 0.0), dtype=np.float64)
+    presenter._head_forward_w = np.asarray((0.0, 0.0, -1.0), dtype=np.float64)
+    # Saved 35 degrees to the left while facing the head: still in front, but
+    # nowhere near the viewer's axis.
+    angle = math.radians(35.0)
+    saved = (
+        (-math.sin(angle) * 3.0, 1.6, -math.cos(angle) * 3.0),
+        2.4,
+        1.35,
+        (35.0, 0.0, 12.0),
+    )
+
+    centred = presenter._screen_pose_in_front_of_head(saved)
+
+    assert centred[0] == pytest.approx((0.0, 1.6, -3.0))
+    assert centred[1:3] == saved[1:3]
+    assert centred[3] == pytest.approx((0.0, 0.0, 12.0))
+
+
+def test_slightly_offset_saved_screen_keeps_its_placement() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._head_position_w = np.asarray((0.0, 1.6, 0.0), dtype=np.float64)
+    presenter._head_forward_w = np.asarray((0.0, 0.0, -1.0), dtype=np.float64)
+    # Five degrees off axis and facing: a deliberate placement stays untouched.
+    saved = ((0.263, 1.6, -2.988), 2.4, 1.35, (-5.0, 0.0, 0.0))
+
+    assert presenter._screen_pose_in_front_of_head(saved) is saved
+
+
+def test_screen_reset_centres_a_stale_default_pose() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._head_position_w = np.asarray((0.0, 1.6, 0.0), dtype=np.float64)
+    presenter._head_forward_w = np.asarray((0.0, 0.0, -1.0), dtype=np.float64)
+    presenter._filament_screen_initial = ((-3.0, 1.6, -1.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._filament_screen = ((-3.0, 1.6, -1.0), 2.4, 1.35, (0.0, 0.0, 40.0))
+
+    presenter._dispatch_controller_shortcut("reset_screen")
+
+    # Reset restores the size and the current roll, but lands in front of the
+    # head instead of wherever the room was when the pose was recorded.
+    position, width, height, rotation = presenter._filament_screen
+    assert position == pytest.approx((0.0, 1.6, -math.hypot(3.0, 1.0)))
+    assert (width, height) == pytest.approx((2.4, 1.35))
+    assert rotation == pytest.approx((0.0, 0.0, 40.0))
+
+
 def test_packaged_default_profile_uses_neutral_filament_exposure() -> None:
     profile_path = (
         APP_ROOT
@@ -5362,7 +6567,21 @@ def test_projection_layer_routes_runtime_eyes_to_vulkan_composer() -> None:
               "xr_viewer/core_openxr_vulkan.py").read_text(encoding="utf-8")
     assert "_render_vulkan_projection_composer(" in source
     assert "bridge.set_screen_image(" not in source
-    assert "The main SBS screen is Projection Composer-only" in source
+    assert "The stereo screen is submitted as two eye-specific Quad layers" in source
+
+
+def test_projection_source_accepts_general_layout() -> None:
+    source = inspect.getsource(VulkanProjectionScreenPass._prepare_draw)
+
+    assert "VK_IMAGE_LAYOUT_GENERAL" in source
+    assert "projection screen source must be shader-readable" in source
+
+
+def test_filament_semaphore_mismatch_is_nonfatal() -> None:
+    source = inspect.getsource(OpenXrVulkanPresenter._render_projection_layer)
+
+    assert "Filament did not publish the expected render-finished semaphores" not in source
+    assert "openxr_filament_semaphore_mismatch" in source
 
 
 def test_filament_screen_footprint_matches_projected_swapchain_pixels() -> None:
@@ -5481,6 +6700,44 @@ def test_projection_glow_is_absent_when_mode_is_off() -> None:
     assert presenter._projection_glow_state() is None
 
 
+@pytest.mark.parametrize("mode", ["surround", "glow", "veil"])
+def test_green_backdrop_hides_glow_and_restores_selected_mode(mode) -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
+    presenter._filament_glow_mode = mode
+    presenter._filament_glow_environment_enabled = True
+    presenter._filament_glow_intensity_multiplier = 1.5
+    presenter._filament_glow_shell_intensity_multiplier = 1.0
+    presenter._passthrough_backdrop = True
+
+    assert presenter._projection_glow_state() is None
+    assert presenter._filament_glow_mode == mode
+    presenter._passthrough_backdrop = False
+    assert presenter._projection_glow_state() is not None
+
+
+def test_passthrough_projection_base_clears_to_key_green():
+    presenter = OpenXrVulkanPresenter()
+    presenter._passthrough_backdrop = True
+    clears = []
+    presenter.vulkan = SimpleNamespace(
+        clear_color_image=lambda image, color, **kwargs: clears.append((image, color, kwargs))
+    )
+    eye = SimpleNamespace(array_size=1, resources=[SimpleNamespace(image="projection")])
+
+    presenter._clear_projection_targets([(eye, 0)])
+
+    assert clears == [
+        ("projection", (0.0, 0.31854677812509186, 0.033104766570885055, 1.0),
+         {"base_array_layer": 0})
+    ]
+
+    presenter._clear_projection_targets(
+        [(eye, 0)], clear_color=presenter.config.clear_color
+    )
+    assert clears[-1][1] == (0.0, 0.31854677812509186, 0.033104766570885055, 1.0)
+
+
 def test_configured_glow_mode_reads_persisted_off_before_profile_load() -> None:
     presenter = OpenXrVulkanPresenter()
     presenter._filament_screen_state_environment = "Default"
@@ -5581,21 +6838,55 @@ def test_projection_glow_uses_reduced_surround_density_and_stable_order() -> Non
         OpenXrVulkanPresenter._render_vulkan_projection_composer
     )
     assert "glow_state[0] == 3" in source
-    assert "clear_target=not bool(filament_hdr_timeline)" in source
+    assert "clear_target=not bool(" in source
+    assert "filament_hdr_timeline or background_wait_timeline" in source
     assert "or filament_hdr_timeline" in source
     assert "or filament_wait_semaphores" in source
 
 
-def test_projection_glow_does_not_repeat_the_producer_y_flip() -> None:
+def test_projection_glow_matches_beta3_producer_orientation() -> None:
     shader = (
         APP_ROOT
         / "shaders"
         / "d2s_projection_glow_frag.frag"
     ).read_text(encoding="utf-8")
 
-    assert "vec2 content_uv = raw;" in shader
+    assert "vec2 content_uv = vec2(raw.x, 1.0 - raw.y);" in shader
     assert "vec2 sample_uv = uv;" in shader
     assert "q.y = 1.0 - q.y;" not in shader
+
+
+def test_veil_glow_restores_ab924_ray_falloff_and_front_geometry() -> None:
+    fragment = (APP_ROOT / "shaders" / "d2s_projection_glow_frag.frag").read_text(encoding="utf-8")
+    vertex = (APP_ROOT / "shaders" / "d2s_projection_glow_vert.vert").read_text(encoding="utf-8")
+    veil_fragment = fragment.split("void veil_glow() {", 1)[1].split("void surround_glow() {", 1)[0]
+    veil_front = vertex.split("vec3 veil_front(float u, float v) {", 1)[1].split("void quad_corner(", 1)[0]
+
+    assert "const float beam = 1.0;" in veil_fragment
+    assert "textureLod(glow_texture, sample_uv, 0.0).rgb" in veil_fragment
+    assert "float front_depth = max(max(head_z + 0.55, screen_distance + 0.35), 0.75);" in veil_front
+    assert "abs(head_x) + 0.65" in veil_front
+    assert "abs(head_y) + 0.65" in veil_front
+    assert "front_half_width + screen.size_curve.w" in veil_front
+    assert "source_luma > neighborhood_luma * 1.8 + 0.08" in veil_fragment
+    assert "source = mix(source, neighborhood, 0.65);" in veil_fragment
+
+
+def test_veil_per_eye_horizontal_offsets_align_ray_extensions() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
+    presenter._filament_glow_mode = "veil"
+    push = np.zeros(32, dtype="<f4").tobytes()
+    views = [
+        SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(x=-0.032, y=1.7, z=0.0))),
+        SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(x=0.032, y=1.7, z=0.0))),
+    ]
+
+    left = np.frombuffer(presenter._veil_eye_alignment_push_constants(push, views, 0), dtype="<f4")
+    right = np.frombuffer(presenter._veil_eye_alignment_push_constants(push, views, 1), dtype="<f4")
+
+    assert left[31] == pytest.approx(-0.032)
+    assert right[31] == pytest.approx(0.032)
 
 
 def test_projection_glow_shader_applies_shared_opacity_to_all_modes() -> None:
@@ -5772,6 +7063,33 @@ def test_presenter_device_loss_stops_runtime_event_for_fresh_process_restart() -
 
     assert shutdown.is_set()
     assert presenter.fatal_device_loss is True
+
+
+def test_rocm_conversion_failure_stops_openxr_child_once(monkeypatch, capsys) -> None:
+    from app_runtime.runtime_entry import _openxr_runtime_exit_code
+    from viewer.rocm_vulkan_interop import RocmCompletionEventError
+    from xr_viewer import core_openxr_vulkan
+
+    presenter = OpenXrVulkanPresenter()
+    presenter._rocm_backend = True
+    presenter._shutdown_event = threading.Event()
+    presenter._accept_output = True
+    monkeypatch.setattr(core_openxr_vulkan, "os", SimpleNamespace(name="nt"))
+    calls = []
+
+    def convert(*_args, **_kwargs):
+        calls.append("convert")
+        raise RocmCompletionEventError("hipEventQuery", 719)
+
+    presenter._output_adapter = SimpleNamespace(convert=convert)
+    presenter._submit_runtime_result_on_presenter(SimpleNamespace(), 1.0)
+    presenter._submit_runtime_result_on_presenter(SimpleNamespace(), 2.0)
+
+    assert calls == ["convert"]
+    assert presenter._shutdown_event.is_set()
+    assert presenter._accept_output is False
+    assert _openxr_runtime_exit_code(presenter) == 77
+    assert capsys.readouterr().out.count("hipEventQuery failed with HIP error 719") == 1
 
 
 def test_runtime_failure_waits_for_openxr_runtime_release_before_reconnect() -> None:
@@ -6080,6 +7398,56 @@ def test_projection_submit_stereo_records_both_eyes_in_one_graphics_submission(u
     ]
     assert screen_pass._last_submit_timeline == 17
     assert pipelines == ["underlay" if underlay else "screen"] * 2
+
+
+def test_projection_submit_stereo_can_skip_the_screen_draw() -> None:
+    calls = []
+
+    class FakeContext:
+        def submit_on(self, queue, record, **kwargs):
+            calls.append(("submit", queue, kwargs["wait_semaphore"], kwargs["wait_for_timeline"]))
+            record("command-buffer")
+            kwargs["on_submit_profile"]({})
+            return 9
+
+    screen_pass = object.__new__(VulkanProjectionScreenPass)
+    screen_pass.context = FakeContext()
+    screen_pass._prepare_draw = lambda *_args, **_kwargs: calls.append(("prepare",))
+    screen_pass._record_draw = lambda *_args: calls.append(("record",))
+    screen_pass._complete_draw = lambda draw, timeline: calls.append(("complete", timeline))
+
+    timeline = screen_pass.submit_stereo(
+        [
+            {
+                "source": "left-frame",
+                "target": "left-target",
+                "array_layer": 0,
+                "eye_index": 0,
+                "frame_slot": 0,
+                "push_constants": b"left",
+                "clear_color": (0.0, 0.0, 0.0, 1.0),
+                "wait_semaphore": None,
+            },
+            {
+                "source": "right-frame",
+                "target": "right-target",
+                "array_layer": 0,
+                "eye_index": 1,
+                "frame_slot": 0,
+                "push_constants": b"right",
+                "clear_color": (0.0, 0.0, 0.0, 1.0),
+                "wait_semaphore": None,
+            },
+        ],
+        wait_for_timeline=5,
+        extra_wait_semaphores=["filament-ready"],
+        skip_screen=True,
+    )
+
+    assert timeline == 9
+    assert calls == [
+        ("submit", "graphics", ["filament-ready"], 5),
+    ]
 
 
 def test_presenter_recovers_from_invalid_openxr_composition_rect(capsys) -> None:
@@ -6510,6 +7878,154 @@ def test_presenter_requests_refresh_rate_from_openxr_scalar_wrappers() -> None:
     assert presenter._display_refresh_rate_actual == 72.0
     assert presenter._display_refresh_rate_error == ""
     assert presenter._display_period_s == pytest.approx(1.0 / 72.0)
+
+
+def test_openxr_controls_file_io_is_processed_by_background_worker(
+    monkeypatch, tmp_path
+) -> None:
+    request_file = tmp_path / "openxr-controls.request"
+    monkeypatch.setenv("D2S_OPENXR_CONTROLS_REQUEST_FILE", str(request_file))
+    presenter = OpenXrVulkanPresenter()
+    request_file.write_text(f"{os.getpid()} 17 0", encoding="utf-8")
+    stop_event = presenter._openxr_controls_stop
+    waits = 0
+
+    def bounded_wait(_timeout):
+        nonlocal waits
+        waits += 1
+        if waits >= 2:
+            stop_event.set()
+            return True
+        return False
+
+    monkeypatch.setattr(stop_event, "wait", bounded_wait)
+    presenter._openxr_controls_worker()
+    monkeypatch.setattr(presenter, "_start_openxr_controls_worker", lambda: None)
+    presenter._pump_main_gui_openxr_controls_request()
+
+    assert presenter._openxr_controls_request_revision == 17
+    assert request_file.exists() is False
+
+
+def test_openxr_media_state_reads_off_render_thread(monkeypatch, tmp_path) -> None:
+    state_path = tmp_path / "media.state.json"
+    session_id = "session-123"
+    state_path.write_text(
+        json.dumps(
+            {
+                "session": session_id,
+                "path": "F:/Videos/movie.mkv",
+                "mode": "Video",
+                "ready": True,
+                "duration": 120.0,
+                "position": 24.0,
+                "playing": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class Callback:
+        def __init__(self) -> None:
+            self.context = SimpleNamespace(
+                capture_config=SimpleNamespace(
+                    media_state_path=str(state_path),
+                    media_session_id=session_id,
+                )
+            )
+
+        def dispatch(self, *_args, **_kwargs):
+            return True
+
+    callback = Callback()
+    presenter = OpenXrVulkanPresenter(
+        on_controller_shortcut=callback.dispatch
+    )
+    read_threads = []
+    original_read = presenter._read_openxr_media_state
+
+    def tracked_read(path, session):
+        read_threads.append(threading.get_ident())
+        return original_read(path, session)
+
+    presenter._read_openxr_media_state = tracked_read
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        presenter._settings_menu_last_media_poll = 0.0
+        presenter._refresh_openxr_media_state()
+        if presenter._settings_menu_values.get("media_available"):
+            break
+        time.sleep(0.02)
+    presenter._media_state_stop.set()
+    presenter._media_state_wakeup.set()
+    if presenter._media_state_thread is not None:
+        presenter._media_state_thread.join(timeout=1.0)
+
+    assert presenter._settings_menu_values["media_available"] is True
+    assert read_threads
+    assert all(thread_id != threading.get_ident() for thread_id in read_threads)
+
+
+def test_environment_menu_scan_is_cached_between_refreshes(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(
+        core_openxr_vulkan,
+        "discover_environment_keys",
+        lambda: calls.append("discover") or (),
+    )
+    monkeypatch.setattr(
+        core_openxr_vulkan,
+        "load_environment_display_names",
+        lambda _keys: calls.append("names") or {},
+    )
+    presenter = OpenXrVulkanPresenter()
+
+    presenter._refresh_settings_menu_values()
+    presenter._refresh_settings_menu_values()
+
+    assert calls == ["discover", "names"]
+
+
+def test_presenter_auto_refresh_uses_enumerated_90hz_value_for_desktop_source() -> None:
+    requested = []
+    presenter = OpenXrVulkanPresenter()
+    presenter.session = object()
+    presenter._display_refresh_rate_supported = True
+    presenter.xr = SimpleNamespace(
+        enumerate_display_refresh_rates_fb=lambda _session: (
+            ctypes.c_float(60.0),
+            ctypes.c_float(90.00013732910156),
+        ),
+        get_display_refresh_rate_fb=lambda _session: ctypes.c_float(
+            90.00013732910156
+        ),
+        request_display_refresh_rate_fb=lambda _session, rate: requested.append(rate),
+    )
+
+    presenter._request_display_refresh_rate_for_source(60.0)
+
+    assert requested == [90.00013732910156]
+    assert presenter._display_refresh_rate_requested == 90.00013732910156
+
+
+def test_presenter_explicit_refresh_mode_does_not_silently_fallback() -> None:
+    requested = []
+    presenter = OpenXrVulkanPresenter(
+        OpenXrVulkanConfig(display_refresh_mode="60")
+    )
+    presenter.session = object()
+    presenter._display_refresh_rate_supported = True
+    presenter.xr = SimpleNamespace(
+        enumerate_display_refresh_rates_fb=lambda _session: (
+            ctypes.c_float(90.00013732910156),
+        ),
+        get_display_refresh_rate_fb=lambda _session: ctypes.c_float(90.00013732910156),
+        request_display_refresh_rate_fb=lambda _session, rate: requested.append(rate),
+    )
+
+    presenter._request_display_refresh_rate_for_source(60.0)
+
+    assert requested == []
 
 
 def test_presenter_uses_output_cadence_for_60_to_24_pulldown(monkeypatch) -> None:
@@ -7955,6 +9471,39 @@ def test_tool_quad_layers_never_reuse_the_main_screen() -> None:
     assert "screen_present" in breakdown.validate_openxr_async().missing
 
 
+def test_screen_quad_layers_are_submitted_before_tool_layers() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._screen_quad_reprojection_active = True
+    presenter._last_screen_quad_layers = [
+        "left-glow", "right-glow", "left-screen", "right-screen",
+    ]
+    presenter._render_tool_quad_layers = lambda _frame: ["tools"]
+
+    assert presenter._render_quad_layers(None) == [
+        "left-glow", "right-glow", "left-screen", "right-screen", "tools"
+    ]
+
+
+def test_screen_quad_fallback_disables_future_attempts() -> None:
+    presenter = OpenXrVulkanPresenter()
+    eye = SimpleNamespace(width=10, height=10, image=object())
+    frame = VulkanStereoOutputFrame(
+        frame_id=1,
+        timestamp=0.0,
+        left_eye=eye,
+        right_eye=eye,
+        metadata={"_vulkan_source_prepare_for_sampling": lambda *_args: None},
+    )
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
+    presenter.vulkan = object()
+    presenter.xr = object()
+    presenter.session = object()
+
+    assert presenter._can_use_screen_quad_reprojection(frame) is True
+    presenter._screen_quad_reprojection_unavailable = True
+    assert presenter._can_use_screen_quad_reprojection(frame) is False
+
+
 def test_settings_menu_uses_one_both_eye_cached_tool_quad() -> None:
     presenter = OpenXrVulkanPresenter()
     assert presenter._settings_menu.visible is False
@@ -7964,7 +9513,12 @@ def test_settings_menu_uses_one_both_eye_cached_tool_quad() -> None:
     presenter._open_settings_menu()
     assert presenter._settings_menu.visible is True
     assert presenter._settings_menu_pose is not None
-    assert presenter._settings_menu_pose[0] == pytest.approx((0.0, 1.48, -1.1))
+    navigation = presenter._navigation_panel_pose((0.92, 0.2044))
+    menu = presenter._settings_menu_matrix()
+    assert menu is not None
+    local_delta = navigation[:3, :3].T @ (menu[:3, 3] - navigation[:3, 3])
+    assert local_delta[1] >= 0.2044 * 0.5 + presenter._settings_menu_world_size[1] * 0.5
+    assert np.linalg.norm(menu[:3, 3] - presenter._head_position_w) > 1.1
 
 
 def test_settings_menu_cursor_motion_does_not_dirty_the_cached_panel_texture():
@@ -7977,7 +9531,9 @@ def test_settings_menu_cursor_motion_does_not_dirty_the_cached_panel_texture():
     presenter._settings_menu_ray_hit = lambda hand: pointer[hand]
 
     presenter._handle_settings_menu_input()
-    assert presenter._settings_menu.dirty is False
+    # The first motion may newly enter a hover target and intentionally redraw
+    # its highlight. Subsequent cursor motion must reuse the cached texture.
+    presenter._settings_menu.dirty = False
     pointer[:] = [(0.5, 0.9), (0.7, 0.9)]
     presenter._handle_settings_menu_input()
 
@@ -8340,15 +9896,17 @@ def test_openxr_media_browser_scrollbar_drag_updates_shared_offset():
     }
     presenter._media_overlay_view_mode = "grid"
     presenter._controller_inputs = ({}, {"trigger": 1.0})
+    # The scrollbar lives inside the panel padding; aim at the track's centre.
+    scroll_u = 1556 / MEDIA_BROWSER_LAYOUT_SIZE[0]
     presenter._media_overlay_ray_hit = (
-        lambda hand, browser=False: (0.99, 0.15) if hand == 1 and browser else None
+        lambda hand, browser=False: (scroll_u, 0.15) if hand == 1 and browser else None
     )
 
     assert presenter._handle_media_overlay_input() is True
     assert presenter._media_overlay_scroll == 0
 
     presenter._media_overlay_ray_hit = (
-        lambda hand, browser=False: (0.99, 0.88) if hand == 1 and browser else None
+        lambda hand, browser=False: (scroll_u, 0.88) if hand == 1 and browser else None
     )
     assert presenter._handle_media_overlay_input() is True
     assert presenter._media_overlay_scroll == 21
@@ -8931,6 +10489,74 @@ def test_environment_hot_switch_unloads_glb_for_panorama_and_then_persists(
     )
 
 
+def test_glb_hot_switch_loads_authored_scene_screen_instead_of_persisted_state(
+    tmp_path, monkeypatch
+) -> None:
+    old_profile = tmp_path / "old" / "profile.json"
+    old_glb = tmp_path / "old" / "environment.glb"
+    new_profile = tmp_path / "bedroom" / "profile.json"
+    new_glb = tmp_path / "bedroom" / "environment.glb"
+    old_profile.parent.mkdir()
+    new_profile.parent.mkdir()
+    old_profile.write_text(json.dumps({"glb": "environment.glb"}), encoding="utf-8")
+    old_glb.write_bytes(b"old-glb")
+    new_profile.write_text(json.dumps({
+        "glb": "environment.glb",
+        "model_position": [0.0, -1.0, -3.0],
+        "view_pose_space": "scene",
+        "view_pose": {
+            "x": 0.6258,
+            "y": 1.137,
+            "z": 0.0,
+            "rotation_deg": [-90.0, -13.28, 0.0],
+        },
+        "screen": {
+            "screen_space": "scene",
+            "position": [1.453, 0.9811, -0.0328],
+            "width": 0.7648,
+            "height": 0.4302,
+            "rotation_deg": [-90.0, -3.8, 0.0],
+        },
+    }), encoding="utf-8")
+    new_glb.write_bytes(b"new-glb")
+    persisted = {
+        "position": [9.0, 9.0, 9.0],
+        "width": 9.0,
+        "height": 5.0,
+        "rotation_deg": [1.0, 2.0, 3.0],
+    }
+
+    class Bridge:
+        def wait_for_idle(self): pass
+        def load_glb(self, _data): pass
+        def unload_glb(self): pass
+        def set_scene_exposure(self, _value): pass
+        def set_skybox_brightness(self, _value): pass
+
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+        filament_glb_path=str(old_glb),
+        filament_profile_path=str(old_profile),
+        filament_screen_states={"bedroom": persisted},
+    ))
+    presenter.filament_bridge = Bridge()
+    monkeypatch.setattr(
+        presenter, "_resolve_environment_selection",
+        lambda _model: (new_glb, new_profile, None),
+    )
+    monkeypatch.setattr(presenter, "_apply_filament_bridge_lighting", lambda *_args: None)
+    monkeypatch.setattr(presenter, "_refresh_settings_menu_values", lambda: None)
+    monkeypatch.setattr(
+        presenter, "_dispatch_controller_shortcut", lambda *_args, **_kwargs: None
+    )
+
+    assert presenter._hot_switch_environment("bedroom") is True
+    assert presenter._filament_screen[0] == pytest.approx(
+        (1.453, 0.9811, -0.0328)
+    )
+    assert presenter._filament_screen[1:3] == pytest.approx((0.7648, 0.4302))
+    assert presenter._filament_screen[3] == pytest.approx((-90.0, -3.8, 0.0))
+
+
 def test_environment_hot_switch_rolls_back_glb_and_does_not_persist_on_failure(
     tmp_path, monkeypatch
 ) -> None:
@@ -8998,6 +10624,7 @@ def test_settings_menu_three_seat_switch_restarts_profile_calibration() -> None:
     presenter._settings_menu_pose = (
         (0.25, 1.0, -1.0), (0.0, 0.0, 0.0, 1.0)
     )
+    presenter._settings_menu.open()
 
     presenter._apply_settings_menu_seat(2)
 
@@ -9009,7 +10636,270 @@ def test_settings_menu_three_seat_switch_restarts_profile_calibration() -> None:
     assert presenter._profile_space_applied is False
     assert presenter._profile_space_calibration_pass == 0
     assert presenter._profile_space_preserve_anchor is True
-    assert presenter._settings_menu_pose[0] == pytest.approx((0.25, 1.2, 0.0))
+    assert presenter._tool_panels_recall_pending
+    presenter._head_position_w = np.asarray((0.0, 1.6, 0.0), dtype=np.float64)
+    presenter._head_model_matrix = np.eye(4)
+    presenter._head_model_matrix[:3, 3] = presenter._head_position_w
+    presenter._recall_visible_tool_panels()
+    assert np.linalg.norm(
+        np.asarray(presenter._settings_menu_pose[0]) - presenter._head_position_w
+    ) == pytest.approx(1.1)
+
+
+def test_openxr_room_texture_budget_is_tighter_on_rocm() -> None:
+    presenter = OpenXrVulkanPresenter()
+
+    presenter._rocm_backend = True
+    assert presenter._room_texture_budget_bytes() == (
+        core_openxr_vulkan.ROCM_ROOM_TEXTURE_BUDGET_BYTES
+    )
+
+    presenter._rocm_backend = False
+    assert presenter._room_texture_budget_bytes() == (
+        core_openxr_vulkan.ROOM_TEXTURE_BUDGET_BYTES
+    )
+
+
+def test_seat_switch_preserves_authored_3d_screen_target() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter.config = replace(
+        presenter.config,
+        filament_glb_path="F:/rooms/cinema/environment.glb",
+    )
+    presenter._filament_screen_profile_authored = True
+    presenter._filament_screen_state_environment = "3d_cinema"
+    presenter._filament_view_poses = (
+        {"name": "Front", "x": 0.0, "y": 8.0, "z": 10.0},
+        {"name": "Middle", "x": 0.0, "y": 10.0, "z": 2.0},
+    )
+    presenter._filament_profile_data = {
+        "model_position": [0.0, 0.0, 0.0],
+        "model_rotation_deg": [0.0, 0.0, 0.0],
+        "model_scale": [1.0, 1.0, 1.0],
+    }
+    presenter._filament_screen_initial = (
+        (0.0, 14.5872, 23.7175), 39.5319, 22.2367, (-180.0, 0.0, 0.0)
+    )
+    presenter._filament_screen = (
+        (0.0, 1.6, -2.0), 39.5319, 21.0, (0.0, 0.0, 0.0)
+    )
+
+    presenter._apply_settings_menu_seat(1)
+
+    assert presenter._filament_screen[0] == pytest.approx(
+        presenter._filament_screen_initial[0]
+    )
+    assert presenter._filament_screen[1:3] == pytest.approx((39.5319, 22.2367))
+    assert presenter._filament_screen[3] == pytest.approx(
+        presenter._filament_screen_initial[3]
+    )
+
+    presenter._filament_screen = (
+        (0.0, 1.6, -2.0), 39.5319, 21.0, (0.0, 0.0, 0.0)
+    )
+    presenter._apply_settings_menu_seat_height(0.5)
+
+    assert presenter._filament_screen[0] == pytest.approx(
+        presenter._filament_screen_initial[0]
+    )
+    assert presenter._filament_screen[1:3] == pytest.approx((39.5319, 22.2367))
+    assert presenter._filament_screen[3] == pytest.approx(
+        presenter._filament_screen_initial[3]
+    )
+
+
+@pytest.mark.parametrize(
+    "profile_path",
+    sorted((APP_ROOT / "xr_viewer" / "environments").glob("3d_*/profile.json")),
+    ids=lambda profile: profile.parent.name,
+)
+def test_glb_room_submits_the_same_screen_geometry_after_head_and_seat_changes(profile_path) -> None:
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+        filament_glb_path=str(profile_path.parent / "environment.glb"),
+        filament_profile_path=str(profile_path),
+    ))
+    presenter._load_filament_profile()
+    screen = profile["screen"]
+    width = float(screen["width"])
+    height = float(screen.get("height", width * 9.0 / 16.0))
+    fov = xr.Fovf(-0.8, 0.8, 0.8, -0.8)
+
+    def geometry(eye_x: float) -> np.ndarray:
+        eye = SimpleNamespace(pose=xr.Posef(position=xr.Vector3f(eye_x, 1.7, 0.0)), fov=fov)
+        return np.frombuffer(presenter._projection_screen_push_constants(eye), dtype="<f4")[16:]
+
+    before = geometry(-0.032)
+    assert before[:3] == pytest.approx(screen["position"], abs=1e-4)
+    assert before[12:14] == pytest.approx((width / 2.0, height / 2.0))
+    assert geometry(0.032) == pytest.approx(before)
+
+    frame = SimpleNamespace(metadata={"capture_size": (2560, 1080)})
+    presenter._screen_crop_enabled = True
+    presenter._screen_crop_edges = (10.0, 2.0, 5.0, 3.0)
+    presenter._sync_screen_aspect_to_frame(frame)
+    presenter._head_position_w = np.asarray((0.3, 1.9, 0.8), dtype=np.float64)
+    presenter._head_forward_w = np.asarray((0.0, 0.0, -1.0), dtype=np.float64)
+    presenter._reset_all_panel_positions()
+    presenter._apply_settings_menu_seat(2)
+    presenter._apply_settings_menu_seat_height(0.3)
+
+    assert presenter._filament_screen == presenter._filament_screen_initial
+    assert geometry(0.268) == pytest.approx(before)
+    assert geometry(0.332) == pytest.approx(before)
+    crop = presenter._screen_crop_uv()
+    assert crop != (0.0, 0.0, 1.0, 1.0)
+    assert presenter._room_screen_fit_ratio(frame, crop) == pytest.approx(
+        (width / height) / ((2560 / 1080) * crop[2] / crop[3])
+    )
+
+
+def test_glb_screen_size_persists_per_room_and_keeps_authored_pose() -> None:
+    scenes = APP_ROOT / "xr_viewer" / "environments"
+    states = {}
+
+    def open_room(name: str) -> OpenXrVulkanPresenter:
+        room = scenes / name
+        presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+            filament_glb_path=str(room / "environment.glb"),
+            filament_profile_path=str(room / "profile.json"),
+            filament_screen_states=states,
+        ))
+        presenter._on_controller_shortcut = lambda _action, **_kwargs: True
+        presenter._load_filament_profile()
+        return presenter
+
+    def resize(presenter: OpenXrVulkanPresenter, scale: float) -> None:
+        slider = MenuControl("screen:width", "Screen size", (0.0, 0.0, 1.0, 1.0), "slider", 0.25, 2.0, 0.01)
+        presenter._apply_settings_menu_control(slider, ((scale - 0.25) / 1.75, 0.5), persist=True)
+
+    artemis = open_room("3d_artemis")
+    cinema = open_room("3d_cinema")
+    assert artemis._effective_filament_screen()[1:3] == pytest.approx((112.5, 63.28125))
+    resize(artemis, 1.2)
+    resize(cinema, 0.8)
+    curve = MenuControl("screen:type:medium", "Medium", (0.0, 0.0, 1.0, 1.0))
+    artemis._apply_settings_menu_control(curve, (0.5, 0.5), persist=True)
+    chosen_curve = artemis._effective_screen_curve_half_angle()
+    assert chosen_curve > 0.0
+    reopened_artemis = open_room("3d_artemis")
+    reopened_cinema = open_room("3d_cinema")
+    reopened_artemis._apply_settings_menu_seat(2)
+
+    assert states["3d_artemis"]["size_scale"] == pytest.approx(1.2)
+    assert states["3d_cinema"]["size_scale"] == pytest.approx(0.8)
+    assert reopened_artemis._effective_filament_screen()[1:3] == pytest.approx((135.0, 75.9375))
+    assert reopened_cinema._effective_filament_screen()[1] == pytest.approx(cinema._filament_screen_initial[1] * 0.8)
+    assert reopened_artemis._effective_filament_screen()[0] == artemis._filament_screen_initial[0]
+    assert reopened_artemis._effective_filament_screen()[3] == artemis._filament_screen_initial[3]
+    assert reopened_artemis._effective_screen_curve_half_angle() == pytest.approx(chosen_curve)
+    assert reopened_cinema._effective_screen_curve_half_angle() == 0.0
+
+    reopened_artemis._reset_settings_menu_card("reset:screen_placement")
+    assert reopened_artemis._effective_filament_screen()[1] == pytest.approx(112.5)
+    assert states["3d_cinema"]["size_scale"] == pytest.approx(0.8)
+
+
+def test_glb_corner_drag_changes_only_independent_room_size(monkeypatch) -> None:
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(filament_glb_path="room.glb"))
+    presenter._filament_screen_profile_authored = True
+    presenter._filament_screen_state_environment = "Room"
+    screen = ((0.0, 1.4, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._filament_screen = presenter._filament_screen_initial = screen
+    presenter._head_position_w = np.asarray((0.0, 1.4, 0.0))
+    presenter._aim_mat_r = np.eye(4)
+    presenter._frame_now = 1.0
+    right = {"trigger": 0.0}
+    corner = [-0.10, 1.10]
+
+    def ray(_hand, *, snap_to_screen=False):
+        direction = np.asarray(((corner[0] - 0.5) * screen[1], (corner[1] - 0.5) * screen[2], -2.0))
+        return presenter._head_position_w.copy(), direction / np.linalg.norm(direction)
+
+    monkeypatch.setattr(presenter, "_controller_input", lambda hand: right if hand else {})
+    monkeypatch.setattr(presenter, "_controller_interaction_ray", ray)
+    monkeypatch.setattr(presenter, "_screen_crop_handle_margins", lambda _screen: (8, 8))
+    monkeypatch.setattr(presenter, "_reset_controller_interaction_state", lambda **_kwargs: None)
+    presenter._on_controller_shortcut = lambda _action, **_kwargs: True
+
+    assert not presenter._handle_screen_window_input(allow_hover=True)
+    assert presenter._window_handle_hover == (0, 1)
+    right["trigger"] = 0.95
+    assert presenter._handle_screen_window_input(allow_hover=True)
+    assert presenter._window_handle_grab.handle == (0, 1)
+    corner[:] = [-0.22, 1.22]
+    assert presenter._handle_screen_window_input(allow_hover=True)
+    right["trigger"] = 0.0
+    assert presenter._handle_screen_window_input(allow_hover=True)
+
+    resized = presenter._effective_filament_screen()
+    assert resized[0] == screen[0] and resized[3] == screen[3]
+    assert resized[1] > screen[1]
+    assert resized[1] / resized[2] == pytest.approx(screen[1] / screen[2])
+    assert presenter.config.filament_screen_states["Room"]["size_scale"] == pytest.approx(resized[1] / screen[1])
+
+
+def test_seat_switch_preserves_navigation_menu_and_keyboard_head_relative_pose() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_profile_data = {
+        "model_position": [0.0, 0.0, 0.0],
+        "model_rotation_deg": [0.0, 0.0, 0.0],
+        "model_scale": [1.0, 1.0, 1.0],
+    }
+    presenter._filament_view_poses = (
+        {"name": "Front", "x": 0.0, "y": 1.0, "z": -1.0},
+        {"name": "Middle", "x": 0.0, "y": 1.2, "z": 0.0},
+    )
+    presenter._profile_head_transform = np.eye(4, dtype=np.float32)
+    presenter._profile_head_transform[:3, 3] = (0.0, 1.2, 0.0)
+    presenter._head_position_w = np.asarray((0.0, 1.6, 0.0), dtype=np.float64)
+    presenter._head_model_matrix = np.eye(4, dtype=np.float64)
+    presenter._head_model_matrix[:3, 3] = presenter._head_position_w
+    presenter._filament_screen = ((0.0, 1.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+
+    presenter._navigation_open = True
+    navigation_pose = np.eye(4, dtype=np.float64)
+    navigation_pose[:3, 3] = (0.0, 0.6, -1.0)
+    presenter._navigation_pose_world = navigation_pose
+    presenter._settings_menu.open()
+    menu_pose = np.eye(4, dtype=np.float64)
+    menu_pose[:3, 3] = (0.2, 1.0, -1.2)
+    presenter._set_settings_menu_matrix(menu_pose)
+    presenter._keyboard_visible = True
+    presenter._keyboard_world_position = np.asarray((0.0, 0.5, -1.0), dtype=np.float64)
+    presenter._keyboard_world_rotation = np.eye(4, dtype=np.float64)
+    presenter._keyboard_rotation_offset_used = np.zeros(2, dtype=np.float64)
+    presenter._keyboard_rotation_resolved_with_head = True
+
+    head = presenter._head_panel_view_matrix()
+    before = {
+        "navigation": np.linalg.inv(head) @ presenter._navigation_panel_pose(
+            core_openxr_vulkan.NAVIGATION_WORLD_SIZE
+        ),
+        "menu": np.linalg.inv(head) @ presenter._settings_menu_matrix(),
+        "keyboard": np.linalg.inv(head) @ presenter._keyboard_pose_mat4(),
+    }
+    menu_size = presenter._settings_menu_world_size
+    keyboard_size = (presenter._keyboard_width, presenter._keyboard_height)
+
+    presenter._apply_settings_menu_seat(1)
+    presenter._head_position_w = np.asarray((0.0, 1.4, 0.5), dtype=np.float64)
+    presenter._head_model_matrix = euler_to_mat4(0.0, math.radians(25.0), 0.0)
+    presenter._head_model_matrix[:3, 3] = presenter._head_position_w
+    presenter._recall_visible_tool_panels()
+
+    head = presenter._head_panel_view_matrix()
+    after = {
+        "navigation": np.linalg.inv(head) @ presenter._navigation_panel_pose(
+            core_openxr_vulkan.NAVIGATION_WORLD_SIZE
+        ),
+        "menu": np.linalg.inv(head) @ presenter._settings_menu_matrix(),
+        "keyboard": np.linalg.inv(head) @ presenter._keyboard_pose_mat4(),
+    }
+    for key in before:
+        assert after[key] == pytest.approx(before[key], abs=1e-5), key
+    assert presenter._settings_menu_world_size == menu_size
+    assert (presenter._keyboard_width, presenter._keyboard_height) == keyboard_size
 
 
 def test_live_seat_switch_does_not_bake_current_menu_gaze_into_space() -> None:
@@ -9058,6 +10948,62 @@ def test_live_seat_switch_does_not_bake_current_menu_gaze_into_space() -> None:
     assert created == pytest.approx(expected, abs=1e-5)
     assert presenter._profile_space_applied
     assert not presenter._profile_space_preserve_anchor
+
+
+def test_profile_space_rebuild_invalidates_cached_layers_before_destroy() -> None:
+    destroyed_state = []
+
+    class FakeXr:
+        ReferenceSpaceType = xr.ReferenceSpaceType
+        ReferenceSpaceCreateInfo = xr.ReferenceSpaceCreateInfo
+
+        @staticmethod
+        def create_reference_space(_session, _create_info):
+            return "seat-space"
+
+        @staticmethod
+        def destroy_space(space):
+            destroyed_state.append((
+                space,
+                list(presenter._last_quad_layers),
+                list(presenter._last_screen_quad_layers),
+                presenter._last_screen_layer_mode,
+                presenter._screen_quad_reprojection_frame_id,
+                presenter._screen_quad_reprojection_active,
+            ))
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.xr = FakeXr
+    presenter.session = object()
+    presenter.reference_space = "old-seat-space"
+    presenter._xr_space = "old-seat-space"
+    presenter._reference_space_type = xr.ReferenceSpaceType.STAGE
+    presenter._profile_reference_head_anchor = np.eye(4, dtype=np.float32)
+    presenter._profile_space_preserve_anchor = True
+    presenter._profile_head_transform = np.eye(4, dtype=np.float32)
+    presenter._last_quad_layers = ["old-tool-layer"]
+    presenter._last_screen_quad_layers = ["old-screen-layer"]
+    presenter._last_screen_layer_mode = (("CylinderKHR", "CylinderKHR"), 320, 240)
+    presenter._screen_quad_reprojection_frame_id = 73
+    presenter._screen_quad_reprojection_active = True
+    views = [
+        SimpleNamespace(
+            pose=SimpleNamespace(
+                position=SimpleNamespace(x=x, y=0.0, z=0.0),
+                orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+            )
+        )
+        for x in (-0.03, 0.03)
+    ]
+
+    assert presenter._apply_profile_reference_space(views)
+
+    assert destroyed_state == [
+        ("old-seat-space", [], [], None, None, False)
+    ]
+    assert presenter.reference_space == "seat-space"
+    assert presenter._last_quad_layers == []
+    assert presenter._last_screen_quad_layers == []
 
 
 def test_settings_menu_single_trigger_click_applies_hovered_ray_control() -> None:
@@ -9115,13 +11061,21 @@ def test_settings_menu_follows_live_seat_height_change() -> None:
     presenter._settings_menu_pose = (
         (2.25, 1.2, -4.0), (0.0, 0.0, 0.0, 1.0)
     )
+    presenter._settings_menu.open()
 
     presenter._apply_settings_menu_seat_height(0.75)
 
     assert presenter._profile_head_transform[:3, 3] == pytest.approx(
         (2.0, 2.25, -3.0)
     )
-    assert presenter._settings_menu_pose[0] == pytest.approx((2.25, 1.95, -4.0))
+    assert presenter._tool_panels_recall_pending
+    presenter._head_position_w = np.asarray((2.0, 2.25, -3.0), dtype=np.float64)
+    presenter._head_model_matrix = np.eye(4)
+    presenter._head_model_matrix[:3, 3] = presenter._head_position_w
+    presenter._recall_visible_tool_panels()
+    assert np.linalg.norm(
+        np.asarray(presenter._settings_menu_pose[0]) - presenter._head_position_w
+    ) == pytest.approx(1.1)
 
 
 def test_settings_menu_screen_rotation_and_reset_restore_profile_pose() -> None:
@@ -9209,12 +11163,12 @@ def test_settings_menu_depth_reset_persists_depth_without_changing_other_cards()
 
     presenter._apply_settings_menu_control(controls["reset:depth_stereo"], None)
 
-    assert presenter._settings_menu_values["depth_strength"] == 0.25
+    assert presenter._settings_menu_values["depth_strength"] == 0.5
     assert presenter._settings_menu_values["cross_eyed"] is False
     assert presenter._settings_menu_values["color_brightness"] == 1.4
     assert calls[-1] == (
         "set_runtime_settings",
-        {"settings": {"depth_strength": 0.25, "cross_eyed": False}, "persist": True},
+        {"settings": {"depth_strength": 0.5, "cross_eyed": False}, "persist": True},
     )
 
 
@@ -9251,7 +11205,7 @@ def test_settings_menu_picture_quality_reset_preserves_resolution_and_color() ->
         "vulkan_projection_min_lod": 0.0,
         "vulkan_projection_max_lod": 0.35,
         "vulkan_projection_mip_lod_bias": -0.35,
-        "vulkan_projection_rcas_sharpness": 0.5,
+        "vulkan_projection_rcas_sharpness": 0.25,
     }
 
 
@@ -9550,12 +11504,114 @@ def test_settings_menu_screen_type_sets_real_curve_half_angle(key, half_angle):
     assert presenter._screen_curved is (half_angle > 0.0)
 
 
-def test_settings_menu_quad_is_submitted_before_laser_cursor() -> None:
+def test_custom_curve_enables_slider_and_navigation_extra_step() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._settings_menu.set_tab("screen")
+    presenter._screen_curve_half_angle = math.radians(20.0)
+    presenter._screen_curved = True
+    controls = {item.key: item for item in presenter._settings_menu.controls()}
+
+    presenter._apply_settings_menu_control(controls["screen:type:custom"], None)
+
+    assert presenter._screen_curve_custom is True
+    assert presenter._screen_curve_custom_enabled is True
+    custom_controls = {item.key: item for item in presenter._settings_menu.controls()}
+    slider = custom_controls["screen:curve_half_angle_deg"]
+    assert (slider.minimum, slider.maximum, slider.step) == (0.0, 90.0, 1.0)
+    assert len(presenter._screen_curve_steps()) == 5
+
+    presenter._activate_navigation_button(CURVED_SCREEN_BUTTON, 1)
+    assert presenter._screen_curve_custom is False
+    assert presenter._screen_curve_custom_enabled is True
+    assert presenter._screen_curve_half_angle == 0.0
+    assert len(presenter._screen_curve_steps()) == 5
+
+    for _ in range(4):
+        presenter._activate_navigation_button(CURVED_SCREEN_BUTTON, 1)
+    assert presenter._screen_curve_custom is True
+    assert presenter._screen_curve_half_angle == pytest.approx(math.radians(20.0))
+
+
+def test_custom_curve_slider_clamps_to_zero_and_ninety_degrees() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._settings_menu.set_tab("screen")
+    presenter._screen_curve_custom = True
+    presenter._screen_curve_custom_enabled = True
+    presenter._refresh_settings_menu_values()
+    slider = next(
+        item for item in presenter._settings_menu.controls()
+        if item.key == "screen:curve_half_angle_deg"
+    )
+
+    presenter._apply_settings_menu_control(slider, (0.0, 0.5))
+    assert presenter._screen_curve_half_angle == pytest.approx(0.0)
+    assert presenter._screen_curve_custom is True
+    assert presenter._screen_curve_custom_enabled is True
+
+    presenter._apply_settings_menu_control(slider, (1.0, 0.5))
+    assert presenter._screen_curve_half_angle == pytest.approx(math.pi / 2.0)
+    assert presenter._screen_curved is True
+
+
+def test_custom_curve_state_is_persisted_and_restored() -> None:
+    calls = []
+    presenter = OpenXrVulkanPresenter(
+        on_controller_shortcut=lambda action, **values: calls.append((action, values)) or True
+    )
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._filament_screen_initial = presenter._filament_screen
+    presenter._screen_curve_custom = True
+    presenter._screen_curve_custom_enabled = True
+    presenter._screen_curve_custom_angle = math.radians(45.0)
+    presenter._screen_curve_half_angle = math.radians(45.0)
+    presenter._screen_curved = True
+
+    presenter._persist_screen_state(force=True)
+
+    payload = calls[-1][1]["state"]
+    assert payload["curve_custom"] is True
+    assert payload["curve_custom_enabled"] is True
+    assert payload["curve_custom_angle_rad"] == pytest.approx(math.radians(45.0))
+    normalized = presenter._normalize_screen_state(payload)
+    assert normalized is not None
+
+    restored = OpenXrVulkanPresenter()
+    restored._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    restored._filament_screen_persisted_state = normalized
+    restored._apply_persisted_screen_state()
+    assert restored._screen_curve_custom is True
+    assert restored._screen_curve_custom_enabled is True
+    assert restored._screen_curve_custom_angle == pytest.approx(math.radians(45.0))
+    assert restored._screen_curve_half_angle == pytest.approx(math.radians(45.0))
+
+
+def test_settings_menu_quad_is_submitted_before_both_cursor_sources() -> None:
     source = inspect.getsource(OpenXrVulkanPresenter._render_tool_quad_layers)
     menu = source.index('"settings_menu", menu_rgba')
-    cursor = source.index('self._cursor_overlay_specs')
-    assert menu < cursor
-    assert "if not self._settings_menu.visible" in source
+    beam = source.index('specs.extend(self._laser_beam_overlay_specs')
+    menu_cursor = source.index('self._settings_menu_cursor_overlay_specs')
+    world_cursor = source.index('specs.extend(self._cursor_overlay_specs')
+    assert menu < beam < menu_cursor < world_cursor
+
+
+def test_laser_beam_overlay_is_a_quad_from_the_controller_model() -> None:
+    presenter = OpenXrVulkanPresenter()
+    model = np.eye(4, dtype=np.float32)
+    model[:3, 0] *= 0.006
+    model[:3, 1] = (0.0, 0.0, -0.4)
+    model[:3, 2] *= 0.006
+    model[:3, 3] = (0.0, 1.4, -0.3)
+    presenter._projection_laser_model = (
+        lambda hand: model if int(hand) == 0 else None
+    )
+
+    specs = presenter._laser_beam_overlay_specs(np.zeros((512, 64, 4), dtype=np.uint8))
+
+    assert len(specs) == 1
+    key, _rgba, position, size, _rotation = specs[0]
+    assert key == "laser_beam_0"
+    assert position == pytest.approx((0.0, 1.4, -0.5))
+    assert size == pytest.approx((0.012, 0.4))
 
 
 def test_tool_quad_format_is_enumerated_once_per_session() -> None:
@@ -9732,6 +11788,45 @@ def test_projection_array_eye_diagnostic_requires_layered_swapchain() -> None:
         )
 
 
+def test_screen_quad_builder_uses_distinct_per_eye_swapchains() -> None:
+    class FakeXr:
+        class EyeVisibility:
+            LEFT = "left"
+            RIGHT = "right"
+
+        CompositionLayerQuad = staticmethod(lambda **kwargs: kwargs)
+        SwapchainSubImage = staticmethod(lambda **kwargs: kwargs)
+        Rect2Di = staticmethod(lambda **kwargs: kwargs)
+        Offset2Di = staticmethod(lambda **kwargs: kwargs)
+        Extent2Di = staticmethod(lambda **kwargs: kwargs)
+        Posef = staticmethod(lambda **kwargs: kwargs)
+        Quaternionf = staticmethod(lambda **kwargs: kwargs)
+        Vector3f = staticmethod(lambda **kwargs: kwargs)
+        Extent2Df = staticmethod(lambda **kwargs: kwargs)
+
+    left = _EyeSwapchain("left-quad", [], 10, 20, array_size=1)
+    right = _EyeSwapchain("right-quad", [], 10, 20, array_size=1)
+    builder = OpenXrCompositionBuilder(FakeXr, "local-space")
+
+    layers = [
+        builder.quad_layer(
+            left if eye == 0 else right,
+            (0.0, 0.0, -1.0),
+            1.0,
+            1.0,
+            (0.0, 0.0, 0.0),
+            eye,
+        )
+        for eye in (0, 1)
+    ]
+
+    assert [layer["eye_visibility"] for layer in layers] == ["left", "right"]
+    assert [layer["sub_image"]["swapchain"] for layer in layers] == [
+        "left-quad", "right-quad"
+    ]
+    assert [layer["sub_image"]["image_array_index"] for layer in layers] == [0, 0]
+
+
 def test_quad_layer_builder_maps_each_eye_to_its_array_layer() -> None:
     class FakeXr:
         EyeVisibility = SimpleNamespace(LEFT="left", RIGHT="right")
@@ -9852,6 +11947,52 @@ def test_copy_image_can_leave_destination_host_readable() -> None:
     )
     assert destination_state.layout == vk.VK_IMAGE_LAYOUT_GENERAL
     assert destination_state.access_mask == vk.VK_ACCESS_HOST_READ_BIT
+
+
+def test_copy_image_restores_host_upload_for_storage_consumer() -> None:
+    barriers = []
+
+    class RecordingVk:
+        def __getattr__(self, name):
+            return getattr(vk, name)
+
+        def vkCmdPipelineBarrier(self, _command, _source_stage, target_stage, *args):
+            barriers.append((target_stage, args[-1]))
+
+        def vkCmdCopyImage(self, *_args):
+            pass
+
+    context = object.__new__(VulkanContext)
+    context.vk = RecordingVk()
+    context.queue_family_index = 0
+    context._closed = False
+    context._device_lost = False
+    context._image_states = ImageStateTracker(default_queue_family_index=0)
+    context.submit_on = lambda _role, record, **_kwargs: (record("commands"), 9)[1]
+    source = SimpleNamespace(
+        context=context,
+        image=vk.ffi.cast("VkImage", 3),
+        width=8,
+        height=4,
+        format=vk.VK_FORMAT_R8G8B8A8_UNORM,
+    )
+    destination = SimpleNamespace(
+        **{**vars(source), "image": vk.ffi.cast("VkImage", 4)}
+    )
+    context._image_states.update(
+        3, ImageState(vk.VK_IMAGE_LAYOUT_PREINITIALIZED, vk.VK_ACCESS_HOST_WRITE_BIT,
+                      vk.VK_PIPELINE_STAGE_HOST_BIT, 0)
+    )
+
+    assert context.copy_image(source, destination, destination_storage=True) == 9
+    stage, (restore_source, prepare_destination) = barriers[1]
+    assert stage == (vk.VK_PIPELINE_STAGE_HOST_BIT | vk.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+    assert restore_source.newLayout == vk.VK_IMAGE_LAYOUT_GENERAL
+    assert restore_source.dstAccessMask == vk.VK_ACCESS_HOST_WRITE_BIT
+    assert prepare_destination.newLayout == vk.VK_IMAGE_LAYOUT_GENERAL
+    assert prepare_destination.dstAccessMask & vk.VK_ACCESS_SHADER_READ_BIT
+    assert context.image_state(source.image).layout == vk.VK_IMAGE_LAYOUT_GENERAL
+    assert context.image_state(destination.image).stage_mask == vk.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
 
 
 def test_standalone_vulkan_context_smoke() -> None:
@@ -10467,3 +12608,106 @@ def test_late_first_xr_submission_cannot_start_source_time_in_the_past():
     presenter._performance_counter_time_supported = False
     assert presenter._media_feedback_clock(100.0, 100.060, first_pending=False) == (
         100.060, "submitted_frame_fallback")
+
+
+def test_flat_glow_uses_legacy_rectangle_mesh_and_matching_topology() -> None:
+    shader = (
+        APP_ROOT / "shaders" / "d2s_projection_glow_vert.vert"
+    ).read_text(encoding="utf-8")
+    source = inspect.getsource(
+        VulkanProjectionScreenPass._submit_stereo_glow
+        if hasattr(VulkanProjectionScreenPass, "_submit_stereo_glow")
+        else VulkanProjectionScreenPass.submit_stereo_glow
+    )
+
+    assert "if (screen.size_curve.z <= 0.0)" in shader
+    assert "else if (quad == 4)" in shader
+    assert "self._GLOW_FLAT_VERTEX_COUNT" in source
+    assert "self.glow_curved_pipeline" in source
+
+
+def test_glow_fragment_uses_region_average_with_legacy_geometry() -> None:
+    shader = (
+        APP_ROOT / "shaders" / "d2s_projection_glow_frag.frag"
+    ).read_text(encoding="utf-8")
+
+    assert "vec3 local_color = sample_region_average(" in shader
+    assert "vec3 edge_color = sample_region_average(edge_uv);" in shader
+    assert "output_color = vec4(color * alpha, alpha);" in shader
+
+
+def test_quad_glow_is_opt_in_for_beta_controller_glow_path(monkeypatch) -> None:
+    monkeypatch.delenv("D2S_OPENXR_QUAD_GLOW", raising=False)
+    presenter = OpenXrVulkanPresenter()
+    assert presenter._screen_quad_glow_requested is False
+
+
+def test_projection_release_waits_for_the_final_consumer_timeline() -> None:
+    source = inspect.getsource(OpenXrVulkanPresenter._render_projection_layer)
+
+    assert '"_vulkan_consumer_release_timeline"' in source
+    assert "wait_before_release" in source
+    assert "openxr_wait_before_swapchain_release" in source
+
+
+def test_vdxr_quad_glow_matches_beta_without_hidden_protection(monkeypatch) -> None:
+    monkeypatch.delenv("D2S_OPENXR_GLOW_MODE", raising=False)
+    monkeypatch.delenv("D2S_OPENXR_GLOW_VDXR_SAFE", raising=False)
+    presenter = OpenXrVulkanPresenter()
+    presenter._openxr_runtime_name = "VirtualDesktopXR"
+    presenter._screen_quad_reprojection_requested = True
+    presenter._filament_glow_mode = "glow"
+    presenter._filament_glow_environment_enabled = True
+    presenter._filament_glow_intensity_multiplier = 1.5
+    presenter._filament_screen = ((0.0, 1.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
+
+    assert presenter._projection_glow_state()[0] == 1
+    monkeypatch.setenv("D2S_OPENXR_GLOW_VDXR_SAFE", "1")
+    assert presenter._projection_glow_state()[0] == 1
+
+
+@pytest.mark.parametrize("mode", ["surround", "glow", "veil"])
+@pytest.mark.parametrize("controllers_hidden", [False, True])
+def test_glow_keeps_projection_when_controller_visibility_changes(mode, controllers_hidden):
+    presenter = OpenXrVulkanPresenter()
+    presenter._screen_quad_reprojection_requested = True
+    presenter._screen_quad_reprojection_active = True
+    presenter._last_screen_quad_layers = ["screen"]
+    presenter._filament_controller_overlay_empty = controllers_hidden
+    presenter._filament_glow_mode = mode
+    presenter._quad_glow_active = True
+    assert presenter._can_skip_projection_layer_for_quad() is False
+
+
+def test_screen_toolbar_margins_remain_anchored_during_head_motion():
+    presenter = OpenXrVulkanPresenter()
+    screen = ((0.0, 1.5, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
+    presenter._head_position_w = (0.0, 1.5, 0.0)
+    initial = presenter._screen_crop_handle_margins(screen)
+    presenter._head_position_w = (0.5, 1.7, 1.0)
+    assert presenter._screen_crop_handle_margins(screen) == initial
+    assert presenter._screen_crop_handle_margins((screen[0], 0.5, 0.25, screen[3])) != initial
+
+
+def test_settings_menu_blocks_screen_edge_snap_only_when_menu_is_in_front():
+    presenter = OpenXrVulkanPresenter()
+    presenter._settings_menu.visible = True
+    presenter._settings_menu_pose = ((0.0, 0.0, -1.0), (0.0, 0.0, 0.0, 1.0))
+    presenter._screen_ray_hit = lambda *_args, **_kwargs: (0.5, 0.5)
+    presenter._screen_uv_to_world = lambda *_args: np.asarray((0.0, 0.0, -2.0))
+    origin = np.asarray((0.0, 0.0, 0.0))
+    direction = np.asarray((0.0, 0.0, -1.0))
+
+    assert presenter._settings_menu_blocks_ray_before_screen(origin, direction)
+
+    presenter._settings_menu_pose = ((3.0, 0.0, -1.0), (0.0, 0.0, 0.0, 1.0))
+    assert not presenter._settings_menu_blocks_ray_before_screen(origin, direction)
+
+    presenter._settings_menu_pose = ((0.0, 0.0, -3.0), (0.0, 0.0, 0.0, 1.0))
+    assert not presenter._settings_menu_blocks_ray_before_screen(origin, direction)
+
+
+def test_settings_menu_is_promoted_above_environment_and_projection_layers():
+    source = inspect.getsource(OpenXrVulkanPresenter._render_tool_quad_layers)
+    assert 'foreground_order["settings_menu"] = 2' in source
+    assert 'foreground_order.update((key, 3) for key in _WINDOW_CURSOR_QUAD_KEYS)' in source

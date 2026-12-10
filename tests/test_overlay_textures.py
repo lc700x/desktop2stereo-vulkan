@@ -2,24 +2,29 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from PIL import Image, ImageDraw
-
 from gui.localization import MESSAGE_CATALOGS, gettext_for, normalize_locale
+from PIL import Image, ImageDraw
 from xr_viewer.overlay_textures import (
     _fit_overlay_font,
     build_controller_callout_rgba,
-    build_settings_menu_rgba,
     build_screen_adjust_osd_rgba,
     build_screen_preset_osd_rgba,
+    build_settings_menu_rgba,
     load_overlay_font,
 )
 from xr_viewer.settings_menu import (
     _CONTENT_LEFT,
+    _CONTENT_PANEL_LEFT,
     _CONTENT_RIGHT,
+    _CONTENT_WIDTH,
+    _MENU_CONTROL_GAP,
+    _MENU_SCROLLBAR_LEFT,
+    _MENU_SCROLLBAR_WIDTH,
+    _MENU_SLIDER_LABEL_OFFSET,
     _SCREEN_LAYOUT_CONTENT_BOTTOM,
     OPENXR_MENU_COLORS,
-    OpenXrSettingsMenu,
     SETTINGS_MENU_TEXTURE_SIZE,
+    OpenXrSettingsMenu,
 )
 
 
@@ -30,6 +35,25 @@ def _token_rgb(name):
 
 def _token_rgba(name, alpha=255):
     return _token_rgb(name) + (alpha,)
+
+
+def _composite_rgba(foreground, background):
+    source_alpha = foreground[3] / 255.0
+    background_alpha = background[3] / 255.0
+    output_alpha = source_alpha + background_alpha * (1.0 - source_alpha)
+    if output_alpha <= 0.0:
+        return 0, 0, 0, 0
+    channels = tuple(
+        round(
+            (
+                foreground[index] * source_alpha
+                + background[index] * background_alpha * (1.0 - source_alpha)
+            )
+            / output_alpha
+        )
+        for index in range(3)
+    )
+    return channels + (round(output_alpha * 255.0),)
 
 
 def test_openxr_settings_menu_text_uses_every_gui_locale_catalog():
@@ -148,9 +172,11 @@ def test_settings_menu_canvas_has_room_below_bottom_controls():
         for group in layout.groups
         if not group.fixed
     )
-    assert group_bottom == pytest.approx(768)
     assert _SCREEN_LAYOUT_CONTENT_BOTTOM == 784
-    assert layout.scroll_max == pytest.approx(0)
+    assert group_bottom - layout.content_viewport[3] * rgba.shape[0] == pytest.approx(
+        layout.scroll_max
+    )
+    assert layout.scroll_max > 0
 
 
 def test_settings_menu_shows_a_right_scrollbar_only_when_content_overflows():
@@ -163,7 +189,7 @@ def test_settings_menu_shows_a_right_scrollbar_only_when_content_overflows():
     viewport = tuple(round(value * size) for value, size in zip(
         layout.content_viewport, (1024, 832, 1024, 832)
     ))
-    scrollbar_x = viewport[2] - 8
+    scrollbar_x = _MENU_SCROLLBAR_LEFT + _MENU_SCROLLBAR_WIDTH // 2
     track_top = viewport[1] + 8
     track_bottom = viewport[3] - 8
     at_top = build_settings_menu_rgba(menu, {})
@@ -179,7 +205,12 @@ def test_settings_menu_shows_a_right_scrollbar_only_when_content_overflows():
     menu = OpenXrSettingsMenu()
     menu.set_tab("room")
     no_overflow = build_settings_menu_rgba(menu, {})
-    assert tuple(no_overflow[400, scrollbar_x, :3]) == _token_rgb("surface_container")
+    no_overflow_track = no_overflow[
+        track_top:track_bottom,
+        _MENU_SCROLLBAR_LEFT:_MENU_SCROLLBAR_LEFT + _MENU_SCROLLBAR_WIDTH,
+        :3,
+    ]
+    assert not np.any(np.all(no_overflow_track == _token_rgb("text_secondary"), axis=2))
 
 
 def test_settings_menu_omits_the_global_title_and_left_aligns_section_headings():
@@ -188,12 +219,12 @@ def test_settings_menu_omits_the_global_title_and_left_aligns_section_headings()
 
     shell = _token_rgba("surface", 250)
     assert tuple(rgba[20, SETTINGS_MENU_TEXTURE_SIZE[0] // 2]) == shell
-    title_pixels = rgba[32:80, 272:500, :3]
-    title_mask = np.all(title_pixels == _token_rgb("text_secondary"), axis=2)
+    title_pixels = rgba[48:96, _CONTENT_PANEL_LEFT:_CONTENT_PANEL_LEFT + 240, :3]
+    title_mask = np.all(title_pixels == _token_rgb("text_primary"), axis=2)
     xs = np.where(title_mask.any(axis=0))[0]
     assert xs.size
     assert 15 <= xs.min() <= 19
-    assert xs.max() < 190
+    assert xs.max() < 210
 
 
 @pytest.mark.parametrize(
@@ -220,7 +251,9 @@ def test_each_settings_group_heading_aligns_to_its_own_card(
     rgba = build_settings_menu_rgba(menu, values, lang="EN")
     muted = _token_rgb("text_secondary")
     shell = _token_rgba("surface", 250)
-    card = _token_rgba("surface_container")
+    card = _composite_rgba(
+        _token_rgba("surface_container", 232), shell
+    )
     titled_groups = [group for group in layout.groups if group.title]
 
     assert titled_groups
@@ -231,7 +264,8 @@ def test_each_settings_group_heading_aligns_to_its_own_card(
             for value, size in zip(group.rect, (1024, 832, 1024, 832))
         )
         title_area = rgba[y0:y0 + 36, x0:x1, :3]
-        title_mask = np.all(title_area == muted, axis=2)
+        title_colour = _token_rgb("text_primary") if group.primary else muted
+        title_mask = np.all(title_area == title_colour, axis=2)
         ys, xs = np.where(title_mask)
         assert xs.size, (tab, group.key, group.title)
         assert 15 <= xs.min() <= 19, (tab, group.key, group.title, int(xs.min()))
@@ -239,7 +273,7 @@ def test_each_settings_group_heading_aligns_to_its_own_card(
         if not group.fixed:
             center_x = (x0 + x1) // 2
             assert tuple(rgba[y0 + 36, center_x]) == shell
-            assert tuple(rgba[y0 + 40, center_x]) == card
+            assert tuple(rgba[y0 + 41, center_x]) == card
 
 
 def test_settings_menu_content_card_has_balanced_bottom_inset():
@@ -252,14 +286,23 @@ def test_settings_menu_content_card_has_balanced_bottom_inset():
     assert tuple(rgba[height - 25, center_x]) == _token_rgba("surface", 250)
 
 
-def test_screen_subsections_use_main_gui_navigation_palette():
+def test_screen_subsections_use_navigation_rail_glass_states():
     menu = OpenXrSettingsMenu()
     rgba = build_settings_menu_rgba(menu, {})
 
-    assert tuple(rgba[80, 320]) == _token_rgba("selection_container")
-    assert tuple(rgba[80, 640]) == _token_rgba("primary_container")
-    assert tuple(rgba[102, 320]) == _token_rgba("selection_container")
-    assert tuple(rgba[102, 640]) == _token_rgba("primary_container")
+    controls = {control.key: control for control in menu.controls()}
+    layout_x = round(
+        (controls["screen:section:layout"].rect[0]
+         + controls["screen:section:layout"].rect[2]) * 512
+    )
+    crop_x = round(
+        (controls["screen:section:crop"].rect[0]
+         + controls["screen:section:crop"].rect[2]) * 512
+    )
+    assert tuple(rgba[88, layout_x]) == _token_rgba("selection_container")
+    assert tuple(rgba[88, crop_x]) == _token_rgba("surface", 244)
+    assert tuple(rgba[120, layout_x]) == _token_rgba("selection_container")
+    assert tuple(rgba[120, crop_x]) == _token_rgba("surface", 244)
 
 
 def test_settings_menu_shell_has_equal_texture_edge_margins():
@@ -277,10 +320,13 @@ def test_settings_menu_shell_has_equal_texture_edge_margins():
     assert tuple(rgba[center_y, 20]) == shell
     assert tuple(rgba[center_y, 15]) == transparent
     assert tuple(rgba[811, center_x]) == shell
-    assert tuple(rgba[816, center_x]) == transparent
-    assert tuple(rgba[817, center_x]) == transparent
+    assert tuple(rgba[813, center_x]) == _token_rgba("primary_hover", 224)
+    assert tuple(rgba[816, center_x]) == (0, 0, 0, 72)
+    assert tuple(rgba[821, center_x]) == transparent
     assert tuple(rgba[center_y, 1003]) == shell
-    assert tuple(rgba[center_y, 1008]) == transparent
+    assert tuple(rgba[center_y, 1005]) == _token_rgba("primary_hover", 224)
+    assert tuple(rgba[center_y, 1008]) == (0, 0, 0, 72)
+    assert tuple(rgba[center_y, 1011]) == transparent
 
 
 @pytest.mark.parametrize("tab", OpenXrSettingsMenu.tabs)
@@ -324,7 +370,7 @@ def test_openxr_settings_menu_text_is_centered_and_active_selection_has_no_under
     slider_center_y = round(
         (slider.rect[1] + slider.rect[3]) * rgba.shape[0] / 2
     )
-    label_top = slider_center_y - 43
+    label_top = slider_center_y - _MENU_SLIDER_LABEL_OFFSET
     text_region = rgba[label_top:label_top + 24, text_left:text_right, :3]
     text_mask = np.any(
         np.all(text_region == text_primary, axis=2)
@@ -341,7 +387,10 @@ def test_openxr_settings_menu_text_is_centered_and_active_selection_has_no_under
     bottom_y = round(flat.rect[3] * rgba.shape[0]) - 2
     below_y = round(flat.rect[3] * rgba.shape[0]) + 8
     assert tuple(rgba[bottom_y, center_x]) == _token_rgba("primary")
-    assert tuple(rgba[below_y, center_x]) == _token_rgba("surface_container")
+    assert tuple(rgba[below_y, center_x]) == _composite_rgba(
+        _token_rgba("surface_container", 232),
+        _token_rgba("surface", 250),
+    )
     stop = controls["runtime:stop"]
     stop_box = tuple(round(value * size) for value, size in zip(
         stop.rect, (rgba.shape[1], rgba.shape[0], rgba.shape[1], rgba.shape[0])
@@ -349,6 +398,110 @@ def test_openxr_settings_menu_text_is_centered_and_active_selection_has_no_under
     stop_region = rgba[stop_box[1]:stop_box[3], stop_box[0]:stop_box[2], :3]
     assert tuple(rgba[stop_box[1] + 10, (stop_box[0] + stop_box[2]) // 2]) == _token_rgba("destructive")
     assert np.any(np.all(stop_region == _token_rgb("destructive_text"), axis=2))
+
+
+def test_room_cards_render_real_environment_previews():
+    menu = OpenXrSettingsMenu()
+    menu.room_models = (
+        ("3d_cinema", "3D Cinema"),
+        ("hdr_universe", "HDR Universe"),
+    )
+    menu.set_tab("room")
+    values = {
+        "show_glow_tab": True,
+        "room:model": "3d_cinema",
+    }
+    rgba = build_settings_menu_rgba(menu, values, lang="EN")
+    controls = {
+        control.key: control
+        for control in menu.controls(show_glow=True, values=values)
+        if control.key.startswith("room:model:")
+    }
+
+    assert set(controls) == {"room:model:3d_cinema", "room:model:hdr_universe"}
+    for control in controls.values():
+        x0, y0, x1, y1 = tuple(
+            round(value * size)
+            for value, size in zip(
+                control.rect, (1024, 832, 1024, 832)
+            )
+        )
+        preview = rgba[y0 + 8:y1 - 48, x0 + 8:x1 - 8, :3]
+        assert preview.std() > 8.0
+        assert len(np.unique(preview.reshape(-1, 3), axis=0)) >= 256
+
+
+def test_selected_settings_tab_icon_uses_maximum_contrast_white():
+    menu = OpenXrSettingsMenu()
+    tab = next(control for control in menu.controls() if control.key == "tab:screen")
+    rgba = build_settings_menu_rgba(menu, {}, lang="EN")
+    x0, y0, _x1, _y1 = tuple(
+        round(value * size)
+        for value, size in zip(tab.rect, (1024, 832, 1024, 832))
+    )
+    icon_region = rgba[y0 + 8:y0 + 56, x0 + 8:x0 + 48, :3]
+
+    assert np.count_nonzero(
+        np.all(icon_region == _token_rgb("selection_text"), axis=2)
+    ) >= 100
+    assert not np.any(
+        np.all(icon_region == _token_rgb("primary_hover"), axis=2)
+    )
+
+
+def test_slider_text_keeps_a_safe_inset_inside_its_control_shell():
+    menu = OpenXrSettingsMenu()
+    menu.set_tab("picture")
+    controls = {control.key: control for control in menu.controls()}
+    slider = controls["color_brightness"]
+    minus = controls["step:minus:color_brightness"]
+    plus = controls["step:plus:color_brightness"]
+    rgba = build_settings_menu_rgba(
+        menu, {"color_brightness": 1.0}, lang="EN"
+    )
+
+    def pixel_rect(control):
+        return tuple(
+            round(value * size)
+            for value, size in zip(
+                control.rect, (1024, 832, 1024, 832)
+            )
+        )
+
+    _x0, y0, _x1, y1 = pixel_rect(slider)
+    center_y = (y0 + y1) // 2
+    label_top = center_y - _MENU_SLIDER_LABEL_OFFSET
+    row_left = pixel_rect(minus)[0]
+    row_right = pixel_rect(plus)[2]
+    text_colors = (
+        _token_rgb("text_primary"),
+        _token_rgb("text_secondary"),
+    )
+    for inset_region in (
+        rgba[label_top - 2:label_top + 24, row_left:row_left + 15, :3],
+        rgba[label_top - 2:label_top + 24, row_right - 15:row_right, :3],
+    ):
+        mask = np.zeros(inset_region.shape[:2], dtype=bool)
+        for color in text_colors:
+            mask |= np.all(inset_region == color, axis=2)
+        assert not np.any(mask)
+
+    text_band = rgba[
+        label_top - 2:label_top + 26,
+        row_left + 16:row_right - 15,
+        :3,
+    ]
+    label_ys, _label_xs = np.where(
+        np.all(text_band == _token_rgb("text_primary"), axis=2)
+    )
+    value_ys, _value_xs = np.where(
+        np.all(text_band == _token_rgb("text_secondary"), axis=2)
+    )
+    assert label_ys.size and value_ys.size
+    assert (label_ys.min() + label_ys.max()) / 2 == pytest.approx(
+        (value_ys.min() + value_ys.max()) / 2,
+        abs=2.0,
+    )
 
 
 def test_screen_shape_choices_have_equal_width_and_symmetric_spacing():
@@ -369,10 +522,23 @@ def test_screen_shape_choices_have_equal_width_and_symmetric_spacing():
         for (_, _, right, _), (next_left, _, _, _) in zip(boxes, boxes[1:])
     ]
 
-    assert widths == [160, 160, 160, 160]
-    assert gaps == [16, 16, 16]
-    assert boxes[0][0] - _CONTENT_LEFT == 0
-    assert _CONTENT_RIGHT - boxes[-1][2] == 0
+    expected_width = (_CONTENT_WIDTH - 4 * _MENU_CONTROL_GAP) // 5
+    assert widths == [expected_width] * 5
+    assert gaps == [_MENU_CONTROL_GAP] * 4
+    assert boxes[0][0] - _CONTENT_LEFT == _CONTENT_RIGHT - boxes[-1][2]
+
+
+def test_custom_curve_choice_renders_without_selection_key_error():
+    menu = OpenXrSettingsMenu()
+    menu.set_tab("screen")
+    values = {
+        "screen:curve_custom": True,
+        "screen:curve_half_angle": np.deg2rad(45.0),
+        "screen:curve_half_angle_deg": 45.0,
+    }
+    rgba = build_settings_menu_rgba(menu, values)
+    assert rgba.shape[:2] == (832, 1024)
+    assert np.any(rgba[..., 3])
 
 
 @pytest.mark.parametrize(("value", "at_left"), ((0.25, True), (2.0, False)))
@@ -419,7 +585,10 @@ def test_openxr_slider_icon_buttons_show_meta_hover_press_and_disabled_states():
 
     assert tuple(hovered[center_y - 12, center_x, :3]) == _token_rgb("primary_hover")
     assert tuple(pressed[center_y - 12, center_x, :3]) == _token_rgb("primary")
-    assert tuple(at_limit[center_y - 12, center_x, :3]) == _token_rgb("surface_container")
+    assert tuple(at_limit[center_y - 12, center_x]) == _composite_rgba(
+        _token_rgba("surface_container", 232),
+        _token_rgba("surface", 250),
+    )
 
 
 def test_openxr_hover_keeps_the_selected_option_visual():
@@ -434,7 +603,7 @@ def test_openxr_hover_keeps_the_selected_option_visual():
     assert tuple(hovered[sample_y, sample_x]) == _token_rgba("selection_container")
 
 
-def test_openxr_unselected_option_uses_main_gui_highlight():
+def test_openxr_unselected_option_uses_navigation_glass_and_hover_highlight():
     menu = OpenXrSettingsMenu()
     control = next(control for control in menu.controls() if control.key == "screen:type:subtle")
     normal = build_settings_menu_rgba(menu, {})
@@ -442,11 +611,16 @@ def test_openxr_unselected_option_uses_main_gui_highlight():
     sample_x = round((control.rect[0] + control.rect[2]) * 1024 / 2)
     sample_y = round(control.rect[1] * 832) + 8
 
-    assert tuple(normal[sample_y, sample_x]) == _token_rgba("primary_container")
-    assert tuple(hovered[sample_y, sample_x]) == _token_rgba("primary_hover")
+    shell = _token_rgba("surface", 250)
+    assert tuple(normal[sample_y, sample_x]) == _composite_rgba(
+        _token_rgba("surface", 244), shell
+    )
+    assert tuple(hovered[sample_y, sample_x]) == _composite_rgba(
+        _token_rgba("surface_container_high", 248), shell
+    )
 
 
-def test_openxr_step_buttons_use_main_gui_blue():
+def test_openxr_step_buttons_use_navigation_glass():
     menu = OpenXrSettingsMenu()
     menu.set_tab("picture")
     control = next(
@@ -460,11 +634,14 @@ def test_openxr_step_buttons_use_main_gui_blue():
     center_y = round(((y0 + y1) * 0.5) * rgba.shape[0])
 
     sample = tuple(rgba[center_y - 12, center_x])
-    assert sample == _token_rgba("primary_container")
-    assert sample != _token_rgba("surface_container_high")
+    assert sample == _composite_rgba(
+        _token_rgba("surface", 244),
+        _token_rgba("surface", 250),
+    )
+    assert sample != _token_rgba("primary_container")
 
 
-def test_openxr_unselected_navigation_tab_uses_main_gui_blue():
+def test_openxr_unselected_navigation_tab_uses_navigation_glass():
     menu = OpenXrSettingsMenu()
     menu.set_tab("screen")
     control = next(
@@ -475,8 +652,8 @@ def test_openxr_unselected_navigation_tab_uses_main_gui_blue():
     sample_x = round(x0 * rgba.shape[1]) + 8
     sample_y = round(((y0 + y1) * 0.5) * rgba.shape[0])
 
-    assert tuple(rgba[sample_y, sample_x]) == _token_rgba("primary_container")
-    assert tuple(rgba[sample_y, sample_x]) != _token_rgba("surface_container_high")
+    assert tuple(rgba[sample_y, sample_x]) == _token_rgba("surface", 244)
+    assert tuple(rgba[sample_y, sample_x]) != _token_rgba("primary_container")
 
 
 def test_openxr_stop_uses_main_gui_danger_palette():

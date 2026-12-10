@@ -26,10 +26,12 @@ from stereo_runtime.pipeline import (
     _prepare_frame_input,
     _prewarm_gpu_runtime_before_capture,
     _resolve_pipeline_render_size,
+    _runtime_media_depth_prefetch_enabled,
     _runtime_motion_gate_enabled,
     _runtime_output_device,
     _runtime_parallel_adaptive_backoff_enabled,
     _runtime_pending_depth_limit,
+    _runtime_presenter_backpressure_enabled,
     _save_downsample_filter_comparison,
     _save_preprocess_image_diagnostic,
     _unpack_raw_queue_item,
@@ -737,7 +739,26 @@ def test_coreml_viewer_parallel_enables_adaptive_backoff_by_default(monkeypatch)
     assert _runtime_parallel_adaptive_backoff_enabled(context) is True
 
 
-def test_media_depth_prefetch_enables_adaptive_backoff_by_default(monkeypatch):
+def test_local_media_depth_prefetch_enables_adaptive_backoff_by_default(monkeypatch):
+    monkeypatch.delenv("D2S_RUNTIME_PARALLEL_ADAPTIVE_BACKOFF", raising=False)
+    context = SimpleNamespace(
+        run_mode="Local Viewer",
+        capture_mode="File",
+        runtime_config=SimpleNamespace(
+            parallel_inference=True,
+            parallel_inference_workers=2,
+            use_coreml=False,
+        ),
+        stereo_runtime=SimpleNamespace(
+            depth_provider=SimpleNamespace(pipeline_slot_count=2)
+        ),
+    )
+
+    assert _runtime_parallel_adaptive_backoff_enabled(context) is True
+
+
+def test_openxr_media_depth_prefetch_is_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("D2S_MEDIA_DEPTH_PREFETCH", raising=False)
     monkeypatch.delenv("D2S_RUNTIME_PARALLEL_ADAPTIVE_BACKOFF", raising=False)
     context = SimpleNamespace(
         run_mode="OpenXR",
@@ -752,7 +773,8 @@ def test_media_depth_prefetch_enables_adaptive_backoff_by_default(monkeypatch):
         ),
     )
 
-    assert _runtime_parallel_adaptive_backoff_enabled(context) is True
+    assert _runtime_media_depth_prefetch_enabled(context) is False
+    assert _runtime_parallel_adaptive_backoff_enabled(context) is False
 
 
 
@@ -774,7 +796,7 @@ def test_coreml_viewer_parallel_adaptive_backoff_can_be_disabled(monkeypatch):
 
 
 def test_presenter_pressure_temporarily_limits_parallel_depth_and_recovers(monkeypatch):
-    monkeypatch.delenv("D2S_RUNTIME_PRESENTER_BACKPRESSURE", raising=False)
+    monkeypatch.setenv("D2S_RUNTIME_PRESENTER_BACKPRESSURE", "1")
     pressure = {"active": True}
     loop = object.__new__(RuntimePipelineLoop)
     loop.context = _dual_pending_context()
@@ -789,6 +811,28 @@ def test_presenter_pressure_temporarily_limits_parallel_depth_and_recovers(monke
     pressure["active"] = False
     assert loop._pending_depth_limit() == 2
     assert loop._presenter_backpressure_active is False
+
+
+def test_openxr_media_disables_presenter_backpressure_by_default(monkeypatch):
+    monkeypatch.delenv("D2S_RUNTIME_PRESENTER_BACKPRESSURE", raising=False)
+    context = SimpleNamespace(
+        run_mode="OpenXR",
+        capture_mode="File",
+        openxr_presenter_pressure=lambda: True,
+    )
+
+    assert _runtime_presenter_backpressure_enabled(context) is False
+
+
+def test_openxr_live_input_keeps_presenter_backpressure_default(monkeypatch):
+    monkeypatch.delenv("D2S_RUNTIME_PRESENTER_BACKPRESSURE", raising=False)
+    context = SimpleNamespace(
+        run_mode="OpenXR",
+        capture_mode="Monitor",
+        openxr_presenter_pressure=lambda: True,
+    )
+
+    assert _runtime_presenter_backpressure_enabled(context) is True
 
 
 def test_output_queue_cooldown_applies_with_parallel_scheduler(monkeypatch):
@@ -1082,6 +1126,41 @@ def test_rocm_ready_event_keeps_query_pending_path(monkeypatch):
     event = SimpleNamespace(wait=lambda: None, query=lambda: False)
 
     assert _cuda_event_ready(event) is False
+
+
+def test_rocm_query_failure_stops_pipeline_without_publishing_or_rebuilding():
+    from viewer.rocm_vulkan_interop import RocmCompletionEventError
+
+    failures = []
+    shutdown = threading.Event()
+    runtime_q = queue.Queue()
+
+    def query():
+        raise RocmCompletionEventError("hipEventQuery", 719)
+
+    def handle_error(exc):
+        failures.append(exc)
+        return True
+
+    loop = RuntimePipelineLoop(SimpleNamespace(
+        run_mode="OpenXR",
+        shutdown_event=shutdown,
+        runtime_q=runtime_q,
+        is_hard_idle=lambda: False,
+        is_source_paused=lambda: False,
+        log_source_health=lambda: None,
+        source_stat_inc=lambda *_args, **_kwargs: None,
+        on_rocm_device_error=handle_error,
+    ))
+    loop._pending_runtime_items = [(SimpleNamespace(cuda_ready_event=SimpleNamespace(query=query)),)]
+    loop._rebuild_after_consecutive_failures = lambda: pytest.fail("rebuild on a failed HIP device")
+
+    loop.run()
+
+    assert shutdown.is_set()
+    assert runtime_q.empty()
+    assert len(failures) == 1
+    assert failures[0].code == 719
 
 
 def _dual_pending_context(

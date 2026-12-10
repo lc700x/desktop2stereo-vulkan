@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from gui.localization import gettext_for, normalize_locale
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 from viewer.controller_help import get_controller_help_rows
 
 from .keyboard_layout import _KB_ROWS, _KB_TEX_H, _KB_TEX_W, _KB_UNITS_WIDE, _KeyEntry
@@ -27,6 +27,32 @@ from .settings_menu import (
 )
 
 _INTER_FONT_PATH = Path(__file__).resolve().parent / "fonts" / "InterVariable.ttf"
+_ENVIRONMENTS_ROOT = Path(__file__).resolve().parent / "environments"
+
+
+@lru_cache(maxsize=32)
+def _environment_card_preview(key: str, width: int, height: int) -> Image.Image:
+    """Load an environment preview as a cover crop, preserving aspect ratio."""
+    for filename in ("preview.jpg", "preview.png"):
+        path = _ENVIRONMENTS_ROOT / key / filename
+        if path.is_file():
+            try:
+                with Image.open(path) as source:
+                    return ImageOps.fit(
+                        source.convert("RGB"),
+                        (max(1, width), max(1, height)),
+                        method=Image.Resampling.LANCZOS,
+                        centering=(0.5, 0.5),
+                    )
+            except (OSError, ValueError):
+                break
+    fallback = Image.new("RGB", (max(1, width), max(1, height)), (8, 20, 34))
+    fallback_draw = ImageDraw.Draw(fallback)
+    fallback_draw.ellipse(
+        (width * 0.18, height * 0.12, width * 0.82, height * 0.88),
+        fill=(13, 34, 58),
+    )
+    return fallback
 
 
 def build_msdf_text_osd_rgba(
@@ -226,6 +252,7 @@ def _fit_overlay_font(
 
 def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, lang="EN"):
     """Rasterize the shared, grid-aligned XR settings layout."""
+    del cursor_uv  # The cursor is a separate compositor layer.
     width, height = SETTINGS_MENU_TEXTURE_SIZE
     image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
@@ -236,9 +263,12 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
 
     colors = {
         "shell": rgba("surface", 250),
+        "shell_shadow": (0, 0, 0, 72),
         "header": rgba("surface_header"),
-        "card": rgba("surface_container"),
+        "card": rgba("surface_container", 232),
         "card_alt": rgba("surface_container_high"),
+        "control": rgba("surface", 244),
+        "control_hover": rgba("surface_container_high", 248),
         "track": rgba("track"),
         "blue": rgba("primary"),
         "blue_hover": rgba("primary_hover"),
@@ -256,6 +286,13 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         "stop_pressed": rgba("destructive_pressed"),
         "stop_text": rgba("destructive_text"),
     }
+    page_title_size = 22
+    card_title_size = 18
+    body_font_size = 18
+    value_font_size = 16
+    button_padding_x = 16
+    button_padding_y = 4
+
     locale = normalize_locale(lang)
     prefer_cjk = locale == "CN"
     layout = menu.layout(
@@ -268,17 +305,25 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
     controls_by_key = {control.key: control for control in controls}
     translate = lambda message: gettext_for(locale, message)
     outer_inset = 16
+    shell_box = (
+        outer_inset,
+        outer_inset,
+        width - 1 - outer_inset,
+        height - 1 - outer_inset,
+    )
+    draw.rounded_rectangle(
+        (shell_box[0] + 3, shell_box[1] + 5, shell_box[2] + 3, shell_box[3] + 5),
+        radius=OPENXR_MENU_RADII["panel"],
+        fill=colors["shell_shadow"],
+    )
     draw.rounded_rectangle(
         # Use an explicit inclusive endpoint so the transparent margin is
         # exactly the same on all four sides of the texture.
-        (
-            outer_inset,
-            outer_inset,
-            width - 1 - outer_inset,
-            height - 1 - outer_inset,
-        ),
+        shell_box,
         radius=OPENXR_MENU_RADII["panel"],
         fill=colors["shell"],
+        outline=colors["blue_hover"][:3] + (224,),
+        width=3,
     )
     draw.rounded_rectangle(
         (
@@ -331,14 +376,40 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
             lines.append(current.rstrip())
         return "\n".join(lines)
 
-    def centered_text(target, text, box, font_size, *, bold=False, minimum=18, color=None):
+    def centered_text(target, text, box, font_size, *, bold=False, minimum=16, color=None):
         x0, y0, x1, y1 = box
-        font = _fit_overlay_font(
-            target, text, font_size, max(1, x1 - x0 - 16),
-            prefer_cjk=prefer_cjk, bold=bold, minimum=minimum,
-        )
-        wrapped = wrap_text(target, text, font, max(1, x1 - x0 - 16))
-        bbox = target.multiline_textbbox((0, 0), wrapped, font=font, spacing=2, align="center")
+        max_width = max(1, x1 - x0 - 2 * button_padding_x)
+        max_height = max(1, y1 - y0 - 2 * button_padding_y)
+        font = None
+        wrapped = str(text)
+        bbox = (0, 0, 0, 0)
+        for candidate_size in range(int(font_size), int(minimum) - 1, -1):
+            candidate_font = _load_overlay_font_cached(
+                candidate_size, None, prefer_cjk, bool(bold), not prefer_cjk
+            )
+            candidate_wrapped = wrap_text(
+                target, text, candidate_font, max_width
+            )
+            candidate_bbox = target.multiline_textbbox(
+                (0, 0), candidate_wrapped,
+                font=candidate_font, spacing=2, align="center",
+            )
+            if (
+                candidate_bbox[2] - candidate_bbox[0] <= max_width
+                and candidate_bbox[3] - candidate_bbox[1] <= max_height
+            ):
+                font = candidate_font
+                wrapped = candidate_wrapped
+                bbox = candidate_bbox
+                break
+        if font is None:
+            font = _load_overlay_font_cached(
+                int(minimum), None, prefer_cjk, bool(bold), not prefer_cjk
+            )
+            wrapped = wrap_text(target, text, font, max_width)
+            bbox = target.multiline_textbbox(
+                (0, 0), wrapped, font=font, spacing=2, align="center"
+            )
         text_width = bbox[2] - bbox[0]
         text_height = bbox[3] - bbox[1]
         target.multiline_text(
@@ -355,15 +426,22 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         if key.startswith("tab:"):
             return key[4:] == menu.tab
         if key.startswith("screen:type:"):
+            custom = bool(values.get("screen:curve_custom", False))
+            if key == "screen:type:custom":
+                return custom
+            if custom:
+                return False
             target_angles = {
                 "screen:type:flat": 0.0,
                 "screen:type:subtle": np.deg2rad(20.0),
                 "screen:type:medium": np.deg2rad(30.0),
                 "screen:type:deep": 0.72,
             }
+            target = target_angles.get(key)
+            if target is None:
+                return False
             return abs(
-                float(values.get("screen:curve_half_angle", 0.0))
-                - float(target_angles[key])
+                float(values.get("screen:curve_half_angle", 0.0)) - target
             ) < 1e-3
         if key == "depth:toggle_stereo":
             return float(values.get("depth_strength", 0.0)) > 0.0
@@ -385,6 +463,8 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
             return bool(values.get("openxr_render_auto", False))
         if key.startswith("screen:section:"):
             return key.rsplit(":", 1)[1] == getattr(menu, "screen_section", "layout")
+        if key == "screen:crop_enabled":
+            return bool(values.get(key, True))
         if key == "screen:dynamic_crop":
             return bool(values.get("screen:dynamic_crop", False))
         if key == "screen:toggle_passthrough":
@@ -396,20 +476,22 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
             return
         x0, y0, x1, _y1 = pixel_rect(group)
         group_title = translate(group.title)
+        primary = bool(getattr(group, "primary", False))
+        font_size = page_title_size if primary else card_title_size
         font = _fit_overlay_font(
-            target, group_title, 20, x1 - x0 - 32,
-            prefer_cjk=prefer_cjk, bold=True, minimum=18,
+            target, group_title, font_size, x1 - x0 - 2 * button_padding_x,
+            prefer_cjk=prefer_cjk, bold=True, minimum=16,
         )
         bounds = target.textbbox((0, 0), group_title, font=font)
         title_height = bounds[3] - bounds[1]
         target.text(
             (
-                x0 + 16 - bounds[0],
+                x0 + button_padding_x - bounds[0],
                 y0 + (_MENU_TITLE_HEIGHT - title_height) / 2 - bounds[1],
             ),
             group_title,
             font=font,
-            fill=colors["muted"],
+            fill=colors["text"] if primary else colors["muted"],
         )
 
     def draw_navigation_icon(target, tab, left, top, color):
@@ -509,6 +591,20 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         box = pixel_rect(control)
         x0, y0, x1, y1 = box
         center_y = (y0 + y1) // 2
+        minus = controls_by_key[f"step:minus:{control.key}"]
+        plus = controls_by_key[f"step:plus:{control.key}"]
+        row_left = int(minus.rect[0] * width)
+        row_right = int(plus.rect[2] * width)
+        row_text_left = row_left + button_padding_x
+        row_text_right = row_right - button_padding_x
+        row_top = center_y - 48
+        row_bottom = center_y + 32
+        row_hovered = control.key == hover_key
+        target.rounded_rectangle(
+            (row_left, row_top, row_right, row_bottom),
+            radius=OPENXR_MENU_RADII["control"],
+            fill=colors["control_hover"] if row_hovered else colors["control"],
+        )
         current = float(values.get(control.key, control.minimum))
         fraction = max(
             0.0,
@@ -516,23 +612,23 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         )
         track_left = x0 + 10
         track_right = x1 - 10
-        placement = control.group == "screen_placement"
         target.rounded_rectangle(
             (track_left, center_y - 4, track_right, center_y + 4),
-            radius=4, fill=colors["text"] if placement else colors["track"],
+            radius=4, fill=colors["track"],
         )
         fill_x = int(track_left + (track_right - track_left) * fraction)
-        if not placement and fill_x > track_left:
+        if fill_x > track_left:
             target.rounded_rectangle(
                 (track_left, center_y - 4, fill_x, center_y + 4),
-                radius=4, fill=colors["blue_hover"] if control.key == hover_key else colors["blue"],
+                radius=4,
+                fill=colors["blue_hover"] if row_hovered else colors["blue"],
             )
         target.ellipse(
             (fill_x - 10, center_y - 10, fill_x + 10, center_y + 10),
             fill=colors["text"],
+            outline=colors["blue_hover"],
+            width=1,
         )
-        minus = controls_by_key[f"step:minus:{control.key}"]
-        plus = controls_by_key[f"step:plus:{control.key}"]
         for step_control, is_plus in ((minus, False), (plus, True)):
             sx0, sy0, sx1, sy1 = pixel_rect(step_control)
             step_x = (sx0 + sx1) // 2
@@ -545,23 +641,17 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
             elif step_hovered:
                 button_fill, glyph_color = colors["blue_hover"], colors["blue_state_text"]
             else:
-                button_fill, glyph_color = (
-                    colors["blue_container"], colors["blue_state_text"]
-                )
+                button_fill, glyph_color = colors["control"], colors["text"]
             step_box = (step_x - 16, center_y - 16, step_x + 16, center_y + 16)
-            if placement:
-                glyph_color = colors["text"] if step_control.enabled else colors["disabled"]
-                target.ellipse(step_box, outline=glyph_color, width=3 if step_pressed or step_hovered else 2)
-            else:
-                target.ellipse(step_box, fill=button_fill)
+            target.ellipse(step_box, fill=button_fill)
             target.line(
                 (step_x - 5, center_y, step_x + 5, center_y),
-                fill=glyph_color, width=3,
+                fill=glyph_color, width=2,
             )
             if is_plus:
                 target.line(
                     (step_x, center_y - 5, step_x, center_y + 5),
-                    fill=glyph_color, width=3,
+                    fill=glyph_color, width=2,
                 )
         label = translate(control.label)
         if control.key == "media_seek":
@@ -580,37 +670,124 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
                 if control.key == "openxr_render_scale"
                 else f"{current:.0f}% each"
                 if control.key in {"screen:crop_width", "screen:crop_height"}
+                else f"{current:.0f}°"
+                if control.key == "screen:curve_half_angle_deg"
                 else f"{current:.0f}%"
                 if control.key.startswith("screen:crop_")
                 else f"{current:.2f}"
             )
-        row_left = int(minus.rect[0] * width)
-        row_right = int(plus.rect[2] * width)
-        value_column = min(80, max(64, row_right - row_left - 128))
-        value_left = row_right - value_column
+        value_column = min(88, max(64, row_text_right - row_text_left - 128))
+        value_left = row_text_right - value_column
         label_font = _fit_overlay_font(
-            target, label, 18, max(1, value_left - row_left - 8),
-            prefer_cjk=prefer_cjk, minimum=18,
+            target, label, body_font_size,
+            max(1, value_left - row_text_left - 8),
+            prefer_cjk=prefer_cjk, minimum=16,
         )
         value_font = _fit_overlay_font(
-            target, value_text, 16, max(1, row_right - value_left),
+            target, value_text, value_font_size,
+            max(1, row_text_right - value_left),
             prefer_cjk=prefer_cjk, minimum=14,
         )
         label_box = target.textbbox((0, 0), label, font=label_font)
         value_box = target.textbbox((0, 0), value_text, font=value_font)
         label_top = center_y - _MENU_SLIDER_LABEL_OFFSET
+        text_center_y = label_top + 12
+        label_height = label_box[3] - label_box[1]
+        value_height = value_box[3] - value_box[1]
         target.text(
-            (row_left - label_box[0], label_top - label_box[1]),
+            (
+                row_text_left - label_box[0],
+                text_center_y - label_height / 2 - label_box[1],
+            ),
             label, font=label_font, fill=colors["text"],
         )
         value_width = value_box[2] - value_box[0]
         target.text(
-            (row_right - value_width - value_box[0], label_top - value_box[1]),
+            (
+                row_text_right - value_width - value_box[0],
+                text_center_y - value_height / 2 - value_box[1],
+            ),
             value_text, font=value_font,
             fill=colors["text"] if control.key == hover_key else colors["muted"],
         )
 
-    def draw_control(target, control):
+    def draw_environment_card(target, target_image, control):
+        box = pixel_rect(control)
+        x0, y0, x1, y1 = box
+        card_width = max(1, x1 - x0)
+        card_height = max(1, y1 - y0)
+        key = control.key.split(":", 2)[2]
+        hovered = control.key == hover_key
+        pressed = control.key == getattr(menu, "active_key", None)
+        active = selected_for(control)
+
+        card = _environment_card_preview(key, card_width, card_height).convert("RGBA")
+        if active or pressed or hovered:
+            tint = (
+                colors["blue"][:3] + (82,)
+                if pressed
+                else colors["selection_container"][:3] + (62,)
+                if active else (255, 255, 255, 22)
+            )
+            card = Image.alpha_composite(card, Image.new("RGBA", card.size, tint))
+
+        shade = Image.new("RGBA", card.size, (0, 0, 0, 0))
+        shade_draw = ImageDraw.Draw(shade)
+        shade_height = min(card_height, 64)
+        for offset in range(shade_height):
+            alpha = int(round(190 * (offset / max(1, shade_height - 1)) ** 1.55))
+            y = card_height - shade_height + offset
+            shade_draw.line((0, y, card_width, y), fill=(2, 10, 20, alpha))
+        card = Image.alpha_composite(card, shade)
+
+        mask = Image.new("L", card.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, card_width - 1, card_height - 1),
+            radius=OPENXR_MENU_RADII["group"],
+            fill=255,
+        )
+        card.putalpha(mask)
+        target_image.alpha_composite(card, (x0, y0))
+
+        label_box = (x0 + 8, y1 - 42, x1 - 8, y1 - 8)
+        label_fill = (
+            colors["selection_container"]
+            if active or pressed else rgba("surface_header", 224)
+        )
+        target.rounded_rectangle(
+            label_box,
+            radius=10,
+            fill=label_fill,
+        )
+        centered_text(
+            target,
+            translate(control.label),
+            label_box,
+            body_font_size,
+            bold=True,
+            minimum=14,
+            color=colors["selection_text"],
+        )
+
+        if active:
+            badge_x = x1 - 22
+            badge_y = y0 + 22
+            target.ellipse(
+                (badge_x - 11, badge_y - 11, badge_x + 11, badge_y + 11),
+                fill=colors["selection_container"],
+            )
+            target.line(
+                (
+                    badge_x - 5, badge_y,
+                    badge_x - 1, badge_y + 4,
+                    badge_x + 6, badge_y - 5,
+                ),
+                fill=colors["selection_text"],
+                width=3,
+                joint="curve",
+            )
+
+    def draw_control(target, target_image, control):
         if control.kind == "slider_step":
             return
         box = pixel_rect(control)
@@ -626,20 +803,25 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         if control.kind == "slider":
             draw_slider(target, control)
             return
+        if control.key.startswith("room:model:"):
+            draw_environment_card(target, target_image, control)
+            return
 
         if control.key.startswith("screen:section:"):
             section_fill = (
                 colors["selection_container"] if active or pressed
-                else colors["blue_hover"] if hovered
-                else colors["blue_container"]
+                else colors["control_hover"] if hovered
+                else colors["control"]
             )
             target.rounded_rectangle(
-                box, radius=OPENXR_MENU_RADII["control"], fill=section_fill,
+                box,
+                radius=OPENXR_MENU_RADII["control"],
+                fill=section_fill,
             )
             centered_text(
-                target, label, (x0 + 8, y0 + 2, x1 - 8, y1 - 8),
-                18, bold=active, minimum=18,
-                color=colors["selection_text"],
+                target, label, (x0, y0, x1, y1),
+                body_font_size, bold=active,
+                color=colors["selection_text"] if active else colors["text"],
             )
             return
 
@@ -658,13 +840,19 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         elif active:
             fill = colors["selection_container"]
         elif hovered:
-            fill = colors["blue_hover"]
+            fill = colors["control_hover"]
         else:
-            fill = colors["blue_container"]
+            fill = colors["control"]
         if control.kind == "toggle":
-            fill = colors["blue"] if pressed else colors["blue_hover"] if hovered else colors["card"]
+            fill = (
+                colors["blue"] if pressed
+                else colors["control_hover"] if hovered
+                else colors["control"]
+            )
         target.rounded_rectangle(
-            box, radius=OPENXR_MENU_RADII["control"], fill=fill,
+            box,
+            radius=OPENXR_MENU_RADII["control"],
+            fill=fill,
         )
         text_color = (
             colors["disabled"] if not control.enabled
@@ -690,12 +878,16 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
                 fill=colors["text"],
             )
             button_font = _fit_overlay_font(
-                target, label, 18, max(1, switch_x0 - x0 - 32),
-                prefer_cjk=prefer_cjk, minimum=18,
+                target, label, body_font_size,
+                max(1, switch_x0 - x0 - 2 * button_padding_x),
+                prefer_cjk=prefer_cjk, minimum=16,
             )
             bbox = target.textbbox((0, 0), label, font=button_font)
             target.text(
-                (x0 + 16 - bbox[0], (y0 + y1 - (bbox[3] - bbox[1])) / 2 - bbox[1]),
+                (
+                    x0 + button_padding_x - bbox[0],
+                    (y0 + y1 - (bbox[3] - bbox[1])) / 2 - bbox[1],
+                ),
                 label, font=button_font, fill=text_color,
             )
             return
@@ -711,10 +903,13 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
             label_font = _fit_overlay_font(
                 target,
                 label,
-                18,
-                max(1, x1 - x0 - icon_size - icon_gap - 16),
+                body_font_size,
+                max(
+                    1,
+                    x1 - x0 - icon_size - icon_gap - 2 * button_padding_x,
+                ),
                 prefer_cjk=prefer_cjk,
-                minimum=18,
+                minimum=16,
             )
             label_box = target.textbbox((0, 0), label, font=label_font)
             label_width = label_box[2] - label_box[0]
@@ -736,16 +931,21 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
             return
 
         if is_tab:
-            icon_color = colors["blue_state_text"]
-            icon_left = x0 + 16
+            icon_color = (
+                colors["selection_text"]
+                if active or pressed
+                else colors["blue_hover"] if hovered else colors["text"]
+            )
+            icon_left = x0 + button_padding_x
             icon_top = (y0 + y1 - 24) // 2
             draw_navigation_icon(
                 target, control.key.split(":", 1)[1],
                 icon_left, icon_top, icon_color,
             )
             font = _fit_overlay_font(
-                target, label, 18, max(1, x1 - icon_left - 48),
-                prefer_cjk=prefer_cjk, bold=True, minimum=18,
+                target, label, body_font_size,
+                max(1, x1 - icon_left - 36 - button_padding_x),
+                prefer_cjk=prefer_cjk, bold=True, minimum=16,
             )
             bbox = target.textbbox((0, 0), label, font=font)
             text_top = (y0 + y1 - (bbox[3] - bbox[1])) / 2 - bbox[1]
@@ -764,7 +964,8 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
                 "screen:type:subtle": 7,
                 "screen:type:medium": 13,
                 "screen:type:deep": 20,
-            }[control.key]
+                "screen:type:custom": 13,
+            }.get(control.key, 13)
             arc_color = (
                 colors["disabled"] if not control.enabled
                 else colors["blue_state_text"] if active
@@ -777,16 +978,18 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
                 y = arc_y + depth * (1.0 - (2.0 * t - 1.0) ** 2)
                 points.append((x, y))
             target.line(points, fill=arc_color, width=4)
-            text_box = (x0 + 4, y0 + 48, x1 - 4, y1 - 4)
-            centered_text(target, label, text_box, 18, bold=True, color=text_color)
+            text_box = (x0 + 4, y0 + 42, x1 - 4, y1 - 4)
+            centered_text(
+                target, label, text_box, body_font_size,
+                bold=True, color=text_color,
+            )
             return
 
-        button_font_size = 20 if control.key in {"runtime:stop"} else 18
         centered_text(
-            target, label, (x0 + 8, y0 + 4, x1 - 8, y1 - 4),
-            button_font_size,
+            target, label, (x0, y0, x1, y1),
+            body_font_size,
             bold=control.key.startswith(("tab:", "runtime:stop")),
-            minimum=18,
+            minimum=16,
             color=text_color,
         )
 
@@ -811,11 +1014,9 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         )
         draw_group(content_draw, group)
     for control in controls:
+        target_image = image if control.fixed else content_layer
         target = draw if control.fixed else content_draw
-        if control.fixed:
-            draw_control(target, control)
-        else:
-            draw_control(target, control)
+        draw_control(target, target_image, control)
     clip_x0, clip_y0, clip_x1, clip_y1 = content_viewport_px
     image.alpha_composite(
         content_layer.crop((clip_x0, clip_y0, clip_x1, clip_y1)),
@@ -944,10 +1145,14 @@ def build_keyboard_rgba(show_shifted, keyboard_width, keyboard_height, font_type
             draw.ellipse([cx - r_outer, cy - r_outer, cx + r_outer, cy + r_outer], fill=(80, 180, 255, 235))
             draw.ellipse([cx - r_inner, cy - r_inner, cx + r_inner, cy + r_inner], fill=(255, 255, 255, 220))
 
+    # The XR compositor samples this single-level texture at different sizes.
+    # Prefilter its thin key borders to reduce high-frequency shimmer.
+    img = img.filter(ImageFilter.GaussianBlur(radius=0.55))
     return np.ascontiguousarray(np.asarray(img, dtype=np.uint8)), keys
 
 
-def build_cursor_rgba(size=64, *, hollow=False):
+def build_cursor_rgba(size=64):
+    """Build the laser hit ring: a blue rim around a solid white centre."""
     size = max(8, int(size))
     yy, xx = np.ogrid[:size, :size]
     c = (size - 1) * 0.5
@@ -956,7 +1161,7 @@ def build_cursor_rgba(size=64, *, hollow=False):
     inner = outer * CURSOR_RING_INNER_RATIO
     rgba = np.zeros((size, size, 4), dtype=np.uint8)
     rgba[d <= outer] = (80, 180, 255, 235)
-    rgba[d <= inner] = (0, 0, 0, 0) if hollow else (255, 255, 255, 235)
+    rgba[d <= inner] = (255, 255, 255, 235)
     return np.ascontiguousarray(rgba)
 
 

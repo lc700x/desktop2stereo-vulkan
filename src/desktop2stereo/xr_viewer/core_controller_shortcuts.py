@@ -87,7 +87,7 @@ class CoreControllerShortcutsMixin:
         now: float,
         *,
         short_action: str,
-        long_action: str,
+        long_action: str | None,
         enabled: bool = True,
     ) -> None:
         was_pressed = self._shortcut_last[name]
@@ -96,11 +96,14 @@ class CoreControllerShortcutsMixin:
             self._shortcut_long_fired[name] = not enabled
         if pressed and not enabled:
             self._shortcut_long_fired[name] = True
-        if enabled and pressed and not self._shortcut_long_fired[name]:
-            if now - self._shortcut_pressed_at[name] >= self._SHORTCUT_LONG_SECONDS:
+        if (enabled and pressed and not self._shortcut_long_fired[name]
+                and now - self._shortcut_pressed_at[name] >= self._SHORTCUT_LONG_SECONDS):
+            if long_action is not None:
                 self._emit_controller_shortcut(long_action)
-                self._shortcut_long_fired[name] = True
-        if enabled and not pressed and was_pressed and not self._shortcut_long_fired[name]:
+            self._shortcut_long_fired[name] = True
+        if (enabled and not pressed and was_pressed and not self._shortcut_long_fired[name]
+                and (long_action is not None
+                     or now - self._shortcut_pressed_at[name] < self._SHORTCUT_LONG_SECONDS)):
             self._emit_controller_shortcut(short_action)
         self._shortcut_last[name] = pressed
 
@@ -159,9 +162,18 @@ class CoreControllerShortcutsMixin:
         menu_was_pressed = self._shortcut_last["menu"]
         if menu and not menu_was_pressed:
             self._shortcut_pressed_at["menu"] = now
+            self._shortcut_long_fired["menu"] = False
+        if menu and not self._shortcut_long_fired["menu"]:
+            if now - self._shortcut_pressed_at["menu"] >= self._SHORTCUT_LONG_SECONDS:
+                self._emit_controller_shortcut("reset_all_panel_positions")
+                self._shortcut_long_fired["menu"] = True
         if not menu and menu_was_pressed:
-            if now - self._shortcut_pressed_at["menu"] < self._MENU_SHORT_MAX_SECONDS:
+            if (
+                not self._shortcut_long_fired["menu"]
+                and now - self._shortcut_pressed_at["menu"] < self._MENU_SHORT_MAX_SECONDS
+            ):
                 self._emit_controller_shortcut("cycle_status_panel")
+            self._shortcut_long_fired["menu"] = False
         self._shortcut_last["menu"] = menu
 
         a = pressed(right, "a_button")
@@ -171,11 +183,12 @@ class CoreControllerShortcutsMixin:
             not (a and b)
             and not right_grip
             and not bool(getattr(self, "_controller_calibration_mode", False))
+            and not bool(getattr(self, "_desktop_ab_shortcut_suppressed", False))
         )
         self._update_short_long_button(
             "a", a, now,
             short_action="toggle_screen_shape",
-            long_action="cycle_status_panel",
+            long_action=None,
             enabled=normal_ab,
         )
         self._update_short_long_button(
@@ -184,17 +197,10 @@ class CoreControllerShortcutsMixin:
             long_action="toggle_operation_guide",
             enabled=normal_ab,
         )
-        environment_mode_fn = getattr(self, "_operation_guide_environment_mode", None)
-        environment_mode = bool(
-            environment_mode_fn() if callable(environment_mode_fn) else False
-        )
         self._update_short_long_button(
             "y", pressed(left, "y_button"), now,
             short_action="reset_screen",
-            long_action=(
-                "cycle_room_environment" if environment_mode
-                else "cycle_screen_preset"
-            ),
+            long_action="reset_all_panel_positions",
         )
         self._update_x_shortcuts(pressed(left, "x_button"), now)
 

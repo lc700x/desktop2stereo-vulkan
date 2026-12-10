@@ -35,7 +35,27 @@ MEDIA_BROWSER_VISIBLE_ROWS = 10
 _BROWSER_VISIBLE_ROWS = MEDIA_BROWSER_VISIBLE_ROWS
 _BROWSER_GRID_COLUMNS = 3
 _BROWSER_GRID_ROWS = 3
-_BROWSER_GRID_GAP = 18
+
+# Spacing scale shared by the bar and the browser. Every interval below is a
+# multiple of 8 so the two surfaces keep one rhythm: equal outer padding, one
+# inner gutter inside a group of related controls, one wider gutter between
+# groups. Roles are named instead of repeating one-off pixel values.
+_GRID = 8
+_BAR_PAD = 20  # 4-grid: the 184 px bar cannot hold 24 px pads and an 80 px primary
+_BROWSER_PAD = 4 * _GRID  # 32
+_GAP = 2 * _GRID  # 16: inside a group
+_GROUP_GAP = 3 * _GRID  # 24: between groups
+_INNER_GAP = _GRID  # 8: paired icon controls
+_BAR_HEADER_H = 6 * _GRID  # 48: elapsed time / seek / duration / close
+_BAR_CONTROL_H = 8 * _GRID  # 64: every secondary transport control
+_BAR_PRIMARY = 10 * _GRID  # 80: play, one clear step above the 64 px secondaries
+_BAR_CLOSE = 6 * _GRID  # 48
+_BAR_TIME_COLUMN = 9 * _GRID  # 72: reserved column for one time label
+_BROWSER_GRID_GAP = 2 * _GRID  # 16
+_BROWSER_SIDEBAR_GAP = 3 * _GRID  # 24: sidebar card to the file column
+_BROWSER_SCROLLBAR = 3 * _GRID  # 24: visual track inside the panel padding
+_TIGHT_GAP = 12  # 4-grid: trio of short actions inside one card
+_BROWSER_SIDEBAR_X = _BROWSER_PAD + _GAP  # 48: sidebar card padding
 _BROWSER_THUMBNAIL_SIZE = (384, 216)
 _BROWSER_THUMBNAIL_CACHE_ITEMS = 32
 _BROWSER_THUMBNAIL_MAX_PENDING = 8
@@ -834,28 +854,52 @@ def media_control_enabled(action: str, state: dict) -> bool:
     return ready
 
 
+def _bar_metrics(width: int, height: int) -> dict[str, int]:
+    """Return the bar's spacing roles in logical pixels.
+
+    Two bands share one rhythm: a 48 px header (elapsed time, seek track,
+    duration, close) and one transport row whose largest control (play) is one
+    step above every secondary control. Outer padding is identical on all four
+    sides, so the bar is symmetric at any width.
+    """
+    pad = _BAR_PAD
+    header_center = pad + _BAR_HEADER_H // 2
+    row_center = pad + _BAR_HEADER_H + _GAP + _BAR_PRIMARY // 2
+    close_left = width - pad - _BAR_CLOSE
+    duration_right = close_left - _GAP
+    track_left = pad + _BAR_TIME_COLUMN + _GAP
+    track_right = max(track_left + 2 * _GRID, duration_right - _BAR_TIME_COLUMN - _GAP)
+    return {
+        "pad": pad,
+        "header_center": header_center,
+        "row_center": row_center,
+        "track_top": header_center - _GRID // 2,
+        "close_left": close_left,
+        "duration_right": duration_right,
+        "track_left": track_left,
+        "track_right": track_right,
+    }
+
+
 def _seek_track_rect(width: int, height: int) -> tuple[int, int, int, int]:
-    margin = max(24, int(width * 0.026))
-    time_width = max(68, int(width * 0.068))
-    time_gap = max(6, int(width * 0.006))
-    track_y = max(32, int(height * 0.20))
+    """Return the seek rail's hit band around its 8 px visual thickness."""
+    metrics = _bar_metrics(width, height)
+    center = metrics["header_center"]
     return (
-        margin + time_width + time_gap,
-        track_y - 10,
-        width - margin - 60 - time_width - time_gap,
-        track_y + 16,
+        metrics["track_left"],
+        center - 2 * _GRID,
+        metrics["track_right"],
+        center + 2 * _GRID,
     )
 
 
 def _browser_stop_rect(
     width: int, height: int
 ) -> tuple[int, int, int, int]:
-    """Keep the stop control inset from every sidebar edge."""
+    """Keep the stop control inside the sidebar card's padding."""
     width, height = _browser_layout_dimensions(width, height)
-    panel_inset = 28
-    control_padding = max(16, int(width * 0.012))
-    left = panel_inset + control_padding
-    top = panel_inset + control_padding
+    left = _BROWSER_SIDEBAR_X
+    top = _BROWSER_SIDEBAR_X
     return (left, top, left + 184, top + 72)
 
 
@@ -865,7 +909,7 @@ def _browser_layout(state: dict, width: int, height: int) -> dict[str, int | str
     mounts = list(state.get("browser_mounts") or [])
     recent = list(state.get("recent_entries") or [])
     playlist = list(state.get("playlist_entries") or [])
-    sidebar_right = max(480, min(520, int(width * 0.31)))
+    sidebar_right = _browser_sidebar_right(width)
     stop_rect = _browser_stop_rect(width, height)
     mount_count = min(4, len(mounts))
     recent_count = min(2, len(recent))
@@ -886,18 +930,26 @@ def _browser_layout(state: dict, width: int, height: int) -> dict[str, int | str
     if view_mode not in {"grid", "list"}:
         view_mode = "grid"
     file_rows_y = max(168, int(height * 0.14))
-    file_row_height = max(84, (height - file_rows_y - 120) // _BROWSER_VISIBLE_ROWS)
-    grid_left = sidebar_right + 18
-    grid_right = width - 48
+    content_right = width - _BROWSER_PAD - _BROWSER_SCROLLBAR - _INNER_GAP
+    footer_y = height - _BROWSER_PAD - _GAP - 72
+    file_row_height = max(
+        _GRID,
+        (height - file_rows_y - _BROWSER_PAD - _BROWSER_SCROLLBAR)
+        // _BROWSER_VISIBLE_ROWS
+        // _GRID
+        * _GRID,
+    )
+    grid_left = sidebar_right + _BROWSER_SIDEBAR_GAP
+    grid_right = content_right
     grid_width = max(_BROWSER_GRID_COLUMNS, grid_right - grid_left)
     grid_card_width = (
         grid_width - _BROWSER_GRID_GAP * (_BROWSER_GRID_COLUMNS - 1)
-    ) // _BROWSER_GRID_COLUMNS
-    grid_bottom = max(file_rows_y + 1, height - 132)
+    ) // _BROWSER_GRID_COLUMNS // 4 * 4
+    grid_bottom = max(file_rows_y + 1, footer_y - _GAP)
     grid_card_height = max(
         220,
         (grid_bottom - file_rows_y - _BROWSER_GRID_GAP * (_BROWSER_GRID_ROWS - 1))
-        // _BROWSER_GRID_ROWS,
+        // _BROWSER_GRID_ROWS // 4 * 4,
     )
     grid_preview_height = min(grid_card_height - 96, (grid_card_width - 24) * 9 // 16)
     visible_entry_count = (
@@ -933,11 +985,11 @@ def _browser_layout(state: dict, width: int, height: int) -> dict[str, int | str
         "grid_card_width": grid_card_width,
         "grid_card_height": grid_card_height,
         "grid_preview_height": grid_preview_height,
-        "scrollbar_left": width - 44,
-        "scrollbar_right": width - 16,
+        "scrollbar_left": content_right + _INNER_GAP,
+        "scrollbar_right": content_right + _INNER_GAP + _BROWSER_SCROLLBAR,
         "scrollbar_top": file_rows_y,
-        "scrollbar_bottom": max(file_rows_y + 1, height - 132),
-        "file_content_right": width - 48,
+        "scrollbar_bottom": grid_bottom,
+        "file_content_right": content_right,
     }
 
 
@@ -1049,31 +1101,44 @@ def _browser_list_add_rect(center_y: int, width: int) -> tuple[int, int, int, in
     return (width - 104, center_y - 28, width - 48, center_y + 28)
 
 
+def _browser_sidebar_right(width: int) -> int:
+    """Return the sidebar card's right edge in logical pixels."""
+    return max(480, min(520, int(width * 0.31)))
+
+
 def _browser_button_rects(
     width: int, height: int
 ) -> dict[str, tuple[int, int, int, int]]:
-    """Return MetaXR-sized browser actions with at least 48 px targets."""
+    """Return browser actions on the panel's shared 8 px rhythm."""
     width, height = _browser_layout_dimensions(width, height)
-    top_margin = max(32, int(width * 0.018))
-    footer_margin = max(48, int(width * 0.030))
-    top_gap = max(10, int(width * 0.008))
-    footer_gap = max(24, int(width * 0.015))
+    top_margin = _BROWSER_PAD
+    footer_margin = _BROWSER_PAD
+    top_gap = _GAP
+    footer_gap = _TIGHT_GAP
     button_w = 184
-    footer_button_w = 136
+    # The playlist footer lives inside the sidebar card: size its three actions
+    # so they end at the card's own padding instead of the panel edge.
+    footer_left = _BROWSER_SIDEBAR_X
+    footer_right = _browser_sidebar_right(width) - _GAP
+    footer_button_w = max(
+        136, (footer_right - footer_left - 2 * footer_gap) // 3 // 4 * 4
+    )
     button_h = 72
-    footer_y = height - footer_margin - button_h
+    footer_y = height - footer_margin - _GAP - button_h
     refresh_x = width - top_margin - button_w
     up_x = refresh_x - top_gap - button_w
     close_x = up_x - top_gap - button_w
     view_size = 64
-    view_gap = 8
+    view_gap = _INNER_GAP
     view_list_x = close_x - view_gap - view_size
     view_grid_x = view_list_x - view_gap - view_size
     sort_w = 112
     sort_x = view_grid_x - top_gap - sort_w
-    previous_x = footer_margin
+    previous_x = footer_left
     next_x = previous_x + footer_button_w + footer_gap
     clear_x = next_x + footer_button_w + footer_gap
+    add_x = _browser_sidebar_right(width) + _BROWSER_SIDEBAR_GAP
+    sort_x_footer = add_x + footer_button_w + footer_gap
     stop_rect = _browser_stop_rect(width, height)
     return {
         "viewer_stop": stop_rect,
@@ -1126,109 +1191,103 @@ def _browser_button_rects(
             footer_y + button_h,
         ),
         "playlist_clear": (clear_x, footer_y, clear_x + footer_button_w, footer_y + button_h),
-        "playlist_add": (clear_x + footer_button_w + footer_gap, footer_y,
-                         clear_x + 2 * footer_button_w + footer_gap, footer_y + button_h),
-        "playlist_sort": (clear_x + 2 * (footer_button_w + footer_gap), footer_y,
-                          clear_x + 3 * footer_button_w + 2 * footer_gap, footer_y + button_h),
+        # Content-column actions start at the file column instead of continuing
+        # the sidebar card's chain across its own border.
+        "playlist_add": (add_x, footer_y, add_x + footer_button_w, footer_y + button_h),
+        "playlist_sort": (sort_x_footer, footer_y,
+                          sort_x_footer + footer_button_w, footer_y + button_h),
     }
 
 
 def _button_rects(width: int, height: int) -> dict[str, tuple[int, int, int, int]]:
-    # Spacing follows one rule: equal outer padding, one gutter inside each
-    # group, and equal flexible gutters between the three logical groups.
-    margin = max(24, int(width * 0.026))
-    control_center = int(height * 0.64)
-    open_h = 72
-    small_h = 64
-    play_size = 80
-    y0 = control_center - small_h // 2
-    bottom = control_center + small_h // 2
-    open_top = control_center - open_h // 2
-    open_bottom = control_center + open_h // 2
-    play_top = control_center - play_size // 2
-    play_bottom = control_center + play_size // 2
-    browser_button_y = margin
-    browser_button_bottom = margin + 48
-    browser_button_w = 96
-    browser_gap = 8
-    browser_refresh_x = width - margin - browser_button_w
-    browser_up_x = browser_refresh_x - browser_gap - browser_button_w
-    browser_close_x = browser_up_x - browser_gap - browser_button_w
-    footer_y = height - margin - 48
+    """Place the transport controls on the bar's shared 8 px rhythm.
 
-    open_file_w = max(136, min(164, int(width * 0.148)))
-    open_disc_w = max(132, min(156, int(width * 0.142)))
-    previous_w = 64
-    step_w = 64
-    play_w = play_size
-    mute_w = 64
-    volume_w = max(132, min(150, int(width * 0.146)))
-    widths = (
-        open_file_w,
-        open_disc_w,
-        previous_w,
-        step_w,
-        play_w,
-        step_w,
-        previous_w,
-        mute_w,
-        volume_w,
+    Equal outer padding, one inner gutter inside a group, one wider gutter
+    between the three logical groups, and a single secondary control height so
+    the row reads as one band instead of three stacked sizes.
+    """
+    metrics = _bar_metrics(width, height)
+    pad = metrics["pad"]
+    row_center = metrics["row_center"]
+    small_top = row_center - _BAR_CONTROL_H // 2
+    small_bottom = small_top + _BAR_CONTROL_H
+    play_top = row_center - _BAR_PRIMARY // 2
+    play_bottom = play_top + _BAR_PRIMARY
+    header_bottom = pad + _BAR_HEADER_H
+    footer_y = height - pad - _BAR_CLOSE
+    footer_bottom = footer_y + _BAR_CLOSE
+
+    widths = {
+        "browse": 18 * _GRID,
+        "browse_disc": 18 * _GRID,
+        "previous": 8 * _GRID,
+        "seek-10": 8 * _GRID,
+        "play": _BAR_PRIMARY,
+        "seek+10": 8 * _GRID,
+        "next": 8 * _GRID,
+        "mute": 8 * _GRID,
+        "volume": 19 * _GRID,
+    }
+    order = (
+        ("browse", 0),
+        ("browse_disc", 0),
+        ("previous", 1),
+        ("seek-10", 1),
+        ("play", 1),
+        ("seek+10", 1),
+        ("next", 1),
+        ("mute", 2),
+        ("volume", 2),
     )
-    total_width = sum(widths)
-    gap = max(10, (width - 2 * margin - total_width) // (len(widths) - 1))
-    leftover = width - 2 * margin - total_width - gap * (len(widths) - 1)
-    cursor = margin + max(0, leftover) // 2
-    rects = {}
-    content_top = {
-        "browse": open_top,
-        "browse_disc": open_top,
-        "play": play_top,
-    }
-    content_bottom = {
-        "browse": open_bottom,
-        "browse_disc": open_bottom,
-        "play": play_bottom,
-    }
-    for key, control_width in zip(
-        (
-            "browse",
-            "browse_disc",
-            "previous",
-            "seek-10",
-            "play",
-            "seek+10",
-            "next",
-            "mute",
-            "volume",
-        ),
-        widths,
-    ):
+    gutters = sum(
+        _GROUP_GAP if order[index][1] != order[index - 1][1] else _GAP
+        for index in range(1, len(order))
+    )
+    leftover = width - 2 * pad - sum(widths.values()) - gutters
+    if leftover > 0:
+        widths["volume"] += leftover
+
+    rects: dict[str, tuple[int, int, int, int]] = {}
+    cursor = pad
+    previous_group = order[0][1]
+    for index, (key, group) in enumerate(order):
+        if index:
+            cursor += _GROUP_GAP if group != previous_group else _GAP
+        previous_group = group
+        is_play = key == "play"
         rects[key] = (
             cursor,
-            content_top.get(key, y0),
-            cursor + control_width,
-            content_bottom.get(key, bottom),
+            play_top if is_play else small_top,
+            cursor + widths[key],
+            play_bottom if is_play else small_bottom,
         )
-        cursor += control_width + gap
+        cursor += widths[key]
+
+    close_left = metrics["close_left"]
+    browser_close_left = close_left - _GAP - _BAR_CLOSE * 2
+    browser_up_left = browser_close_left - _INNER_GAP - _BAR_CLOSE * 2
+    browser_refresh_left = browser_up_left - _INNER_GAP - _BAR_CLOSE * 2
     rects.update({
-        "media_exit": (
-            width - margin - 48,
-            margin,
-            width - margin,
-            margin + 48,
+        "media_exit": (close_left, pad, close_left + _BAR_CLOSE, header_bottom),
+        "browser_close": (
+            browser_close_left, pad, browser_close_left + _BAR_CLOSE * 2, header_bottom,
         ),
-        "browser_up": (browser_up_x, browser_button_y, browser_up_x + browser_button_w, browser_button_bottom),
+        "browser_up": (
+            browser_up_left, pad, browser_up_left + _BAR_CLOSE * 2, header_bottom,
+        ),
         "browser_refresh": (
-            browser_refresh_x,
-            browser_button_y,
-            browser_refresh_x + browser_button_w,
-            browser_button_bottom,
+            browser_refresh_left, pad, browser_refresh_left + _BAR_CLOSE * 2, header_bottom,
         ),
-        "browser_close": (browser_close_x, browser_button_y, browser_close_x + browser_button_w, browser_button_bottom),
-        "browse_open": (width - margin - 132, footer_y, width - margin, footer_y + 48),
-        "playlist_previous": (margin, footer_y, margin + 82, footer_y + 48),
-        "playlist_next": (margin + 88, footer_y, margin + 170, footer_y + 48),
-        "playlist_clear": (margin + 176, footer_y, margin + 272, footer_y + 48),
+        "browse_open": (
+            width - pad - 17 * _GRID, footer_y, width - pad, footer_bottom,
+        ),
+        "playlist_previous": (pad, footer_y, pad + 10 * _GRID, footer_bottom),
+        "playlist_next": (
+            pad + 10 * _GRID + _GAP, footer_y, pad + 20 * _GRID + _GAP, footer_bottom,
+        ),
+        "playlist_clear": (
+            pad + 20 * _GRID + 2 * _GAP, footer_y, pad + 32 * _GRID + 2 * _GAP, footer_bottom,
+        ),
     })
     return rects
 
@@ -1285,12 +1344,13 @@ def build_media_bar_rgba(
     duration = max(0.0, float(state.get("duration", 0.0) or 0.0))
     position = max(0.0, min(float(state.get("position", 0.0) or 0.0), duration or 1e12))
     fraction = position / duration if duration > 0 else 0.0
-    content_margin = max(24, int(width * 0.026))
+    metrics = _bar_metrics(width, height)
+    content_margin = metrics["pad"]
     track_rect = _seek_track_rect(width, height)
     track_left, track_right = track_rect[0], track_rect[2]
-    track_y = max(32, int(height * 0.20))
+    track_y = metrics["track_top"]
     seek_enabled = media_control_enabled("seek", state)
-    label_y = track_y + 4
+    label_y = metrics["header_center"]
     bar_text(
         draw,
         (content_margin, label_y),
@@ -1301,7 +1361,7 @@ def build_media_bar_rgba(
     )
     bar_text(
         draw,
-        (width - content_margin - 60, label_y),
+        (metrics["duration_right"], label_y),
         _format_time(duration),
         18,
         fill=_rgba("text_secondary"),
@@ -1788,7 +1848,7 @@ def build_media_browser_rgba(
     draw.rounded_rectangle(shell, radius=OPENXR_MENU_RADII["panel"], fill=_rgba("surface", 252))
     sidebar_right = layout["sidebar_right"]
     draw.rounded_rectangle(
-        (28, 28, sidebar_right, height - 28),
+        (_BROWSER_PAD, _BROWSER_PAD, sidebar_right, height - _BROWSER_PAD),
         radius=OPENXR_MENU_RADII["group"],
         fill=_rgba("surface_container", 252),
     )
@@ -1796,7 +1856,7 @@ def build_media_browser_rgba(
         return gettext_for(normalize_locale(lang), message)
 
     draw.text(
-        (48, layout["locations_heading_y"]),
+        (_BROWSER_SIDEBAR_X, layout["locations_heading_y"]),
         translate("Locations"),
         font=browser_font(22, text=translate("Locations"), bold=True),
         fill=_rgba("text_secondary"),
@@ -1812,7 +1872,7 @@ def build_media_browser_rgba(
         active = hover_action == "mount" and path == hover_path
         if selected or active:
             row = _scaled_rect(
-                (40, center_y - 32, sidebar_right - 14, center_y + 32),
+                (_BROWSER_SIDEBAR_X, center_y - 32, sidebar_right - _GAP, center_y + 32),
                 hover_amount if active else 0.0,
                 scale=_MEDIA_HOVER_ROW_SCALE,
                 lift=0.8,
@@ -1872,7 +1932,7 @@ def build_media_browser_rgba(
             selected = path == str(state.get("browser_selection", ""))
             if hovered or selected:
                 row = _scaled_rect(
-                    (40, center_y - 18, sidebar_right - 14, center_y + 18),
+                    (_BROWSER_SIDEBAR_X, center_y - 18, sidebar_right - _GAP, center_y + 18),
                     hover_amount if hovered else 0.0,
                     scale=_MEDIA_HOVER_ROW_SCALE,
                     lift=0.8,
@@ -1953,7 +2013,7 @@ def build_media_browser_rgba(
         row_hovered = hover_action == "playlist_select" and hover_target == item_path
         if index + playlist_offset == playlist_index or row_hovered:
             row = _scaled_rect(
-                (40, center_y - 32, sidebar_right - 14, center_y + 32),
+                (_BROWSER_SIDEBAR_X, center_y - 32, sidebar_right - _GAP, center_y + 32),
                 hover_amount if row_hovered else 0.0,
                 scale=_MEDIA_HOVER_ROW_SCALE,
                 lift=0.8,

@@ -96,7 +96,7 @@
       ]
     }
   ],
-  "view_pose_index": 0,
+  "view_pose_index": 1,
   "view_poses": [
     {
       "name": "Front",
@@ -136,12 +136,13 @@
     }
   ],
   "screen": {
+    "screen_space": "scene",
     "allow_controller_move": true,
-    "width": 90,
+    "width": 112.5,
     "position": [
       -25.0,
-      62.0,
-      -903.0
+      78.0,
+      -860.0
     ],
     "rotation_deg": [
       -180.0,

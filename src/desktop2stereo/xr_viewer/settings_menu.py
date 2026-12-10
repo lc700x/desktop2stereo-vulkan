@@ -36,11 +36,14 @@ _MENU_GROUP_GAP = 16
 _MENU_TITLE_HEIGHT = 24
 _MENU_TITLE_CARD_GAP = 16
 _MENU_CONTROL_GAP = 16
+_MENU_STANDARD_CONTROL_HEIGHT = 48
+_MENU_CHOICE_CONTROL_HEIGHT = 64
+_MENU_ROOM_CARD_HEIGHT = 160
 _SCREEN_SETTINGS_ROW_GAP = _MENU_CONTROL_GAP
-_SCREEN_ROTATION_BUTTON_HEIGHT = 48
+_SCREEN_ROTATION_BUTTON_HEIGHT = _MENU_STANDARD_CONTROL_HEIGHT
 _SCREEN_ROTATION_BUTTON_GAP = _MENU_CONTROL_GAP
 _MENU_SECONDARY_BUTTON_WIDTH = 120
-_MENU_SECONDARY_BUTTON_HEIGHT = 40
+_MENU_SECONDARY_BUTTON_HEIGHT = _MENU_STANDARD_CONTROL_HEIGHT
 _MENU_SLIDER_RAIL_HEIGHT = 48
 _MENU_SLIDER_STEP_TARGET_HEIGHT = 64
 _MENU_SLIDER_CENTER_Y_OFFSET = 48
@@ -67,10 +70,22 @@ _MENU_SCROLLBAR_WIDTH = 7
 _CONTENT_LEFT = _CONTENT_PANEL_LEFT + _MENU_GROUP_PADDING
 _CONTENT_RIGHT = _CONTENT_PANEL_RIGHT - _MENU_GROUP_PADDING
 _CONTENT_WIDTH = _CONTENT_RIGHT - _CONTENT_LEFT
-_CONTENT_TOP = 32
-_CONTENT_BOTTOM = 768
+_CONTENT_TOP = 48
+_CONTENT_BOTTOM = 784
 _SCREEN_LAYOUT_CONTENT_BOTTOM = 784
+_SCREEN_NAV_TOP = _CONTENT_TOP + _MENU_TITLE_HEIGHT + _GRID  # 80: heading band + 8
+_SCREEN_CONTENT_TOP = _SCREEN_NAV_TOP + 48 + _MENU_GROUP_PADDING  # 144: nav row + 16
+# Non-screen pages start immediately below the page title. Screen pages keep
+# their extra secondary-navigation row and therefore use _SCREEN_CONTENT_TOP.
+_PAGE_CONTENT_TOP = _CONTENT_TOP + _MENU_TITLE_HEIGHT + _MENU_TITLE_CARD_GAP
 
+OPENXR_MENU_PAGE_TITLES = {
+    "screen": "Screen",
+    "depth": "Depth",
+    "glow": "Glow",
+    "room": "Room",
+    "picture": "Picture",
+}
 OPENXR_MENU_GROUP_LABELS = {
     "render_quality": "Render quality",
     "color_adjustment": "Color adjustment",
@@ -82,6 +97,7 @@ OPENXR_MENU_GROUP_LABELS = {
     "depth_stereo": "Stereo depth",
     "render_resolution": "Render resolution",
     "glow_modes": "Glow mode",
+    "glow_transparency": "Glow transparency",
     "room_models": "Environment",
     "room_seats": "Seat position",
     "room_scene": "Scene controls",
@@ -125,6 +141,9 @@ class MenuGroup:
     title: str
     rect: tuple[float, float, float, float]
     fixed: bool = False
+    # Page-level headings outrank card titles: the renderer gives them one
+    # type step more and the primary text colour.
+    primary: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,7 +181,7 @@ PICTURE_DEFAULTS = {
     "vulkan_projection_min_lod": 0.0,
     "vulkan_projection_max_lod": 0.35,
     "vulkan_projection_mip_lod_bias": -0.35,
-    "vulkan_projection_rcas_sharpness": 0.5,
+    "vulkan_projection_rcas_sharpness": 0.25,
 }
 
 
@@ -181,6 +200,7 @@ class OpenXrSettingsMenu:
         # the crop controls, but not both without making laser targets too
         # small.  The desktop Flet mirror reads this same state.
         self.screen_section = "layout"
+        self.screen_curve_custom = False
         self.hover_key: str | None = None
         self.active_hand: int | None = None
         self.active_key: str | None = None
@@ -245,14 +265,17 @@ class OpenXrSettingsMenu:
         lang: str = "EN", values: Mapping[str, object] | None = None,
     ) -> MenuLayout:
         """Build one grid-aligned layout shared by rendering, ray hits and Flet."""
+        screen_pose_locked = bool(values and values.get("screen:pose_locked"))
         cache_key = (
             self.tab, self.screen_section, bool(allow_curve), bool(show_glow),
             str(lang), self.room_models, self.stopping,
+            bool(self.screen_curve_custom), screen_pose_locked,
         )
         if cache_key == self._layout_cache_key and self._layout_cache_base is not None:
             return self._materialize_layout(self._layout_cache_base, values)
         controls: list[MenuControl] = []
         groups: list[MenuGroup] = []
+        room_size_controls = {"screen:width", "step:minus:screen:width", "step:plus:screen:width", "reset:screen_placement"}
 
         def rect(x: int, y: int, width: int, height: int) -> tuple[float, float, float, float]:
             return _rect_px(x, y, x + width, y + height)
@@ -272,6 +295,12 @@ class OpenXrSettingsMenu:
             icon: str | None = None,
         ) -> None:
             x, y, width, height = box
+            if (
+                screen_pose_locked
+                and group in {"screen_rotation", "screen_placement"}
+                and key not in room_size_controls
+            ):
+                enabled = False
             controls.append(MenuControl(
                 key, label, rect(x, y, width, height), kind, minimum, maximum,
                 step, enabled, group, fixed, icon,
@@ -286,12 +315,14 @@ class OpenXrSettingsMenu:
             *,
             title: str | None = None,
             fixed: bool = False,
+            primary: bool = False,
         ) -> None:
             groups.append(MenuGroup(
                 key,
                 title if title is not None else OPENXR_MENU_GROUP_LABELS.get(key, ""),
                 rect(x, y, width, height),
                 fixed,
+                primary,
             ))
 
         def add_slider(
@@ -361,8 +392,8 @@ class OpenXrSettingsMenu:
                 enabled=enabled, fixed=fixed, icon=icon,
             )
 
-        # Keep fixed navigation anchored to the top of the panel. Group labels
-        # carry page context, so the redundant global title bar is omitted.
+        # Keep fixed navigation anchored to the top of the panel. Every page
+        # gets the same title band and content origin as the navigation rail.
         visible_tabs = ["screen", "depth"]
         if show_glow:
             visible_tabs.append("glow")
@@ -379,16 +410,16 @@ class OpenXrSettingsMenu:
             (_SIDEBAR_CONTROL_LEFT, 704, _SIDEBAR_CONTROL_WIDTH, 64),
             group="navigation_actions", enabled=not self.stopping, fixed=True,
         )
+        add_group(
+            f"{self.tab}_page_heading", _CONTENT_PANEL_LEFT, _CONTENT_TOP,
+            _CONTENT_PANEL_WIDTH, _MENU_TITLE_HEIGHT,
+            title=OPENXR_MENU_PAGE_TITLES[self.tab], fixed=True, primary=True,
+        )
         # Screen sections are true secondary navigation and stay pinned while
         # their settings pages scroll.
         if self.tab == "screen":
             add_group(
-                "screen_page_heading", _CONTENT_PANEL_LEFT, 32,
-                _CONTENT_PANEL_WIDTH, 24,
-                title="Screen geometry", fixed=True,
-            )
-            add_group(
-                "screen_navigation", _CONTENT_PANEL_LEFT, 56,
+                "screen_navigation", _CONTENT_PANEL_LEFT, _SCREEN_NAV_TOP,
                 _CONTENT_PANEL_WIDTH, 48, title="", fixed=True,
             )
             navigation_width = (
@@ -396,14 +427,14 @@ class OpenXrSettingsMenu:
             ) // 3
             add_button(
                 "screen:section:layout", "Layout",
-                (_CONTENT_LEFT, 56, navigation_width, 48),
+                (_CONTENT_LEFT, _SCREEN_NAV_TOP, navigation_width, 48),
                 group="screen_navigation", fixed=True,
             )
             add_button(
                 "screen:section:crop", "Crop",
                 (
                     _CONTENT_LEFT + navigation_width + _MENU_CONTROL_GAP,
-                    56, navigation_width, 48,
+                    _SCREEN_NAV_TOP, navigation_width, 48,
                 ),
                 group="screen_navigation", fixed=True,
             )
@@ -411,7 +442,7 @@ class OpenXrSettingsMenu:
                 "screen:section:passthrough", "Passthrough",
                 (
                     _CONTENT_LEFT + 2 * (navigation_width + _MENU_CONTROL_GAP),
-                    56, _CONTENT_WIDTH - 2 * (navigation_width + _MENU_CONTROL_GAP), 48,
+                    _SCREEN_NAV_TOP, _CONTENT_WIDTH - 2 * (navigation_width + _MENU_CONTROL_GAP), 48,
                 ),
                 group="screen_navigation", fixed=True,
             )
@@ -435,48 +466,55 @@ class OpenXrSettingsMenu:
             color_control_x = color_group_x + _MENU_GROUP_PADDING
             picture_control_width = picture_column_width - 2 * _MENU_GROUP_PADDING
             add_group(
-                "render_resolution", render_group_x, 32,
-                picture_column_width, 224,
+                "render_resolution", render_group_x, _PAGE_CONTENT_TOP,
+                picture_column_width, 216,
             )
+            render_quality_top = _PAGE_CONTENT_TOP + 216 + _MENU_CONTROL_GAP
             render_quality_reset_top = (
-                328 + (len(render_quality_controls) - 1) * _MENU_SLIDER_ROW_STEP
+                render_quality_top + 56
+                + (len(render_quality_controls) - 1) * _MENU_SLIDER_ROW_STEP
                 + _MENU_SLIDER_ROW_EXTENT + _MENU_CONTROL_GAP
             )
             render_quality_group_height = (
                 render_quality_reset_top + _MENU_SECONDARY_BUTTON_HEIGHT
-                + _MENU_GROUP_PADDING - 272
+                + _MENU_GROUP_PADDING - render_quality_top
             )
             color_reset_top = (
-                88 + (len(color_controls) - 1) * _MENU_SLIDER_ROW_STEP
+                _PAGE_CONTENT_TOP + 56
+                + (len(color_controls) - 1) * _MENU_SLIDER_ROW_STEP
                 + _MENU_SLIDER_ROW_EXTENT + _MENU_CONTROL_GAP
             )
             color_group_height = (
                 color_reset_top + _MENU_SECONDARY_BUTTON_HEIGHT
-                + _MENU_GROUP_PADDING - 32
+                + _MENU_GROUP_PADDING - _PAGE_CONTENT_TOP
             )
             add_group(
-                "render_quality", render_group_x, 272,
+                "render_quality", render_group_x, render_quality_top,
                 picture_column_width, render_quality_group_height,
             )
             add_group(
-                "color_adjustment", color_group_x, 32,
+                "color_adjustment", color_group_x, _PAGE_CONTENT_TOP,
                 picture_column_width, color_group_height,
             )
             add_button(
                 "openxr:render_auto", "Headset optimized",
-                (render_control_x, 88, picture_control_width, 48),
+                (
+                    render_control_x, _PAGE_CONTENT_TOP + 56,
+                    picture_control_width, _MENU_STANDARD_CONTROL_HEIGHT,
+                ),
                 group="render_resolution",
             )
             add_slider(
                 "openxr_render_scale", "Render Resolution", render_control_x,
-                152, picture_control_width,
+                _PAGE_CONTENT_TOP + 120, picture_control_width,
                 OPENXR_RENDER_SCALE_MIN, OPENXR_RENDER_SCALE_MAX, 0.05,
                 "render_resolution",
             )
             for index, (key, label, minimum, maximum, step) in enumerate(render_quality_controls):
                 add_slider(
                     key, label, render_control_x,
-                    328 + index * _MENU_SLIDER_ROW_STEP, picture_control_width,
+                    render_quality_top + 56 + index * _MENU_SLIDER_ROW_STEP,
+                    picture_control_width,
                     minimum, maximum, step, "render_quality",
                 )
             add_button(
@@ -493,7 +531,8 @@ class OpenXrSettingsMenu:
             for index, (key, label, minimum, maximum, step) in enumerate(color_controls):
                 add_slider(
                     key, label, color_control_x,
-                    88 + index * _MENU_SLIDER_ROW_STEP, picture_control_width,
+                    _PAGE_CONTENT_TOP + 56 + index * _MENU_SLIDER_ROW_STEP,
+                    picture_control_width,
                     minimum, maximum, step, "color_adjustment",
                 )
             add_button(
@@ -509,61 +548,75 @@ class OpenXrSettingsMenu:
             )
         elif self.tab == "depth":
             add_group(
-                "depth_stereo", _CONTENT_PANEL_LEFT, 32,
-                _CONTENT_PANEL_WIDTH, 272,
+                "depth_stereo", _CONTENT_PANEL_LEFT, _PAGE_CONTENT_TOP,
+                _CONTENT_PANEL_WIDTH, 280,
             )
             add_slider(
-                "depth_strength", "Depth strength", _CONTENT_LEFT, 88, _CONTENT_WIDTH,
+                "depth_strength", "Depth strength", _CONTENT_LEFT,
+                _PAGE_CONTENT_TOP + 56, _CONTENT_WIDTH,
                 0.0, 1.0, 0.05, "depth_stereo",
             )
             mode_width = (_CONTENT_WIDTH - _MENU_CONTROL_GAP) // 2
             add_button(
                 "depth:toggle_stereo", "2D / 3D",
-                (_CONTENT_LEFT, 184, mode_width, 48),
+                (
+                    _CONTENT_LEFT, _PAGE_CONTENT_TOP + 152,
+                    mode_width, _MENU_STANDARD_CONTROL_HEIGHT,
+                ),
                 group="depth_stereo", kind="toggle",
             )
             add_button(
                 "depth:toggle_cross_eyed", "Cross eyed",
                 (
-                    _CONTENT_LEFT + mode_width + _MENU_CONTROL_GAP, 184,
-                    mode_width, 48,
+                    _CONTENT_LEFT + mode_width + _MENU_CONTROL_GAP,
+                    _PAGE_CONTENT_TOP + 152, mode_width,
+                    _MENU_STANDARD_CONTROL_HEIGHT,
                 ), group="depth_stereo", kind="toggle",
             )
             add_button(
                 "reset:depth_stereo", "Reset",
                 (
-                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, 248,
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH,
+                    _PAGE_CONTENT_TOP + 216,
                     _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="depth_stereo",
             )
         elif self.tab == "glow" and show_glow:
             add_group(
-                "glow_modes", _CONTENT_PANEL_LEFT, 32,
-                _CONTENT_PANEL_WIDTH, 272,
+                "glow_modes", _CONTENT_PANEL_LEFT, _PAGE_CONTENT_TOP,
+                _CONTENT_PANEL_WIDTH, 280,
             )
             glow_column_width = (_CONTENT_WIDTH - _MENU_CONTROL_GAP) // 2
             for key, label, box in (
                 (
                     "glow:surround", "Surround Glow",
-                    (_CONTENT_LEFT, 88, glow_column_width, 64),
+                    (
+                        _CONTENT_LEFT, _PAGE_CONTENT_TOP + 56,
+                        glow_column_width, _MENU_CHOICE_CONTROL_HEIGHT,
+                    ),
                 ),
                 (
                     "glow:glow", "Glow",
                     (
                         _CONTENT_LEFT + glow_column_width + _MENU_CONTROL_GAP,
-                        88, glow_column_width, 64,
+                        _PAGE_CONTENT_TOP + 56,
+                        glow_column_width, _MENU_CHOICE_CONTROL_HEIGHT,
                     ),
                 ),
                 (
                     "glow:veil", "Veil",
-                    (_CONTENT_LEFT, 168, glow_column_width, 64),
+                    (
+                        _CONTENT_LEFT, _PAGE_CONTENT_TOP + 136,
+                        glow_column_width, _MENU_CHOICE_CONTROL_HEIGHT,
+                    ),
                 ),
                 (
                     "glow:off", "OFF",
                     (
                         _CONTENT_LEFT + glow_column_width + _MENU_CONTROL_GAP,
-                        168, glow_column_width, 64,
+                        _PAGE_CONTENT_TOP + 136,
+                        glow_column_width, _MENU_CHOICE_CONTROL_HEIGHT,
                     ),
                 ),
             ):
@@ -571,39 +624,45 @@ class OpenXrSettingsMenu:
             add_button(
                 "reset:glow_modes", "Reset",
                 (
-                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, 248,
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH,
+                    _PAGE_CONTENT_TOP + 216,
                     _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="glow_modes",
             )
+            glow_transparency_top = _PAGE_CONTENT_TOP + 280 + _MENU_CONTROL_GAP
             add_group(
-                "glow_transparency", _CONTENT_PANEL_LEFT, 320,
-                _CONTENT_PANEL_WIDTH, 168, title="",
+                "glow_transparency", _CONTENT_PANEL_LEFT, glow_transparency_top,
+                _CONTENT_PANEL_WIDTH, 216,
             )
             add_slider(
                 "glow:transparency", "Glow transparency",
-                _CONTENT_LEFT, 336, _CONTENT_WIDTH,
+                _CONTENT_LEFT, glow_transparency_top + 56, _CONTENT_WIDTH,
                 0.0, 1.0, 0.05, "glow_transparency",
             )
             add_button(
                 "reset:glow_transparency", "Reset",
                 (
-                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, 432,
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH,
+                    glow_transparency_top + 152,
                     _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="glow_transparency",
             )
             add_button(
                 "glow:edge_softening", "Soft screen edges",
-                (_CONTENT_LEFT, 432, 304, _MENU_SECONDARY_BUTTON_HEIGHT),
+                (
+                    _CONTENT_LEFT, glow_transparency_top + 152,
+                    304, _MENU_STANDARD_CONTROL_HEIGHT,
+                ),
                 group="glow_transparency", kind="toggle",
             )
         elif self.tab == "room":
-            y = _CONTENT_TOP
+            y = _PAGE_CONTENT_TOP
             if self.room_models:
                 columns = min(3, len(self.room_models))
                 rows = (len(self.room_models) + columns - 1) // columns
-                row_height = 64
+                row_height = _MENU_ROOM_CARD_HEIGHT
                 group_height = (
                     _MENU_TITLE_HEIGHT + _MENU_TITLE_CARD_GAP
                     + _MENU_GROUP_PADDING + rows * row_height
@@ -634,116 +693,143 @@ class OpenXrSettingsMenu:
                         group="room_models",
                     )
                 y += group_height + _MENU_GROUP_GAP
+            room_column_width = (
+                _CONTENT_PANEL_WIDTH - _MENU_CONTROL_GAP
+            ) // 2
+            room_seats_x = _CONTENT_PANEL_LEFT
+            room_scene_x = room_seats_x + room_column_width + _MENU_CONTROL_GAP
+            room_seats_left = room_seats_x + _MENU_GROUP_PADDING
+            room_scene_left = room_scene_x + _MENU_GROUP_PADDING
+            room_column_content_width = room_column_width - 2 * _MENU_GROUP_PADDING
             add_group(
-                "room_seats", _CONTENT_PANEL_LEFT, y,
-                _CONTENT_PANEL_WIDTH, 272,
+                "room_seats", room_seats_x, y,
+                room_column_width, 296,
             )
-            seat_width = (_CONTENT_WIDTH - 2 * _MENU_CONTROL_GAP) // 3
             seat_gap = _MENU_CONTROL_GAP
-            content_width = _CONTENT_WIDTH
-            seat_start = _CONTENT_LEFT + (
-                content_width - (seat_width * 3 + seat_gap * 2)
+            seat_width = (room_column_content_width - 2 * seat_gap) // 3
+            seat_start = room_seats_left + (
+                room_column_content_width - (seat_width * 3 + seat_gap * 2)
             ) // 2
             for index, (seat, label) in enumerate((
                 ("front", "Front"), ("middle", "Middle"), ("back", "Back"),
             )):
                 add_button(
                     f"room:seat:{seat}", label,
-                    (seat_start + index * (seat_width + seat_gap), y + 56, seat_width, 64),
+                    (
+                        seat_start + index * (seat_width + seat_gap), y + 56,
+                        seat_width, _MENU_CHOICE_CONTROL_HEIGHT,
+                    ),
                     group="room_seats",
                 )
             add_slider(
-                "room:seat_height", "Seat height", _CONTENT_LEFT,
-                y + 120, _CONTENT_WIDTH,
+                "room:seat_height", "Seat height", room_seats_left,
+                y + 136, room_column_content_width,
                 -3.0, 3.0, 0.05, "room_seats",
             )
             add_button(
                 "reset:room_seats", "Reset",
                 (
-                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, y + 216,
+                    room_seats_x + room_column_width - _MENU_GROUP_PADDING
+                    - _MENU_SECONDARY_BUTTON_WIDTH,
+                    y + 232,
                     _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="room_seats",
             )
-            y += 272 + _MENU_GROUP_GAP
             add_group(
-                "room_scene", _CONTENT_PANEL_LEFT, y,
-                _CONTENT_PANEL_WIDTH, 264,
+                "room_scene", room_scene_x, y,
+                room_column_width, 280,
             )
             add_button(
                 "room:toggle_screen_reflection", "Screen reflection light",
-                (_CONTENT_LEFT, y + 56, _CONTENT_WIDTH, 48),
+                (
+                    room_scene_left, y + 56, room_column_content_width,
+                    _MENU_STANDARD_CONTROL_HEIGHT,
+                ),
                 group="room_scene", kind="toggle",
             )
             add_slider(
-                "room:exposure", "Scene brightness", _CONTENT_LEFT,
-                y + 112, _CONTENT_WIDTH,
+                "room:exposure", "Scene brightness", room_scene_left,
+                y + 120, room_column_content_width,
                 -8.0, 8.0, 0.1, "room_scene",
             )
             add_button(
                 "reset:room_scene", "Reset",
                 (
-                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, y + 208,
+                    room_scene_x + room_column_width - _MENU_GROUP_PADDING
+                    - _MENU_SECONDARY_BUTTON_WIDTH,
+                    y + 216,
                     _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="room_scene",
             )
         elif self.tab == "screen" and self.screen_section == "crop":
             add_group(
-                "screen_crop", _CONTENT_PANEL_LEFT, 120,
-                _CONTENT_PANEL_WIDTH, 632, title="Crop settings",
+                "screen_crop", _CONTENT_PANEL_LEFT, _SCREEN_CONTENT_TOP,
+                _CONTENT_PANEL_WIDTH, 584, title="Crop settings",
             )
             crop_button_width = (_CONTENT_WIDTH - _MENU_CONTROL_GAP) // 2
             for key, label, box, kind in (
                 (
                     "screen:auto_crop", "Auto Crop",
-                    (_CONTENT_LEFT, 176, crop_button_width, 64), "button",
+                    (
+                        _CONTENT_LEFT, _SCREEN_CONTENT_TOP + 56,
+                        crop_button_width, _MENU_CHOICE_CONTROL_HEIGHT,
+                    ), "button",
                 ),
                 (
                     "screen:dynamic_crop", "Dynamic Crop",
                     (
                         _CONTENT_LEFT + crop_button_width + _MENU_CONTROL_GAP,
-                        176, crop_button_width, 64,
+                        _SCREEN_CONTENT_TOP + 56, crop_button_width,
+                        _MENU_CHOICE_CONTROL_HEIGHT,
                     ), "toggle",
                 ),
             ):
                 add_button(key, label, box, group="screen_crop", kind=kind)
-            add_button(
-                "screen:edit_crop", "On-screen crop handles",
-                (_CONTENT_LEFT, 248, _CONTENT_WIDTH, 48),
-                group="screen_crop", kind="toggle",
-            )
             for index, (side, label) in enumerate((
                 ("left", "Crop left"), ("top", "Crop top"),
                 ("right", "Crop right"), ("bottom", "Crop bottom"),
             )):
                 add_slider(
                     f"screen:crop_{side}", label,
-                    _CONTENT_LEFT, 304 + index * _MENU_SLIDER_ROW_STEP, _CONTENT_WIDTH,
+                    _CONTENT_LEFT,
+                    _SCREEN_CONTENT_TOP + 144 + index * _MENU_SLIDER_ROW_STEP,
+                    _CONTENT_WIDTH,
                     0.0, 90.0, 1.0, "screen_crop",
                 )
             add_button(
-                "screen:reset_crop", "Reset Crop",
+                "screen:reset_crop", "Reset",
                 (
-                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH, 696,
+                    _CONTENT_RIGHT - _MENU_SECONDARY_BUTTON_WIDTH,
+                    _SCREEN_CONTENT_TOP + 520,
                     _MENU_SECONDARY_BUTTON_WIDTH, _MENU_SECONDARY_BUTTON_HEIGHT,
                 ),
                 group="screen_crop",
             )
         elif self.tab == "screen" and self.screen_section == "passthrough":
             add_group(
-                "screen_passthrough", _CONTENT_PANEL_LEFT, 120,
-                _CONTENT_PANEL_WIDTH, 160, title="Passthrough",
+                "screen_passthrough", _CONTENT_PANEL_LEFT, _SCREEN_CONTENT_TOP,
+                _CONTENT_PANEL_WIDTH, 120, title="Passthrough",
             )
             add_button(
                 "screen:toggle_passthrough", "VD Green Passthrough",
-                (_CONTENT_LEFT, 176, _CONTENT_WIDTH, 48),
+                (
+                    _CONTENT_LEFT, _SCREEN_CONTENT_TOP + 56, _CONTENT_WIDTH,
+                    _MENU_STANDARD_CONTROL_HEIGHT,
+                ),
                 group="screen_passthrough", kind="toggle",
             )
         elif self.tab == "screen":
-            screen_shape_top = 120
-            screen_shape_controls_top = 176
-            screen_shape_controls_height = 72
+            screen_shape_top = _SCREEN_CONTENT_TOP
+            screen_shape_controls_top = (
+                screen_shape_top + _MENU_TITLE_HEIGHT + _MENU_TITLE_CARD_GAP + _MENU_GROUP_PADDING
+            )
+            screen_shape_controls_height = _MENU_CHOICE_CONTROL_HEIGHT
+            if self.screen_curve_custom:
+                screen_shape_controls_height += (
+                    _SCREEN_SETTINGS_ROW_GAP + _MENU_SLIDER_ROW_EXTENT
+                )
             screen_shape_reset_top = (
                 screen_shape_controls_top + screen_shape_controls_height
                 + _SCREEN_SETTINGS_ROW_GAP
@@ -794,13 +880,35 @@ class OpenXrSettingsMenu:
                 ("screen:type:subtle", "Subtle", allow_curve),
                 ("screen:type:medium", "Medium", allow_curve),
                 ("screen:type:deep", "Deep", allow_curve),
+                ("screen:type:custom", "Custom", allow_curve),
             )
-            shape_width = (_CONTENT_WIDTH - 3 * _MENU_CONTROL_GAP) // 4
+            shape_width = (
+                _CONTENT_WIDTH - 4 * _MENU_CONTROL_GAP
+            ) // 5
+            shape_total_width = shape_width * 5 + 4 * _MENU_CONTROL_GAP
+            shape_start_x = _CONTENT_LEFT + (_CONTENT_WIDTH - shape_total_width) // 2
             for index, (key, label, enabled) in enumerate(shape_items):
-                x0 = _CONTENT_LEFT + index * (shape_width + _MENU_CONTROL_GAP)
+                x0 = shape_start_x + index * (shape_width + _MENU_CONTROL_GAP)
                 add_button(
-                    key, label, (x0, 176, shape_width, 72),
+                    key, label,
+                    (
+                        x0, screen_shape_controls_top, shape_width,
+                        _MENU_CHOICE_CONTROL_HEIGHT,
+                    ),
                     group="screen_shape", enabled=enabled,
+                )
+            if self.screen_curve_custom:
+                add_slider(
+                    "screen:curve_half_angle_deg",
+                    "Custom curvature",
+                    _CONTENT_LEFT,
+                    screen_shape_controls_top + _MENU_CHOICE_CONTROL_HEIGHT
+                    + _SCREEN_SETTINGS_ROW_GAP,
+                    _CONTENT_WIDTH,
+                    0.0,
+                    90.0,
+                    1.0,
+                    "screen_shape",
                 )
             add_button(
                 "reset:screen_shape", "Reset",
@@ -872,7 +980,9 @@ class OpenXrSettingsMenu:
                 group="screen_placement",
             )
 
-        viewport_y = 120 if self.tab == "screen" else _CONTENT_TOP
+        viewport_y = (
+            _SCREEN_CONTENT_TOP if self.tab == "screen" else _PAGE_CONTENT_TOP
+        )
         viewport_bottom = (
             _SCREEN_LAYOUT_CONTENT_BOTTOM
             if self.tab == "screen" and self.screen_section == "layout"

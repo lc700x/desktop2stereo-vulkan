@@ -1,28 +1,44 @@
 import os
 import queue
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
+from PIL import Image
+from gui.config import discover_environment_keys, get_environment_model_entries
 from gui.localization import gettext_for
 from xr_viewer import desktop_settings_menu
 from xr_viewer.desktop_settings_menu import DesktopOpenXrSettingsWindow
 from xr_viewer.settings_menu import (
-    OpenXrSettingsMenu,
     _CONTENT_LEFT,
     _CONTENT_PANEL_LEFT,
     _CONTENT_PANEL_RIGHT,
+    _CONTENT_PANEL_WIDTH,
     _CONTENT_RIGHT,
+    _CONTENT_TOP,
+    _CONTENT_WIDTH,
+    _MENU_CONTROL_GAP,
     _MENU_GROUP_GAP,
     _MENU_GROUP_PADDING,
+    _MENU_SECONDARY_BUTTON_HEIGHT,
+    _MENU_SECONDARY_BUTTON_WIDTH,
+    _MENU_SLIDER_ROW_STEP,
+    _MENU_SLIDER_STEP_TARGET_HEIGHT,
     _MENU_TITLE_CARD_GAP,
     _MENU_TITLE_HEIGHT,
+    _PAGE_CONTENT_TOP,
+    _SCREEN_CONTENT_TOP,
+    _SCREEN_NAV_TOP,
+    _SIDEBAR_CONTROL_LEFT,
+    _SIDEBAR_CONTROL_WIDTH,
     _SIDEBAR_PANEL_RIGHT,
     PICTURE_DEFAULTS,
     SETTINGS_MENU_TEXTURE_SIZE,
     SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD,
     SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD,
+    MenuControl,
+    OpenXrSettingsMenu,
     clamp_picture_values,
 )
 
@@ -254,7 +270,12 @@ def test_sidebar_navigation_has_fixed_aligned_targets_for_every_locale():
     assert all(
         tuple(round(value * size) for value, size in zip(
             control.rect, SETTINGS_MENU_TEXTURE_SIZE * 2
-        )) == (48, 64 + index * 80, 240, 128 + index * 80)
+        )) == (
+            _SIDEBAR_CONTROL_LEFT,
+            64 + index * 80,
+            _SIDEBAR_CONTROL_LEFT + _SIDEBAR_CONTROL_WIDTH,
+            128 + index * 80,
+        )
         for index, control in enumerate(english)
     )
     assert all(
@@ -287,9 +308,15 @@ def test_stop_target_is_fixed_on_every_page_and_disabled_while_stopping():
         assert stop.enabled
         assert tuple(round(value * size) for value, size in zip(
             stop.rect, (1024, 832, 1024, 832)
-        )) == (48, 704, 240, 768)
+        )) == (
+            _SIDEBAR_CONTROL_LEFT, 704,
+            _SIDEBAR_CONTROL_LEFT + _SIDEBAR_CONTROL_WIDTH, 768,
+        )
         assert menu.hit_test(
-            ((48 + 240) / (2 * 1024), (704 + 768) / (2 * 832)),
+            (
+                (_SIDEBAR_CONTROL_LEFT * 2 + _SIDEBAR_CONTROL_WIDTH) / (2 * 1024),
+                (704 + 768) / (2 * 832),
+            ),
             show_glow=True,
         ).key == "runtime:stop"
 
@@ -321,6 +348,35 @@ def test_screen_layout_has_shape_and_placement_resets_in_their_cards():
     ]
     assert max(control.rect[3] for control in rotations) < (
         controls["screen:width"].rect[1] - 0.05
+    )
+
+
+def test_custom_curve_slider_is_only_present_when_custom_is_selected():
+    menu = OpenXrSettingsMenu()
+    menu.set_tab("screen")
+    assert "screen:curve_half_angle_deg" not in {
+        control.key for control in menu.controls()
+    }
+
+    menu.screen_curve_custom = True
+    layout = menu.layout()
+    controls = {control.key: control for control in layout.controls}
+    slider = controls["screen:curve_half_angle_deg"]
+    assert (slider.minimum, slider.maximum, slider.step) == (0.0, 90.0, 1.0)
+    assert slider.group == "screen_shape"
+    assert slider.rect[1] < controls["reset:screen_shape"].rect[1]
+    assert controls["screen:type:custom"].group == "screen_shape"
+
+
+def test_room_heading_uses_the_reduced_non_screen_content_gap():
+    menu = OpenXrSettingsMenu()
+    menu.room_models = (("studio", "Studio"),)
+    menu.set_tab("room")
+    layout = menu.layout()
+    groups = {group.key: group for group in layout.groups}
+    heading = groups["room_page_heading"]
+    assert round(groups["room_models"].rect[1] * 832) - round(heading.rect[3] * 832) == (
+        _MENU_TITLE_CARD_GAP
     )
 
 
@@ -362,45 +418,60 @@ def test_screen_rotation_buttons_align_to_slider_edges_and_have_equal_spacing():
         group for group in layout.groups if group.key == "screen_placement"
     )
     assert row_center == pytest.approx(rotation_center)
-    assert rotation_top - shape_bottom == pytest.approx(8)
-    assert shape_reset.rect[1] * height - shape_control_bottom == pytest.approx(8)
-    assert (shape_reset.rect[3] - shape_reset.rect[1]) * height == pytest.approx(32)
+    assert rotation_top - shape_bottom == pytest.approx(_MENU_CONTROL_GAP)
+    assert shape_reset.rect[1] * height - shape_control_bottom == pytest.approx(
+        _MENU_CONTROL_GAP
+    )
+    assert (shape_reset.rect[3] - shape_reset.rect[1]) * height == pytest.approx(
+        _MENU_SECONDARY_BUTTON_HEIGHT
+    )
     assert rotation_reset.group == "screen_rotation"
-    assert rotation_reset.rect[1] * height == pytest.approx(424)
     assert rotation_reset.rect[1] * height - max(
         control.rect[3] * height for control in rotations
-    ) == pytest.approx(8)
-    assert rotation_reset.rect[3] * height == pytest.approx(456)
-    assert rotation_group.rect[3] * height - rotation_reset.rect[3] * height == pytest.approx(16)
-    assert placement_group.rect[1] * height - rotation_group.rect[3] * height == pytest.approx(8)
-    assert placement_group.rect[3] * height == pytest.approx(768)
+    ) == pytest.approx(_MENU_CONTROL_GAP)
+    assert rotation_group.rect[3] * height - rotation_reset.rect[3] * height == pytest.approx(
+        _MENU_CONTROL_GAP
+    )
+    assert placement_group.rect[1] * height - rotation_group.rect[3] * height == pytest.approx(
+        _MENU_CONTROL_GAP
+    )
     assert layout.content_viewport[3] * height == pytest.approx(784)
-    placement_rows = tuple(
+    assert placement_group.rect[3] * height - layout.content_viewport[3] * height == pytest.approx(
+        layout.scroll_max
+    )
+    placement_sliders = tuple(
         controls[key] for key in (
             "screen:width", "screen:height", "screen:distance",
         )
     )
     assert tuple(
-        (next_row.rect[1] - row.rect[3]) * height
-        for row, next_row in zip(placement_rows, placement_rows[1:])
-    ) == pytest.approx((8, 8))
+        (next_row.rect[1] - row.rect[1]) * height
+        for row, next_row in zip(placement_sliders, placement_sliders[1:])
+    ) == pytest.approx((_MENU_SLIDER_ROW_STEP, _MENU_SLIDER_ROW_STEP))
     placement_reset = controls["reset:screen_placement"]
-    assert placement_reset.rect[1] * height - placement_rows[-1].rect[3] * height == pytest.approx(8)
-    assert (placement_reset.rect[3] - placement_reset.rect[1]) * height == pytest.approx(32)
+    last_step = controls["step:minus:screen:distance"]
+    assert placement_reset.rect[1] * height - last_step.rect[3] * height == pytest.approx(
+        _MENU_CONTROL_GAP
+    )
+    assert (placement_reset.rect[3] - placement_reset.rect[1]) * height == pytest.approx(
+        _MENU_SECONDARY_BUTTON_HEIGHT
+    )
     assert gettext_for("CN", rotation_group.title) == "\u5c4f\u5e55\u65cb\u8f6c"
 
 
-def test_screen_crop_section_has_symmetric_crop_controls_and_navigation():
+def test_screen_crop_section_has_independent_crop_controls_and_navigation():
     menu = OpenXrSettingsMenu()
     assert menu.screen_section == "layout"
     assert menu.set_screen_section("crop") is True
     controls = {control.key: control for control in menu.controls()}
 
     assert {
-        "screen:section:layout", "screen:section:crop", "screen:auto_crop",
-        "screen:dynamic_crop", "screen:reset_crop", "screen:edit_crop",
+        "screen:section:layout", "screen:section:crop",
+        "screen:auto_crop", "screen:dynamic_crop", "screen:reset_crop",
         "screen:crop_left", "screen:crop_top", "screen:crop_right", "screen:crop_bottom",
     } <= controls.keys()
+    assert "screen:edit_crop" not in controls
+    assert "screen:crop_enabled" not in controls
     assert controls["screen:dynamic_crop"].kind == "toggle"
     assert controls["screen:reset_crop"].group == "screen_crop"
     assert controls["screen:crop_bottom"].group == "screen_crop"
@@ -415,9 +486,13 @@ def test_screen_crop_section_has_symmetric_crop_controls_and_navigation():
     assert "screen:width" in {control.key for control in menu.controls()}
 
 
-def test_screen_subsection_and_page_content_use_the_shared_top_alignment():
+def test_screen_heading_band_navigation_and_content_share_one_top_rhythm():
     menu = OpenXrSettingsMenu()
-    controls = {control.key: control for control in menu.controls()}
+    layout = menu.layout()
+    groups = {group.key: group for group in layout.groups}
+    controls = {control.key: control for control in layout.controls}
+    heading = groups["screen_page_heading"]
+    navigation = groups["screen_navigation"]
     section_tabs = [
         controls["screen:section:layout"],
         controls["screen:section:crop"],
@@ -427,11 +502,28 @@ def test_screen_subsection_and_page_content_use_the_shared_top_alignment():
         for name in ("flat", "subtle", "medium", "deep")
     ]
 
-    assert min(control.rect[1] for control in section_tabs) == pytest.approx(56 / 832)
+    def px(value):
+        return round(value * 832)
+
+    # 16 px panel inset, a 24 px heading band, one 8 px step, then the 48 px
+    # section navigation, and one 16 px gutter before the scrolled content.
+    assert px(heading.rect[1]) == _CONTENT_TOP == 48
+    assert px(heading.rect[3]) - px(heading.rect[1]) == _MENU_TITLE_HEIGHT
+    assert heading.primary
+    assert px(navigation.rect[1]) - px(heading.rect[3]) == 8
+    assert min(px(group.rect[1]) for group in layout.groups if not group.fixed) == 144
+    assert 144 - px(navigation.rect[3]) == _MENU_GROUP_PADDING
+
+    assert min(control.rect[1] for control in section_tabs) == pytest.approx(
+        _SCREEN_NAV_TOP / 832
+    )
     assert max(control.rect[3] for control in section_tabs) < min(
         control.rect[1] for control in type_controls
     )
-    assert min(control.rect[1] for control in type_controls) == pytest.approx(176 / 832)
+    assert min(control.rect[1] for control in type_controls) == pytest.approx(
+        (_SCREEN_CONTENT_TOP + _MENU_TITLE_HEIGHT + _MENU_TITLE_CARD_GAP
+         + _MENU_GROUP_PADDING) / 832
+    )
     assert min(
         right.rect[0] - left.rect[2]
         for left, right in zip(type_controls, type_controls[1:])
@@ -474,13 +566,54 @@ def test_room_tab_remains_available_before_an_environment_is_selected():
     assert menu.set_tab("room") is True
 
 
+def test_room_menu_includes_every_discovered_virtual_room():
+    entries = get_environment_model_entries("EN")
+    keys = tuple(key for key, _label in entries)
+    expected_virtual_rooms = {
+        "3d_artemis",
+        "3d_bedroom",
+        "3d_cinema",
+        "3d_home",
+        "3d_livingRoom",
+        "3d_penthouse",
+        "3d_theater",
+    }
+
+    assert keys == tuple(discover_environment_keys())
+    assert keys[0] == "Default"
+    assert expected_virtual_rooms <= set(keys)
+    environments_root = (
+        Path(__file__).resolve().parents[1]
+        / "src" / "desktop2stereo" / "xr_viewer" / "environments"
+    )
+    for key in keys:
+        preview_path = environments_root / key / "preview.jpg"
+        assert preview_path.is_file(), key
+        with Image.open(preview_path) as preview:
+            assert preview.size == (640, 360), key
+
+    menu = OpenXrSettingsMenu()
+    menu.room_models = entries
+    menu.set_tab("room")
+    controls = menu.controls()
+    room_controls = {
+        control.key.removeprefix("room:model:"): control
+        for control in controls
+        if control.key.startswith("room:model:")
+    }
+    assert set(room_controls) == set(keys)
+    assert all(control.label for control in room_controls.values())
+
+
 def test_room_tab_keeps_three_model_rows_above_seat_and_live_controls():
     menu = OpenXrSettingsMenu()
     menu.room_models = tuple(
         (f"room_{index}", f"Room {index}") for index in range(15)
     )
     menu.set_tab("room")
-    controls = {control.key: control for control in menu.controls()}
+    layout = menu.layout()
+    groups = {group.key: group for group in layout.groups}
+    controls = {control.key: control for control in layout.controls}
     model_bottom = max(
         control.rect[3] for key, control in controls.items()
         if key.startswith("room:model:")
@@ -494,9 +627,17 @@ def test_room_tab_keeps_three_model_rows_above_seat_and_live_controls():
     exposure = controls["room:exposure"]
 
     assert model_bottom < seat_top
-    assert reflection.rect[2] - reflection.rect[0] == pytest.approx(688 / 1024)
+    room_column_width = (_CONTENT_PANEL_WIDTH - _MENU_CONTROL_GAP) // 2
+    room_column_content_width = room_column_width - 2 * _MENU_GROUP_PADDING
+    assert reflection.rect[2] - reflection.rect[0] == pytest.approx(
+        room_column_content_width / 1024
+    )
     assert seat_height.rect[3] < controls["reset:room_seats"].rect[1]
-    assert controls["reset:room_seats"].rect[3] < reflection.rect[1]
+    assert controls["reset:room_seats"].rect[0] < reflection.rect[0]
+    assert groups["room_seats"].rect[1] == pytest.approx(
+        groups["room_scene"].rect[1]
+    )
+    assert groups["room_seats"].rect[3] > groups["room_scene"].rect[3]
     assert reflection.rect[3] < exposure.rect[1]
     assert exposure.rect[3] < controls["reset:room_scene"].rect[1]
 
@@ -507,7 +648,7 @@ def test_picture_resets_are_scoped_to_quality_and_color_cards():
     control_list = menu.controls()
     controls = {control.key: control for control in control_list}
     assert all(
-        control.rect[0] * SETTINGS_MENU_TEXTURE_SIZE[0] >= 256
+        control.rect[0] * SETTINGS_MENU_TEXTURE_SIZE[0] >= _CONTENT_PANEL_LEFT
         for control in control_list
         if not control.key.startswith("tab:") and control.key != "runtime:stop"
     )
@@ -556,19 +697,24 @@ def test_picture_resolution_card_has_separate_non_overlapping_controls():
     assert resolution_group_pixels[3] < quality_group_pixels[1]
 
 
-def test_each_page_uses_the_shared_top_edge_without_a_redundant_global_header():
+def test_each_page_uses_the_shared_title_band_and_content_origin():
     menu = OpenXrSettingsMenu()
     for tab in menu.tabs:
         menu.set_tab(tab)
         layout = menu.layout(show_glow=True)
         content_groups = [group for group in layout.groups if not group.fixed]
         assert content_groups
-        expected_top = 120 if tab == "screen" else 32
+        expected_top = _SCREEN_CONTENT_TOP if tab == "screen" else _PAGE_CONTENT_TOP
         assert min(round(group.rect[1] * 832) for group in content_groups) == expected_top
-        if tab == "screen":
-            heading = next(group for group in layout.groups if group.key == "screen_page_heading")
-            assert heading.fixed
-            assert round(heading.rect[1] * 832) == 32
+        heading = next(
+            group for group in layout.groups
+            if group.key == f"{tab}_page_heading"
+        )
+        assert heading.fixed
+        assert heading.primary
+        assert heading.title == tab.title()
+        assert round(heading.rect[1] * 832) == _CONTENT_TOP
+        assert round(heading.rect[3] * 832) - round(heading.rect[1] * 832) == _MENU_TITLE_HEIGHT
 
 
 def test_screen_reset_stays_in_placement_card_below_secondary_navigation():
@@ -583,11 +729,31 @@ def test_screen_reset_stays_in_placement_card_below_secondary_navigation():
     boxes = [tuple(round(value * size) for value, size in zip(
         control.rect, (1024, 832, 1024, 832)
     )) for control in toolbar]
+    navigation_width = (_CONTENT_WIDTH - 2 * _MENU_CONTROL_GAP) // 3
     assert boxes == [
-        (288, 56, 516, 104),
-        (516, 56, 744, 104),
-        (744, 56, 976, 104),
+        (
+            _CONTENT_LEFT,
+            _SCREEN_NAV_TOP,
+            _CONTENT_LEFT + navigation_width,
+            _SCREEN_NAV_TOP + 48,
+        ),
+        (
+            _CONTENT_LEFT + navigation_width + _MENU_CONTROL_GAP,
+            _SCREEN_NAV_TOP,
+            _CONTENT_LEFT + 2 * navigation_width + _MENU_CONTROL_GAP,
+            _SCREEN_NAV_TOP + 48,
+        ),
+        (
+            _CONTENT_RIGHT - navigation_width,
+            _SCREEN_NAV_TOP,
+            _CONTENT_RIGHT,
+            _SCREEN_NAV_TOP + 48,
+        ),
     ]
+    assert [
+        right[0] - left[2]
+        for left, right in zip(boxes, boxes[1:])
+    ] == [_MENU_CONTROL_GAP, _MENU_CONTROL_GAP]
     assert controls["reset:screen_placement"].group == "screen_placement"
     assert controls["reset:screen_placement"].rect[1] > toolbar[-1].rect[3]
 
@@ -601,16 +767,70 @@ def test_all_page_controls_follow_the_shared_8px_grid(tab):
         pixels = tuple(round(value * size) for value, size in zip(
             control.rect, (1024, 832, 1024, 832)
         ))
-        # The shared 8 px grid allows half-grid edges only where four equal
-        # shape tiles must divide the fixed 688 px content width.
+        # Equal columns can expose odd pixel edges when the available width is
+        # divided by three or four; their gaps still follow the shared grid.
         x_pixels = (pixels[0], pixels[2])
         y_pixels = (pixels[1], pixels[3])
-        allow_centered_column_rounding = control.key.startswith(("room:model:", "room:seat:"))
+        allow_equal_column_rounding = control.key.startswith(
+            ("room:model:", "room:seat:", "screen:type:")
+        )
         assert all(
-            value % 2 == 0 or allow_centered_column_rounding
+            value % 2 == 0 or allow_equal_column_rounding
             for value in x_pixels
         ), (tab, control.key, pixels)
         assert all(value % 8 == 0 for value in y_pixels), (tab, control.key, pixels)
+
+
+def test_sibling_controls_keep_visible_spacing_without_overlap():
+    menu = OpenXrSettingsMenu()
+    menu.room_models = (("cinema", "Cinema"), ("home", "Home"))
+    for tab in menu.tabs:
+        menu.set_tab(tab)
+        sections = ("layout", "crop", "passthrough") if tab == "screen" else (None,)
+        for section in sections:
+            if section is not None:
+                menu.set_screen_section(section)
+            layout = menu.layout(show_glow=True)
+            groups_by_key = {group.key: group for group in layout.groups}
+            controls_by_group: dict[str, list[MenuControl]] = {}
+            for control in layout.controls:
+                if control.fixed or not control.group:
+                    continue
+                if control.group not in groups_by_key:
+                    continue
+                controls_by_group.setdefault(control.group, []).append(control)
+
+            for group_key, group_controls in controls_by_group.items():
+                boxes = [
+                    tuple(
+                        round(value * size)
+                        for value, size in zip(
+                            control.rect, (1024, 832, 1024, 832)
+                        )
+                    )
+                    for control in group_controls
+                ]
+                for index, first in enumerate(boxes):
+                    for second in boxes[index + 1:]:
+                        overlap_x = min(first[2], second[2]) - max(first[0], second[0])
+                        overlap_y = min(first[3], second[3]) - max(first[1], second[1])
+                        assert overlap_x <= 0 or overlap_y <= 0, (
+                            tab, section, group_key, first, second
+                        )
+                        if overlap_y > 0:
+                            horizontal_gap = max(
+                                second[0] - first[2], first[0] - second[2]
+                            )
+                            assert horizontal_gap >= 8, (
+                                tab, section, group_key, horizontal_gap, first, second
+                            )
+                        if overlap_x > 0:
+                            vertical_gap = max(
+                                second[1] - first[3], first[1] - second[3]
+                            )
+                            assert vertical_gap >= 8, (
+                                tab, section, group_key, vertical_gap, first, second
+                            )
 
 
 def test_shared_page_layout_uses_groups_without_repeating_sidebar_page_titles():
@@ -632,7 +852,7 @@ def test_shared_page_layout_uses_groups_without_repeating_sidebar_page_titles():
             ))
             x_pixels = (pixels[0], pixels[2])
             y_pixels = (pixels[1], pixels[3])
-            assert all(value % 4 == 0 for value in x_pixels), (tab, group.key, pixels)
+            assert all(value % 2 == 0 for value in x_pixels), (tab, group.key, pixels)
             assert all(value % 8 == 0 for value in y_pixels), (tab, group.key, pixels)
 
 
@@ -678,29 +898,45 @@ def test_content_groups_share_equal_left_and_right_edges():
     for tab in menu.tabs:
         menu.set_tab(tab)
         layout = menu.layout(show_glow=True, lang="EN")
-        if tab == "picture":
-            picture_groups = {group.key: group for group in layout.groups}
-            render_edges = tuple(
+        if tab in {"picture", "room"}:
+            split_groups = {group.key: group for group in layout.groups}
+            if tab == "picture":
+                left_key, right_key = "render_quality", "color_adjustment"
+            else:
+                left_key, right_key = "room_seats", "room_scene"
+            left_edges = tuple(
                 round(value * 1024)
-                for value in picture_groups["render_quality"].rect
+                for value in split_groups[left_key].rect
             )[::2]
-            color_edges = tuple(
+            right_edges = tuple(
                 round(value * 1024)
-                for value in picture_groups["color_adjustment"].rect
+                for value in split_groups[right_key].rect
             )[::2]
             gap = round(
-                (picture_groups["color_adjustment"].rect[0]
-                 - picture_groups["render_quality"].rect[2]) * 1024
+                (split_groups[right_key].rect[0]
+                 - split_groups[left_key].rect[2]) * 1024
             )
-            assert render_edges == (272, 624)
-            assert color_edges == (640, 992)
-            assert gap == 16
+            half_width = (_CONTENT_PANEL_WIDTH - _MENU_CONTROL_GAP) // 2
+            assert left_edges == (
+                _CONTENT_PANEL_LEFT, _CONTENT_PANEL_LEFT + half_width,
+            )
+            assert right_edges == (
+                _CONTENT_PANEL_LEFT + half_width + _MENU_CONTROL_GAP,
+                _CONTENT_PANEL_RIGHT,
+            )
+            assert gap == _MENU_CONTROL_GAP
+            if tab == "room" and "room_models" in split_groups:
+                model_edges = tuple(
+                    round(value * 1024)
+                    for value in split_groups["room_models"].rect
+                )[::2]
+                assert model_edges == (_CONTENT_PANEL_LEFT, _CONTENT_PANEL_RIGHT)
             continue
         assert layout.groups
         for group in layout.groups:
             left, _top, right, _bottom = tuple(round(value * 1024) for value in group.rect)
-            assert left == 272, (tab, group.key, left)
-            assert right == 992, (tab, group.key, right)
+            assert left == _CONTENT_PANEL_LEFT, (tab, group.key, left)
+            assert right == _CONTENT_PANEL_RIGHT, (tab, group.key, right)
 
 
 @pytest.mark.parametrize("model_count", (0, 1, 5, 15, 20))
@@ -718,7 +954,11 @@ def test_room_model_grid_wraps_to_three_columns_and_computes_scroll_extent(model
     assert len(models) == model_count
     assert ("room_models" in {group.key for group in layout.groups}) == (model_count > 0)
     columns = min(3, model_count) if model_count else 0
-    max_column_width = {1: 688, 2: 336, 3: 218}.get(columns, 0)
+    max_column_width = {
+        1: _CONTENT_WIDTH,
+        2: (_CONTENT_WIDTH - _MENU_CONTROL_GAP) // 2,
+        3: (_CONTENT_WIDTH - 2 * _MENU_CONTROL_GAP) // 3,
+    }.get(columns, 0)
     assert all(
         (item.rect[2] - item.rect[0]) * 1024 <= max_column_width
         for item in models
@@ -726,8 +966,7 @@ def test_room_model_grid_wraps_to_three_columns_and_computes_scroll_extent(model
     if model_count <= 1:
         assert layout.scroll_max == 0
     elif model_count <= 5:
-        assert layout.scroll_max > 0
-        assert layout.scroll_max <= 40
+        assert layout.scroll_max == 24
     else:
         assert layout.scroll_max > 0
 
@@ -810,13 +1049,14 @@ def test_card_resets_stay_in_their_group_and_hit_test(tab, section, reset_keys):
     menu.set_tab(tab)
     if section is not None:
         menu.set_screen_section(section)
-    controls = {control.key: control for control in menu.controls(show_glow=True)}
-    groups = {group.key: group for group in menu.layout(show_glow=True).groups}
+    layout = menu.layout(show_glow=True)
+    controls = {control.key: control for control in layout.controls}
+    groups = {group.key: group for group in layout.groups}
+    width, height = SETTINGS_MENU_TEXTURE_SIZE
 
     for key in reset_keys:
         control = controls[key]
         group = groups[control.group]
-        width, height = SETTINGS_MENU_TEXTURE_SIZE
         control_box = tuple(round(value * size) for value, size in zip(
             control.rect, (width, height, width, height)
         ))
@@ -831,21 +1071,35 @@ def test_card_resets_stay_in_their_group_and_hit_test(tab, section, reset_keys):
         assert control_box[2] <= group_box[2] - 16
         assert control_box[1] >= card_top + 16
         assert control_box[3] <= group_box[3] - 16
+        assert group.rect[0] <= (control.rect[0] + control.rect[2]) * 0.5 <= group.rect[2]
+
+        viewport = layout.content_viewport
+        viewport_top = viewport[1] * height
+        viewport_bottom = viewport[3] * height
+        control_top = control.rect[1] * height
+        control_bottom = control.rect[3] * height
+        if control_top < viewport_top or control_bottom > viewport_bottom:
+            menu.scroll_offset = min(
+                layout.scroll_max,
+                max(0.0, (control_top + control_bottom - viewport_top - viewport_bottom) * 0.5),
+            )
+        control = next(
+            item for item in menu.controls(show_glow=True) if item.key == key
+        )
+
         center = (
             (control.rect[0] + control.rect[2]) * 0.5,
             (control.rect[1] + control.rect[3]) * 0.5,
         )
-        assert group.rect[0] <= center[0] <= group.rect[2]
-        assert group.rect[1] <= center[1] <= group.rect[3]
         assert menu.hit_test(center, show_glow=True).key == key
 
 
 def test_group_cards_use_balanced_insets_and_consistent_vertical_gaps():
     menu = OpenXrSettingsMenu()
     cases = (
-        ("screen", "screen_shape", "screen_rotation", 120, 304, 312, 472, 8),
-        ("screen", "screen_rotation", "screen_placement", 312, 472, 480, 768, 8),
-        ("glow", "glow_modes", "glow_transparency", 32, 304, 320, 488, 16),
+        ("screen", "screen_shape", "screen_rotation", 144, 344, 360, 544, 16),
+        ("screen", "screen_rotation", "screen_placement", 360, 544, 560, 968, 16),
+        ("glow", "glow_modes", "glow_transparency", 88, 368, 384, 600, 16),
     )
     for (
         tab, first_key, second_key, first_top, first_bottom,
@@ -863,7 +1117,7 @@ def test_group_cards_use_balanced_insets_and_consistent_vertical_gaps():
     menu.set_tab("depth")
     depth_groups = {group.key: group for group in menu.layout().groups}
     assert tuple(round(value * 832) for value in depth_groups["depth_stereo"].rect)[1::2] == (
-        32, 328,
+        88, 368,
     )
 
 
@@ -954,8 +1208,15 @@ def test_room_groups_keep_symmetric_grid_spacing_and_content_padding():
         control.rect, (1024, 832, 1024, 832)
     )) for control in models]
 
-    assert [box[2] - box[0] for box in boxes if box[1] == boxes[0][1]] == [218, 218, 218]
-    assert [boxes[index + 1][0] - boxes[index][2] for index in range(2)] == [16, 16]
+    column_width = (_CONTENT_WIDTH - 2 * _MENU_CONTROL_GAP) // 3
+    assert [box[2] - box[0] for box in boxes if box[1] == boxes[0][1]] == [
+        column_width,
+        column_width,
+        column_width,
+    ]
+    assert [
+        boxes[index + 1][0] - boxes[index][2] for index in range(2)
+    ] == [_MENU_CONTROL_GAP, _MENU_CONTROL_GAP]
     assert groups["room_seats"].rect[1] * 832 - groups["room_models"].rect[3] * 832 == pytest.approx(16)
     seat = controls["room:seat:front"]
     seat_group = groups["room_seats"]
@@ -997,20 +1258,76 @@ def test_slider_minus_and_plus_are_independent_hit_targets():
     assert plus.rect[0] > slider.rect[2]
 
 
-def test_every_slider_uses_a_48_pixel_ray_target_and_separate_icon_button_slop():
+def test_all_reset_actions_share_the_secondary_button_size():
+    menu = OpenXrSettingsMenu()
+    size = SETTINGS_MENU_TEXTURE_SIZE
+    for tab in menu.tabs:
+        menu.set_tab(tab)
+        sections = ("layout", "crop") if tab == "screen" else (None,)
+        for section in sections:
+            if section is not None:
+                menu.set_screen_section(section)
+            for control in menu.controls(show_glow=True):
+                if not (
+                    control.key.startswith("reset:")
+                    or control.key in {"screen:reset_crop", "section:reset_defaults"}
+                ):
+                    continue
+                assert (control.rect[2] - control.rect[0]) * size[0] == pytest.approx(
+                    _MENU_SECONDARY_BUTTON_WIDTH
+                )
+                assert (control.rect[3] - control.rect[1]) * size[1] == pytest.approx(
+                    _MENU_SECONDARY_BUTTON_HEIGHT
+                )
+
+
+def test_scrollbar_gutter_stays_outside_cards_and_controls():
+    from xr_viewer.settings_menu import (
+        _MENU_SCROLLBAR_LEFT,
+        _MENU_SCROLLBAR_WIDTH,
+    )
+
+    menu = OpenXrSettingsMenu()
+    layout = menu.layout()
+    content_groups = [group for group in layout.groups if not group.fixed]
+    group_right = round(max(group.rect[2] for group in content_groups) * 1024)
+    control_right = round(max(
+        control.rect[2] for control in layout.controls if not control.fixed
+    ) * 1024)
+
+    assert layout.scroll_max > 0
+    assert _MENU_SCROLLBAR_LEFT - group_right >= _MENU_CONTROL_GAP
+    assert _MENU_SCROLLBAR_LEFT + _MENU_SCROLLBAR_WIDTH < 1024 - 24
+    assert control_right <= group_right - _MENU_GROUP_PADDING
+
+
+def test_every_slider_uses_a_consistent_rhythm_and_separate_icon_button_slop():
     menu = OpenXrSettingsMenu()
     for tab in menu.tabs:
         menu.set_tab(tab)
-        controls = menu.controls(show_glow=True)
-        for control in controls:
-            if control.kind == "slider":
-                assert (control.rect[3] - control.rect[1]) * 832 == pytest.approx(48)
-            if control.kind == "slider_step":
-                expected_height = 48 if control.group == "screen_placement" else 64
-                assert (control.rect[3] - control.rect[1]) * 832 == pytest.approx(
-                    expected_height
+        sections = ("layout", "crop") if tab == "screen" else (None,)
+        for section in sections:
+            if section is not None:
+                menu.set_screen_section(section)
+            controls = menu.controls(show_glow=True)
+            sliders_by_group = {}
+            for control in controls:
+                if control.kind == "slider":
+                    assert (control.rect[3] - control.rect[1]) * 832 == pytest.approx(48)
+                    sliders_by_group.setdefault(control.group, []).append(control)
+                if control.kind == "slider_step":
+                    assert (control.rect[3] - control.rect[1]) * 832 == pytest.approx(
+                        _MENU_SLIDER_STEP_TARGET_HEIGHT
+                    )
+                    assert (control.rect[2] - control.rect[0]) * 1024 >= 48
+            for sliders in sliders_by_group.values():
+                sliders.sort(key=lambda item: item.rect[1])
+                assert all(
+                    (right.rect[1] - left.rect[1]) * 832 == pytest.approx(
+                        _MENU_SLIDER_ROW_STEP
+                    )
+                    for left, right in zip(sliders, sliders[1:])
                 )
-                assert (control.rect[2] - control.rect[0]) * 1024 >= 48
 
 
 def test_slider_step_icon_buttons_disable_at_their_value_limits():

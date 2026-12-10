@@ -7,38 +7,39 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
 import viewer.vulkan_local_viewer as local_viewer_module
+from utils.queue_utils import media_frame_depth_ready_for_presentation
 from viewer.vulkan_local_viewer import (
     LOCAL_VIEWER_SOURCE_FORMAT,
+    VulkanLocalViewer,
+    VulkanLocalViewerConfig,
+    _choose_present_device_candidate,
+    _drain_pending_media_items,
+    _has_gpu_present_source,
+    _resolve_media_presentation_deadline,
+    capture_refresh_warning_needed,
     choose_present_mode,
     choose_srgb_surface_format,
-    capture_refresh_warning_needed,
     configure_glfw_taskbar_icon,
     configure_glfw_window_hints,
     configure_taskbar_window_style,
-    direct_display_capability,
-    display_refresh_warning_needed,
-    full_screen_exclusive_capability,
-    fit_rect,
-    _choose_present_device_candidate,
-    presentation_blit_regions,
-    frame_to_cuda_rgba,
-    frame_to_rgba_bytes,
-    _has_gpu_present_source,
     depth_preview_frame,
     depth_to_effective_disparity,
     depth_to_red_blue_rgb,
+    direct_display_capability,
+    display_refresh_warning_needed,
     effective_disparity_to_red_blue_rgb,
+    fit_rect,
+    frame_to_cuda_rgba,
+    frame_to_rgba_bytes,
+    full_screen_exclusive_capability,
     is_exclusive_fullscreen_toggle,
     present_fps_if_due,
-    should_restore_persistent_fullscreen,
-    should_request_full_screen_exclusive,
+    presentation_blit_regions,
     run_vulkan_local_viewer,
-    VulkanLocalViewer,
-    VulkanLocalViewerConfig,
+    should_request_full_screen_exclusive,
+    should_restore_persistent_fullscreen,
 )
-from utils.queue_utils import media_frame_depth_ready_for_presentation
 
 
 class _Format:
@@ -383,8 +384,8 @@ def test_cuda_float_chw_packer_returns_rgba8_without_host_round_trip() -> None:
 
 
 def test_cuda_uint8_chw_packer_preserves_bytes_without_torch_cat(monkeypatch) -> None:
-    import torch
     import pytest
+    import torch
 
     if not torch.cuda.is_available():
         pytest.skip("CUDA/ROCm is unavailable")
@@ -407,7 +408,11 @@ def test_cuda_uint8_chw_packer_preserves_bytes_without_torch_cat(monkeypatch) ->
 
 def test_local_viewer_uses_srgb_source_and_preferred_surface_format() -> None:
     selected, is_srgb = choose_srgb_surface_format(
-        [_Format(99), _Format(_VulkanFormats.VK_FORMAT_R8G8B8A8_SRGB)],
+        [
+            _Format(_VulkanFormats.VK_FORMAT_B8G8R8A8_SRGB),
+            _Format(_VulkanFormats.VK_FORMAT_R8G8B8A8_SRGB),
+            _Format(99),
+        ],
         _VulkanFormats,
     )
     assert LOCAL_VIEWER_SOURCE_FORMAT == "VK_FORMAT_R8G8B8A8_SRGB"
@@ -459,6 +464,7 @@ def test_capture_protected_viewer_starts_hidden_until_first_present(monkeypatch)
     viewer.window = object()
     viewer._exclusive_fullscreen = False
     viewer._capture_window_registration_pending = True
+    viewer._cursor_texture_overlay = SimpleNamespace(available=True)
 
     viewer.show_capture_window_after_first_present()
     viewer.show_capture_window_after_first_present()
@@ -468,6 +474,48 @@ def test_capture_protected_viewer_starts_hidden_until_first_present(monkeypatch)
     assert cursor_calls == [
         ((viewer.window, True), {"hide_cursor_overlay": True})
     ]
+
+
+def test_capture_protected_output_keeps_system_cursor_when_overlay_is_unavailable(
+    monkeypatch,
+) -> None:
+    if sys.platform != "win32":
+        pytest.skip("capture-protected startup uses Win32 window affinity")
+    cursor_calls = []
+    monkeypatch.setattr(
+        local_viewer_module,
+        "set_window_mouse_passthrough",
+        lambda *args, **kwargs: cursor_calls.append((args, kwargs)),
+    )
+    viewer = VulkanLocalViewer(
+        VulkanLocalViewerConfig(
+            on_capture_window_exclusion=lambda _hwnd, _include: True,
+            cursor_passthrough=True,
+            hide_cursor_overlay=True,
+        )
+    )
+    viewer.glfw = SimpleNamespace(show_window=lambda _window: None)
+    viewer.window = object()
+    viewer._exclusive_fullscreen = False
+    viewer._capture_window_registration_pending = True
+
+    viewer.show_capture_window_after_first_present()
+
+    assert cursor_calls == [
+        ((viewer.window, True), {"hide_cursor_overlay": False})
+    ]
+
+
+def test_vulkan_overlays_are_initialized_uniformly_for_all_gpu_vendors() -> None:
+    calls = []
+    viewer = VulkanLocalViewer(VulkanLocalViewerConfig())
+    viewer._init_fps_overlay = lambda: calls.append("fps")
+    viewer._init_cursor_texture_overlay = lambda: calls.append("cursor")
+    viewer._init_media_overlays = lambda: calls.append("media")
+
+    viewer._init_vulkan_overlays()
+
+    assert calls == ["fps", "cursor", "media"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Local Viewer cursor policy")
@@ -497,6 +545,85 @@ def test_cursor_texture_overlay_is_not_created_for_standard_capture_modes(
 
     assert created == []
     assert viewer._cursor_texture_overlay is None
+
+
+def test_cursor_texture_overlay_uploads_snapshot_and_maps_both_eyes(monkeypatch) -> None:
+    viewer = VulkanLocalViewer(VulkanLocalViewerConfig(display_mode="Half-SBS"))
+    uploaded = []
+    viewer._win32_hwnd = 123
+    viewer.window = object()
+    viewer.glfw = SimpleNamespace(get_win32_window=lambda _window: 456)
+    viewer._cursor_texture_overlay = SimpleNamespace(
+        available=True,
+        set_rgba=lambda rgba, size: uploaded.append((rgba, size)),
+    )
+    snapshot = SimpleNamespace(
+        rgba=b"rgba",
+        width=24,
+        height=48,
+        hotspot_x=2,
+        hotspot_y=3,
+    )
+    mapped = []
+    monkeypatch.setattr(
+        local_viewer_module,
+        "cursor_snapshot_key",
+        lambda _mode: (11, "half-sbs"),
+    )
+    monkeypatch.setattr(
+        local_viewer_module,
+        "capture_cursor_snapshot",
+        lambda _mode: snapshot,
+    )
+    monkeypatch.setattr(
+        local_viewer_module,
+        "cursor_screen_position",
+        lambda: (20, 30),
+    )
+    monkeypatch.setattr(
+        local_viewer_module,
+        "cursor_overlay_rects",
+        lambda owner, rects, snap, position: mapped.append(
+            (owner, rects, snap, position)
+        )
+        or ((1, 2, 24, 48), (100, 2, 24, 48)),
+    )
+
+    rects = viewer._update_cursor_texture_overlay(
+        ((0, 0, 100, 200), (200, 0, 300, 200))
+    )
+
+    assert rects == ((1, 2, 24, 48), (100, 2, 24, 48))
+    assert len(rects) == 2
+    assert uploaded == [(b"rgba", (24, 48))]
+    assert mapped == [
+        (123, ((0, 0, 100, 200), (200, 0, 300, 200)), snapshot, (20, 30))
+    ]
+
+    viewer._update_cursor_texture_overlay(
+        ((0, 0, 100, 200), (200, 0, 300, 200))
+    )
+    assert uploaded == [(b"rgba", (24, 48))]
+
+
+def test_cursor_overlay_failure_restores_system_cursor(monkeypatch) -> None:
+    calls = []
+    viewer = VulkanLocalViewer(
+        VulkanLocalViewerConfig(cursor_passthrough=True, hide_cursor_overlay=True)
+    )
+    viewer.window = object()
+    viewer._cursor_texture_overlay = SimpleNamespace(available=False)
+    monkeypatch.setattr(
+        local_viewer_module,
+        "set_window_mouse_passthrough",
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+
+    assert viewer._update_cursor_texture_overlay(()) == ()
+
+    assert calls == [
+        ((viewer.window, True), {"hide_cursor_overlay": False})
+    ]
 
 
 def test_capture_protected_output_does_not_reshow_before_first_present() -> None:
@@ -654,6 +781,42 @@ def test_present_mode_avoids_mailbox_for_win32_full_screen_exclusive() -> None:
         vsync=True,
         full_screen_exclusive=False,
     ) == _VulkanPresentModes.VK_PRESENT_MODE_FIFO_KHR
+
+
+def test_realtime_media_wait_drains_pending_frames_in_order() -> None:
+    runtime_q = queue.Queue(maxsize=3)
+    runtime_q.put(("old", 1.0))
+    runtime_q.put(("newer", 2.0))
+
+    items = _drain_pending_media_items(runtime_q)
+
+    assert items == (("old", 1.0), ("newer", 2.0))
+    assert runtime_q.empty()
+
+
+def test_ordered_media_queue_is_left_untouched_while_waiting() -> None:
+    runtime_q = queue.Queue(maxsize=1)
+    runtime_q._d2s_ordered = True
+    runtime_q.put(("fifo-frame", 1.0))
+    items = _drain_pending_media_items(runtime_q)
+
+    assert items == ()
+    assert runtime_q.get_nowait() == ("fifo-frame", 1.0)
+
+
+def test_media_presentation_deadline_uses_matching_clock_generation() -> None:
+    metadata = {
+        "media_generation": 7,
+        "source_pts": 15.5,
+    }
+    clock = {
+        "generation": 7,
+        "anchor_at": 100.0,
+        "anchor_pts": 15.0,
+    }
+
+    assert _resolve_media_presentation_deadline(metadata, clock) == 100.5
+    assert metadata["media_presentation_deadline"] == 100.5
 
 
 def test_direct_display_checks_instance_and_win32_device_scopes() -> None:
@@ -2148,6 +2311,7 @@ def test_viewer_event_poll_updates_monitor_scoped_cursor_hiding(monkeypatch):
         poll_events=lambda: calls.append("events"),
         window_should_close=lambda _window: False,
     )
+    viewer._cursor_texture_overlay = SimpleNamespace(available=True)
     monkeypatch.setattr(viewer, "_keep_fullscreen_visible", lambda: calls.append("fullscreen"))
     monkeypatch.setattr(
         local_viewer_module, "update_native_cursor_suppression",

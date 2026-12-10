@@ -1,5 +1,6 @@
 import json
 import os
+import re
 
 import yaml
 
@@ -165,7 +166,7 @@ DEFAULTS = {
     "Show FPS": False,
     "Model List": DEFAULT_MODEL_LIST,
     "Depth Model": default_depth_model(),
-    "Depth Strength": 0.48,
+    "Depth Strength": 0.5,
     "Depth Quick": "Standard",
     "Depth Resolution": 518,
     "Anti-aliasing": 2,
@@ -221,6 +222,7 @@ DEFAULTS = {
     "Language": "EN",
     "Run Mode": "OpenXR Link",
     "XR Headset Model": DEFAULT_XR_HEADSET_MODEL,
+    "OpenXR Floating Widget": False,
     "XR Preview Window": True,
     "XR Display Refresh": "auto",
     "VSync": False,
@@ -324,7 +326,10 @@ def environment_display_label(key, lang="EN", names_by_key=None):
     if key == "Default":
         return "默认" if lang == "CN" else "Default"
     names = (names_by_key or {}).get(key) or {}
-    return names.get(lang) or names.get("EN") or key
+    label = names.get(lang) or names.get("EN") or key
+    if lang != "CN":
+        label = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(label).replace("_", " "))
+    return label
 
 
 def environment_key_from_label(label, lang="EN", keys=None, names_by_key=None):
@@ -342,13 +347,25 @@ def environment_key_from_label(label, lang="EN", keys=None, names_by_key=None):
     return "Default" if "Default" in keys else (keys[0] if keys else "Default")
 
 
+def get_environment_model_entries(lang="EN", keys=None):
+    """Return every discovered environment as a canonical key/label pair."""
+    keys = tuple(keys or discover_environment_keys())
+    keys = tuple(
+        sorted(keys, key=lambda key: (key.lower() != "default", key.lower()))
+    )
+    names_by_key = load_environment_display_names(keys)
+    return tuple(
+        (key, environment_display_label(key, lang, names_by_key))
+        for key in keys
+    )
+
+
 def get_environment_model_options(lang="EN", return_keys=False):
     """Return selectable room environment names for the GUI."""
-    keys = discover_environment_keys()
+    entries = get_environment_model_entries(lang)
     if return_keys:
-        return keys
-    names_by_key = load_environment_display_names(keys)
-    return [environment_display_label(key, lang, names_by_key) for key in keys]
+        return [key for key, _label in entries]
+    return [label for _key, label in entries]
 
 
 HAVE_YAML = True

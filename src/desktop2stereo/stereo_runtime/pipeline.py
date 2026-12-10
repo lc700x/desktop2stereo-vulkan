@@ -7,10 +7,10 @@ import platform
 import queue
 import time
 import traceback
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, is_dataclass, replace
 from pathlib import Path
-from typing import Callable
 
 from capture.types import CapturedFrame, compatibility_frame
 
@@ -359,6 +359,7 @@ class RuntimePipelineContext:
     media_depth_reuse_disabled: bool = False
     capture_mode: str | None = None
     render_size_limit: tuple[int, int] | None = None
+    on_rocm_device_error: Callable[[Exception], bool] | None = None
 
 
 class GPURequiredError(RuntimeError):
@@ -957,21 +958,28 @@ def _runtime_result_cuda_device(runtime_result):
     return None
 
 
-def _attach_cuda_ready_event(runtime_result):
+def _attach_cuda_ready_event(runtime_result, *, native_hip: bool = False):
     if getattr(runtime_result, "cuda_ready_event", None) is not None:
         return runtime_result
     device = _runtime_result_cuda_device(runtime_result)
     if device is None:
         return runtime_result
     try:
-        import torch
+        if native_hip:
+            from viewer.rocm_vulkan_interop import RocmCompletionEvent
 
-        event = torch.cuda.Event(blocking=False)
-        event.record(torch.cuda.current_stream(device))
+            event = RocmCompletionEvent.record_current_stream(device)
+        else:
+            import torch
+
+            event = torch.cuda.Event(blocking=False)
+            event.record(torch.cuda.current_stream(device))
         if is_dataclass(runtime_result):
             return replace(runtime_result, cuda_ready_event=event)
         setattr(runtime_result, "cuda_ready_event", event)
     except Exception:
+        if native_hip:
+            raise
         return runtime_result
     return runtime_result
 
@@ -979,6 +987,8 @@ def _attach_cuda_ready_event(runtime_result):
 def _cuda_event_ready(event, *, ctx: RuntimePipelineContext | None = None) -> bool:
     if event is None:
         return True
+    if getattr(ctx, "on_rocm_device_error", None) is not None:
+        return bool(event.query())
     # Local Viewer packs and copies on the producer's CUDA stream. Publishing
     # unfinished work also bypasses its in-flight bound, so new inference can
     # queue ahead of presentation and leave the Vulkan fence waiting >100 ms.
@@ -1148,7 +1158,8 @@ def _media_presentation_preroll_pending(ctx, captured_frame) -> bool:
 
 def _runtime_media_depth_prefetch_enabled(ctx) -> bool:
     """Use exact future-frame depth jobs only when a safe slot pair exists."""
-    value = os.environ.get("D2S_MEDIA_DEPTH_PREFETCH", "1")
+    default = "0" if getattr(ctx, "run_mode", None) == "OpenXR" else "1"
+    value = os.environ.get("D2S_MEDIA_DEPTH_PREFETCH", default)
     if str(value or "0").strip().lower() in {"0", "false", "no", "off"}:
         return False
     if not _runtime_media_playback_mode(ctx):
@@ -1191,8 +1202,9 @@ def _runtime_presenter_backpressure_enabled(ctx: RuntimePipelineContext) -> bool
         getattr(ctx, "openxr_presenter_pressure", None)
     ):
         return False
+    default = "0" if _runtime_media_playback_mode(ctx) else "1"
     value = str(
-        os.environ.get("D2S_RUNTIME_PRESENTER_BACKPRESSURE", "1") or "1"
+        os.environ.get("D2S_RUNTIME_PRESENTER_BACKPRESSURE", default) or default
     ).strip().lower()
     return value in {"1", "true", "yes", "on"}
 
@@ -2388,6 +2400,7 @@ class RuntimePipelineLoop:
 
     def run(self) -> None:
         ctx = self.context
+        on_rocm_device_error = getattr(ctx, "on_rocm_device_error", None)
         while not ctx.shutdown_event.is_set():
             retry_after = float(getattr(self, "_runtime_retry_after", 0.0))
             if retry_after:
@@ -3172,7 +3185,9 @@ class RuntimePipelineLoop:
                     ctx.source_stat_inc("runtime_diag_runtime")
                     ctx.breakdown_inc("runtime_diag_runtime")
                     continue
-                runtime_result = _attach_cuda_ready_event(runtime_result)
+                runtime_result = _attach_cuda_ready_event(
+                    runtime_result, native_hip=on_rocm_device_error is not None
+                )
                 self._last_cuda_ready_event = getattr(runtime_result, "cuda_ready_event", None)
                 runtime_latency = time.perf_counter() - runtime_start_time
                 ctx.thread_latencies["resize"] = process_latency
@@ -3238,6 +3253,10 @@ class RuntimePipelineLoop:
             except (RuntimeSettingsPipelineRebuildRequired, RuntimeSettingsRestartRequired):
                 raise
             except Exception as exc:
+                if on_rocm_device_error is not None and on_rocm_device_error(exc):
+                    ctx.source_stat_inc("runtime_fatal_errors")
+                    ctx.shutdown_event.set()
+                    break
                 if native_sck and type(exc).__name__ == "NativeCoreMLBusy":
                     # The native ring is deliberately bounded. Drop this
                     # stale capture while the presenter drains an older

@@ -251,7 +251,7 @@ def hot_reload_value_snapshot(settings_dict: dict, config) -> dict:
         "vulkan_projection_min_lod": max(0.0, min(16.0, float(settings_dict.get("Vulkan Projection Min LOD", 0.0)))),
         "vulkan_projection_max_lod": max(0.0, min(16.0, float(settings_dict.get("Vulkan Projection Max LOD", 0.35)))),
         "vulkan_projection_mip_lod_bias": max(-1.5, min(0.0, float(settings_dict.get("Vulkan Projection MIP LOD Bias", -0.35)))),
-        "vulkan_projection_rcas_sharpness": max(0.0, min(1.0, float(settings_dict.get("Vulkan Projection RCAS Sharpness", 0.5)))),
+        "vulkan_projection_rcas_sharpness": max(0.0, min(1.0, float(settings_dict.get("Vulkan Projection RCAS Sharpness", 0.25)))),
         "output_headset_tier_k": int(
             resolve_xr_headset_preset(settings_dict.get("XR Headset Model")).resolution_tier_k
         ),

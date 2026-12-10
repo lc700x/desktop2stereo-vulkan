@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+import stereo_runtime.hot_reload as hot_reload_module
 from stereo_runtime.adapter import StereoRuntimeConfig
 from stereo_runtime.hot_reload import (
     StereoHotReloader,
@@ -475,6 +476,37 @@ def test_hot_reload_poll_returns_snapshot_without_applying_runtime(tmp_path):
     assert applied_preset == "game_low_latency"
     assert values["stereo_preset"] == "game_low_latency"
     assert reloader.poll_settings_snapshot_if_needed(runtime=runtime, active_preset="cinema") is None
+
+
+def test_hot_reload_async_stat_keeps_getmtime_out_of_poll_path(monkeypatch, tmp_path):
+    settings_path = tmp_path / "settings.yaml"
+    settings_path.write_text("", encoding="utf-8")
+    monkeypatch.setenv("D2S_HOT_RELOAD_ASYNC_STAT", "1")
+    reloader = StereoHotReloader(
+        settings_path=str(settings_path),
+        interval_s=0.0,
+        read_settings=lambda _path: {},
+        clock=lambda: 1.0,
+    )
+    reloader.close()
+    reloader.last_mtime = 1.0
+    reloader._stat_cached_mtime = 1.0
+    reloader.last_values = {}
+    monkeypatch.setattr(
+        hot_reload_module.os.path,
+        "getmtime",
+        lambda _path: (_ for _ in ()).throw(AssertionError("hot path stat")),
+    )
+    runtime = SimpleNamespace(
+        config=StereoRuntimeConfig(
+            model_id="Distill-Any-Depth-Base",
+            cache_dir="models",
+        )
+    )
+
+    assert reloader.poll_settings_snapshot_if_needed(
+        runtime=runtime, active_preset="cinema"
+    ) is None
 
 
 def test_hot_reload_pushes_all_openxr_stereo_controls(tmp_path):

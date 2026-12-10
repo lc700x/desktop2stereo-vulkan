@@ -32,7 +32,7 @@ class OpenXRRenderConfig:
     vulkan_projection_min_lod: float = 0.0
     vulkan_projection_max_lod: float = 0.35
     vulkan_projection_mip_lod_bias: float = -0.35
-    vulkan_projection_rcas_sharpness: float = 0.5
+    vulkan_projection_rcas_sharpness: float = 0.25
 
 
 @dataclass(frozen=True)

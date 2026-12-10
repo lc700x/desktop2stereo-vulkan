@@ -34,6 +34,7 @@ from .settings_menu import (
     _SIDEBAR_PANEL_RIGHT,
     OPENXR_MENU_COLORS,
     OPENXR_MENU_GROUP_LABELS,
+    OPENXR_MENU_PAGE_TITLES,
     OPENXR_MENU_RADII,
     SETTINGS_MENU_TEXTURE_SIZE,
     MenuControl,
@@ -266,7 +267,7 @@ def _action_button_colors(
     background = (
         _menu_color("destructive") if destructive
         else _menu_color("selection_container") if active
-        else _menu_color("primary_container")
+        else _menu_color("surface")
     )
     text_color = (
         _menu_color("text_disabled") if not enabled
@@ -290,10 +291,10 @@ def _navigation_button_style(ft: Any, active: bool) -> Any:
         bgcolor={
             state.DEFAULT: (
                 _menu_color("selection_container")
-                if active else _menu_color("primary_container")
+                if active else _menu_color("surface")
             ),
-            state.HOVERED: _menu_color("selection_hover_container"),
-            state.FOCUSED: _menu_color("selection_hover_container"),
+            state.HOVERED: _menu_color("surface_container_high"),
+            state.FOCUSED: _menu_color("surface_container_high"),
             state.PRESSED: _menu_color("primary"),
             state.DISABLED: _menu_color("surface_container"),
         },
@@ -304,7 +305,15 @@ def _navigation_button_style(ft: Any, active: bool) -> Any:
             state.PRESSED: _menu_color("primary_state_text"),
             state.DISABLED: _menu_color("text_disabled"),
         },
-        icon_color=_menu_color("primary_state_text"),
+        icon_color={
+            state.DEFAULT: (
+                _menu_color("selection_text") if active else _menu_color("text_primary")
+            ),
+            state.HOVERED: _menu_color("primary_hover"),
+            state.FOCUSED: _menu_color("primary_hover"),
+            state.PRESSED: _menu_color("primary_state_text"),
+            state.DISABLED: _menu_color("text_disabled"),
+        },
         padding=ft.Padding.symmetric(
             horizontal=_FLET_BUTTON_PADDING_X,
             vertical=_FLET_BUTTON_PADDING_Y,
@@ -320,31 +329,16 @@ def _navigation_button_style(ft: Any, active: bool) -> Any:
 
 def _make_step_button_style(ft: Any, *, placement: bool = False) -> Any:
     state = ft.ControlState
-    if placement:
-        ink = _menu_color("text_primary")
-        return ft.ButtonStyle(
-            bgcolor="transparent",
-            color={state.DEFAULT: ink, state.DISABLED: _menu_color("text_disabled")},
-            side={
-                state.DEFAULT: ft.BorderSide(1, ink),
-                state.HOVERED: ft.BorderSide(2, ink),
-                state.PRESSED: ft.BorderSide(2, ink),
-                state.DISABLED: ft.BorderSide(1, _menu_color("text_disabled")),
-            },
-            padding=ft.Padding.symmetric(horizontal=0, vertical=0),
-            elevation=0,
-            shape=ft.CircleBorder(),
-            alignment=ft.Alignment.CENTER,
-        )
+    del placement
     return ft.ButtonStyle(
         bgcolor={
-            state.DEFAULT: _menu_color("primary_container"),
+            state.DEFAULT: _menu_color("surface"),
             state.HOVERED: _menu_color("primary_hover"),
             state.PRESSED: _menu_color("primary"),
             state.DISABLED: _menu_color("surface_container"),
         },
         color={
-            state.DEFAULT: _menu_color("selection_text"),
+            state.DEFAULT: _menu_color("text_primary"),
             state.HOVERED: _menu_color("primary_state_text"),
             state.PRESSED: _menu_color("primary_state_text"),
             state.DISABLED: _menu_color("text_disabled"),
@@ -636,6 +630,8 @@ def _bounded_slider_value(value: float, minimum: float, maximum: float) -> float
 
 
 def _format_value(value: float, step: float, key: str = "") -> str:
+    if key == "screen:curve_half_angle_deg":
+        return f"{value:.0f}°"
     if key in {"screen:crop_width", "screen:crop_height"}:
         return f"{value:.0f}% each"
     if key.startswith("screen:crop_"):
@@ -659,6 +655,8 @@ def _toggle_value_for(key: str, values: dict[str, Any]) -> bool:
         return bool(values.get("cross_eyed", False))
     if key == "room:toggle_screen_reflection":
         return bool(values.get("room:screen_reflection_enabled", True))
+    if key == "screen:crop_enabled":
+        return bool(values.get(key, True))
     if key == "screen:dynamic_crop":
         return bool(values.get("screen:dynamic_crop", False))
     return bool(values.get(key, False))
@@ -671,17 +669,25 @@ def _control_is_selected(key: str, values: dict[str, Any]) -> bool:
     if key.startswith("screen:section:"):
         return key.rsplit(":", 1)[1] == str(values.get("screen:section", "layout"))
     if key.startswith("screen:type:"):
+        custom = bool(values.get("screen:curve_custom", False))
+        if key == "screen:type:custom":
+            return custom
+        if custom:
+            return False
         target_angles = {
             "screen:type:flat": 0.0,
             "screen:type:subtle": math.radians(20.0),
             "screen:type:medium": math.radians(30.0),
             "screen:type:deep": 0.72,
         }
+        target = target_angles.get(key)
+        if target is None:
+            return False
         try:
             angle = float(values.get("screen:curve_half_angle", 0.0))
         except (TypeError, ValueError):
             return False
-        return abs(angle - target_angles[key]) < 1e-3
+        return abs(angle - target) < 1e-3
     if key == "glow:edge_softening":
         return bool(values.get(key, False))
     if key.startswith("glow:"):
@@ -738,6 +744,7 @@ def _run_flet_desktop_settings_app(
     commands: Any,
     input_monitor_rect: tuple[int, int, int, int] | None,
     start_gate: Any | None = None,
+    widget_visible_initial: bool = True,
 ) -> None:
     """Run Flet in its own process because Flet owns the main-thread signals."""
     if start_gate is not None and not start_gate.wait(timeout=5.0):
@@ -864,12 +871,15 @@ def _run_flet_desktop_settings_app(
         panel_view = ft.Container(
             expand=True,
             bgcolor=_menu_color("surface"),
+            border=ft.Border.all(2, _menu_color("primary_hover")),
+            border_radius=OPENXR_MENU_RADII["panel"],
             padding=_FLET_OUTER_PADDING,
             content=layout,
         )
 
         active_monitor_rect = input_monitor_rect
         visible = False
+        widget_visible = widget_visible_initial
         drawer_expanded = False
         drawer_hide_task: asyncio.Task | None = None
         native_window_handle = None
@@ -1072,7 +1082,7 @@ def _run_flet_desktop_settings_app(
                         pixel_ratio=window_pixel_ratio(),
                     )
                     page.window.left, page.window.top = geometry[:2]
-                    page.window.visible = True
+                    page.window.visible = widget_visible
                     apply_drawer_region()
 
         def queue_action(
@@ -1299,8 +1309,8 @@ def _run_flet_desktop_settings_app(
                     min=float(control.minimum),
                     max=float(control.maximum),
                     divisions=_slider_divisions(control),
-                    active_color=_menu_color("text_primary" if placement else "primary"),
-                    inactive_color=_menu_color("text_primary" if placement else "track"),
+                    active_color=_menu_color("primary"),
+                    inactive_color=_menu_color("track"),
                     thumb_color=_menu_color("text_primary"),
                     overlay_color=_menu_color("primary_hover_container"),
                     on_change=queue_slider(
@@ -1542,43 +1552,48 @@ def _run_flet_desktop_settings_app(
                     )
                 content.append(group_content)
 
-            if section_controls:
-                toolbar_controls = [
-                    ft.Container(
-                        content=make_button(
-                            item, width=_compact_flet_dimension(236)
-                        ),
-                        expand=True,
-                    )
-                    for item in section_controls
-                ]
-                section_toolbar.height = 72
-                section_toolbar.content = ft.Column(
-                    controls=[
-                        ft.Container(
-                            height=24,
-                            alignment=ft.Alignment.CENTER_LEFT,
-                            content=ft.Text(
-                                translate(group_titles.get("screen_page_heading") or "Screen geometry"),
-                                size=14,
-                                weight=ft.FontWeight.W_600,
-                                color=_menu_color("text_primary"),
-                                text_align=ft.TextAlign.LEFT,
-                            ),
-                        ),
-                        ft.Row(
-                            controls=toolbar_controls,
-                            spacing=_FLET_SPACING,
-                            expand=True,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        ),
-                    ],
-                    spacing=_FLET_SPACING,
+            page_heading_key = f"{tab}_page_heading"
+            page_heading = translate(
+                group_titles.get(page_heading_key)
+                or OPENXR_MENU_PAGE_TITLES.get(tab, tab.title())
+            )
+            toolbar_controls = [
+                ft.Container(
+                    content=make_button(
+                        item, width=_compact_flet_dimension(236)
+                    ),
                     expand=True,
                 )
-            else:
-                section_toolbar.height = 0
-                section_toolbar.content = ft.Container()
+                for item in section_controls
+            ]
+            section_toolbar.height = 72 if section_controls else 40
+            header_controls: list[Any] = [
+                ft.Container(
+                    height=24,
+                    alignment=ft.Alignment.CENTER_LEFT,
+                    content=ft.Text(
+                        page_heading,
+                        size=16 if section_controls else 18,
+                        weight=ft.FontWeight.W_700,
+                        color=_menu_color("text_primary"),
+                        text_align=ft.TextAlign.LEFT,
+                    ),
+                ),
+            ]
+            if section_controls:
+                header_controls.append(
+                    ft.Row(
+                        controls=toolbar_controls,
+                        spacing=_FLET_SPACING,
+                        expand=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    )
+                )
+            section_toolbar.content = ft.Column(
+                controls=header_controls,
+                spacing=_FLET_SPACING,
+                expand=True,
+            )
 
             sidebar.controls = [
                 *(nav_button(control) for control in nav_controls),
@@ -1655,7 +1670,7 @@ def _run_flet_desktop_settings_app(
         page.window.update()
         await asyncio.wait_for(page.window.wait_until_ready_to_show(), timeout=8.0)
         apply_drawer_region()
-        page.window.visible = True
+        page.window.visible = widget_visible
         page.window.update()
         page.update()
         while True:
@@ -1702,6 +1717,12 @@ def _run_flet_desktop_settings_app(
                 if command == "__quit__":
                     quit_requested = True
                     break
+                if command in {"__widget_show__", "__widget_hide__"}:
+                    widget_visible = command == "__widget_show__"
+                    if not visible:
+                        page.window.visible = widget_visible
+                    changed = True
+                    continue
                 if command in {
                     "__toggle_flet__",
                     "__show_flet__",
@@ -1779,7 +1800,7 @@ def _run_flet_desktop_settings_app(
                         f"{revision_suffix}",
                         flush=True,
                     )
-            if os.name == "nt" and not visible:
+            if os.name == "nt" and not visible and widget_visible:
                 now = time.monotonic()
                 if controls_visibility_changed:
                     next_drawer_visibility_check = now + _FLET_PANEL_POLL_SECONDS
@@ -1817,6 +1838,7 @@ class DesktopOpenXrSettingsWindow:
     def __init__(
         self,
         monitor_rect: tuple[int, int, int, int] | None = None,
+        widget_visible: bool = True,
     ) -> None:
         context = multiprocessing.get_context("spawn")
         self._snapshots = context.Queue(maxsize=1)
@@ -1825,6 +1847,7 @@ class DesktopOpenXrSettingsWindow:
         self._started = threading.Event()
         self._closed = threading.Event()
         self._icon_visible = True
+        self._widget_visible = bool(widget_visible)
         self._input_monitor_rect = monitor_rect
         self._flet_process: multiprocessing.Process | None = None
         self._flet_job: _WindowsKillOnCloseJob | None = None
@@ -1866,6 +1889,7 @@ class DesktopOpenXrSettingsWindow:
                 self._flet_commands,
                 self._input_monitor_rect,
                 start_gate,
+                self._widget_visible,
             ),
             name="desktop2stereo-openxr-settings",
             daemon=True,
@@ -1929,6 +1953,11 @@ class DesktopOpenXrSettingsWindow:
             )
         except Exception:
             pass
+
+    def set_widget_visible(self, visible: bool) -> None:
+        self._widget_visible = bool(visible)
+        if self.is_running:
+            self._flet_commands.put_nowait("__widget_show__" if visible else "__widget_hide__")
 
     def publish_snapshot(self, snapshot: dict[str, Any]) -> None:
         if not self._started.is_set() or self._closed.is_set():

@@ -1,6 +1,5 @@
 import numpy as np
 import pytest
-
 from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter
 
 
@@ -39,8 +38,10 @@ def test_menu_handle_reveals_at_bottom_and_hides_away_from_edge(menu_panel):
     aim[1] = 1.13
     presenter._handle_settings_menu_input()
     hovered = presenter._settings_menu_handle_spec()
-    assert hovered[0] == "screen_crop_handles"
+    assert hovered[0] == "settings_menu_handles"
     assert hovered[4] == pytest.approx(presenter._settings_menu_pose[1])
+    # This fixture has no screen and no keyboard, so neither owns handles:
+    # the settings panel no longer suppresses them either way.
     assert presenter._screen_exterior_handle_spec() is None
     assert presenter._keyboard_exterior_handle_spec(np.eye(4)) is None
     assert not np.array_equal(idle[1], hovered[1])

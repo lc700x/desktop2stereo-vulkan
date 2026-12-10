@@ -51,3 +51,45 @@ def test_windows_compiler_discovery_is_cached_and_can_be_forced(monkeypatch) -> 
     triton_runtime.clear_triton_probe_cache()
     triton_runtime._ensure_windows_cc()
     assert calls == ["probe", "probe", "probe"]
+
+
+def test_triton_probe_launches_on_requested_cuda_device_then_restores_thread(monkeypatch) -> None:
+    from contextlib import contextmanager
+
+    current = 0
+    launches = []
+
+    @contextmanager
+    def device_scope(device):
+        nonlocal current
+        previous, current = current, device.index
+        try:
+            yield
+        finally:
+            current = previous
+
+    def launch(source, target, _size):
+        launches.append(current)
+        target.copy_(source + 1)
+
+    class Kernel:
+        def __getitem__(self, _grid):
+            return launch
+
+    zeros = torch.zeros
+    monkeypatch.setattr(triton_runtime, "_CACHE", {})
+    monkeypatch.setattr(triton_runtime, "_ensure_windows_cc", lambda **_kwargs: None)
+    monkeypatch.setattr(triton_runtime, "_detect_gpu_vendor", lambda *_args: "nvidia")
+    monkeypatch.setattr(triton_runtime, "_probe_kernel", Kernel(), raising=False)
+    monkeypatch.setitem(sys.modules, "triton", SimpleNamespace(__version__="test"))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device", device_scope)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda _device: None)
+    monkeypatch.setattr(torch, "zeros", lambda size, **kwargs: zeros(size, dtype=kwargs["dtype"]))
+
+    result = triton_runtime.probe_triton_runtime("cuda:1")
+    assert result.available and result.device == "cuda:1"
+    assert current == 0
+    assert triton_runtime.probe_triton_runtime("cuda").device == "cuda:0"
+    assert launches == [1, 0]

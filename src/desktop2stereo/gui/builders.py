@@ -514,7 +514,7 @@ class GUIBuilderMixin:
         ds_options.append("0.48")
         ds_options.sort(key=float)
         self.depth_strength_dd = CompactDropdown(width=S(130),
-            options=[v for v in ds_options], value="0.48",
+            options=[v for v in ds_options], value="0.50",
             on_select=self.on_stereo_hot_param_change)
         convergence_depth_row = ft.Row([
             self.convergence_label, self.convergence_dd,
@@ -871,7 +871,9 @@ class GUIBuilderMixin:
             options=xr_headset_options(self.locale),
             value=xr_headset_to_display(DEFAULTS.get("XR Headset Model"), self.locale),
             on_select=self.on_xr_headset_change,
-            width=S(130))
+            min_width=S(130),
+            max_width=S(300),
+        )
         self.openxr_controls_button = ft.Button(
             content=ft.Text(
                 UI_MESSAGES[self.locale].get("OpenXR Controls", "OpenXR Controls"),
@@ -884,6 +886,14 @@ class GUIBuilderMixin:
             disabled=True,
             visible=False,
             style=_main_menu_action_style("secondary"),
+        )
+        self.openxr_floating_widget_cb = ft.Checkbox(
+            scale=SCALE,
+            visual_density=ft.VisualDensity.COMPACT,
+            label=UI_MESSAGES[self.locale].get("Floating Widget", "Floating Widget"),
+            value=bool(DEFAULTS.get("OpenXR Floating Widget", True)),
+            on_change=self.on_openxr_floating_widget_change,
+            visible=False,
         )
         self.display_mode_label = ft.Text("Display Mode:", size=FONT_SIZE, width=S(130))
         self.display_mode_dd = CompactDropdown(
@@ -934,6 +944,7 @@ class GUIBuilderMixin:
                 self.xr_headset_label,
                 self.xr_headset_dd,
                 ft.Container(width=S(8)),
+                self.openxr_floating_widget_cb,
                 self.openxr_controls_button,
                 ft.Container(width=S(40)),
                 self.display_mode_label,
@@ -1411,43 +1422,40 @@ class GUIBuilderMixin:
             border_radius=6,
             visible=False,
         )
-        self.log_text = ft.Text(
-            spans=[],
-            selectable=True,
-            no_wrap=True,
-            overflow=ft.TextOverflow.VISIBLE,
-            size=12,
+        self.log_lines = ft.Column(
+            [],
+            spacing=0,
+            tight=True,
+            width=S(1),
+        )
+        self.log_scroll_body = ft.Container(
+            content=self.log_lines,
+            width=S(1),
+            height=20,
+        )
+        self.log_scroll_row = ft.ListView(
+            [self.log_scroll_body],
+            spacing=0,
+            expand=True,
+            scroll=ft.ScrollMode.ALWAYS,
+            on_size_change=self.on_log_scroll_size_change,
+        )
+        self.log_horizontal_track = ft.Container(width=S(1), height=1)
+        self.log_horizontal_scrollbar = ft.ListView(
+            [self.log_horizontal_track],
+            spacing=0,
+            height=S(12),
+            horizontal=True,
+            on_scroll=self.on_log_horizontal_scrollbar,
+            scroll=ft.ScrollMode.ALWAYS,
         )
         self.log_viewport = ft.Column(
-            [self.log_text],
-            width=S(900),
-            scroll=ft.Scrollbar(
-                orientation=ft.ScrollbarOrientation.RIGHT,
-                thumb_visibility=True,
-                track_visibility=True,
-                thickness=S(6),
-                radius=S(3),
-            ),
-            expand=True,
-            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            [self.log_scroll_row, self.log_horizontal_scrollbar],
             spacing=0,
-        )
-        self.log_scroll_row = ft.Row(
-            [self.log_viewport],
-            # The horizontal scroller owns the full body height, so its track
-            # stays on the panel's bottom edge instead of following the text.
             expand=True,
-            scroll=ft.Scrollbar(
-                orientation=ft.ScrollbarOrientation.BOTTOM,
-                thumb_visibility=True,
-                track_visibility=True,
-                thickness=S(6),
-                radius=S(3),
-            ),
-            vertical_alignment=ft.CrossAxisAlignment.STRETCH,
         )
         self.log_body = ft.Container(
-            content=self.log_scroll_row,
+            content=self.log_viewport,
             expand=True,
             visible=True,
         )

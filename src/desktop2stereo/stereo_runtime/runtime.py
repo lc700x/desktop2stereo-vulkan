@@ -3458,7 +3458,7 @@ def _add_openxr_config_debug_info(debug: dict[str, Any], config: OpenXRRenderCon
     debug["vulkan_projection_min_lod"] = float(getattr(config, "vulkan_projection_min_lod", 0.0))
     debug["vulkan_projection_max_lod"] = float(getattr(config, "vulkan_projection_max_lod", 0.35))
     debug["vulkan_projection_mip_lod_bias"] = float(getattr(config, "vulkan_projection_mip_lod_bias", -0.35))
-    debug["vulkan_projection_rcas_sharpness"] = float(getattr(config, "vulkan_projection_rcas_sharpness", 0.5))
+    debug["vulkan_projection_rcas_sharpness"] = float(getattr(config, "vulkan_projection_rcas_sharpness", 0.25))
     uniforms = _openxr_shader_uniforms(
         config,
         render_size=render_size,

@@ -27,7 +27,10 @@ def test_explicit_72hz_uses_the_runtime_rate_without_changing_content_cadence(mo
     assert presenter._select_display_refresh_rate(60.0, (60.0, 90.0)) is None
 
 
-def test_idle_tracked_controllers_skip_empty_overlay_until_they_move(monkeypatch):
+@pytest.mark.parametrize("physical_input_override", [False, True])
+def test_idle_tracked_controllers_skip_empty_overlay_until_they_move(
+    monkeypatch, physical_input_override
+):
     presenter = OpenXrVulkanPresenter()
     presenter._controller_brand = SimpleNamespace(left_glb="left", right_glb="right")
     presenter._controller_guide_diagnostics["submit"] = "hidden"
@@ -51,7 +54,7 @@ def test_idle_tracked_controllers_skip_empty_overlay_until_they_move(monkeypatch
     presenter._grip_mat_l = np.eye(4, dtype=np.float32)
     presenter._frame_now = 10.0
     presenter._laser_last_move_l = 1.0
-    presenter._physical_input_override = False
+    presenter._physical_input_override = physical_input_override
     presenter._update_filament_controllers(bridge)
 
     assert visible == [(0, False), (1, False)]

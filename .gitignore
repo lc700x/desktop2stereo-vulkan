@@ -53,3 +53,6 @@ native/*/target/
 scripts/tmp_*.py
 runtime-crash.log
 src/desktop2stereo/runtime-crash.log
+
+# Generated room texture cache (rebuilt from the shipped GLBs)
+/src/desktop2stereo/cache/

@@ -10,7 +10,11 @@ from dataclasses import replace
 from typing import Any
 
 from viewer.cuda_vulkan_interop import CudaVulkanImageImporter, bind_cuda_device_for_luid
-from viewer.rocm_vulkan_interop import RocmVulkanImageImporter
+from viewer.rocm_vulkan_interop import (
+    RocmCompletionEvent,
+    RocmVulkanImageImporter,
+    is_fatal_rocm_error,
+)
 from viewer.vulkan_context import is_vulkan_device_lost_error
 from viewer.vulkan_resources import (
     VulkanBinarySemaphore,
@@ -19,6 +23,7 @@ from viewer.vulkan_resources import (
     VulkanExportableSemaphore,
     VulkanHostImage,
     VulkanImageResource,
+    VulkanTransientImage,
 )
 
 from .gpu_producer import GpuProducerAdapter, register_gpu_producer_adapter
@@ -130,8 +135,10 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
         self._active_leases: dict[int, int] = {}
         self._closed = False
         self._screen_light_rgb = (0.18, 0.18, 0.18)
+        self._screen_light_edge_rgb = tuple((0.18, 0.18, 0.18) for _ in range(24))
         self._screen_light_sample_path = "vulkan_compute_reduction"
         self._screen_light_pending = None
+        self._screen_light_sample_grid = None
         self._glow_gpu_backend = None
         self._glow_gpu_last_submit = 0.0
         self._glow_gpu_status: str | None = None
@@ -466,24 +473,113 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
             image_origin="top_left",
         )
 
-    def _update_screen_light_sample(self, left, right) -> None:
-        """Asynchronously reduce display sRGB eyes to one linear screen color."""
+    @staticmethod
+    def _linearly_decode_screen_samples(values, torch_module):
+        values = values.to(dtype=torch_module.float32).clamp(0.0, 1.0)
+        return torch_module.where(
+            values <= 0.04045,
+            values / 12.92,
+            ((values + 0.055) / 1.055).pow(2.4),
+        )
+
+    def _screen_edge_light_samples(
+        self, source, *, torch_module, source_crop_uv=(0.0, 0.0, 1.0, 1.0)
+    ):
+        """Gather the shader's 8x8 taps per region before converting to float."""
+        if not isinstance(source, torch_module.Tensor):
+            return None
+        if source.ndim == 4 and int(source.shape[0]) == 1 and int(source.shape[1]) >= 3:
+            source = source[0].permute(1, 2, 0)
+        if source.ndim != 3 or source.shape[-1] < 3:
+            return None
+        height, width = (int(value) for value in source.shape[:2])
+        if height < 1 or width < 1:
+            return None
+        key = (source.device, height, width, source_crop_uv)
+        grid = getattr(self, "_screen_light_sample_grid", None)
+        if grid is None or grid[0] != key:
+            u, v, span_u, span_v = source_crop_uv
+            u, v = max(0.0, min(0.9, u)), max(0.0, min(0.9, v))
+            visible_width = width * max(0.1, min(1.0 - u, span_u))
+            visible_height = height * max(0.1, min(1.0 - v, span_v))
+            band = max(1.0, 0.075 * min(visible_width, visible_height))
+            # Clockwise, excluding the corners already covered by top/bottom.
+            columns = [*range(8), *([7] * 4), *range(7, -1, -1), *([0] * 4)]
+            rows = [*([0] * 8), *range(1, 5), *([5] * 8), *range(4, 0, -1)]
+
+            def axis_taps(length, start, span, cells, count):
+                windows = [(start + span * 0.5, span)]
+                for cell in cells:
+                    if cell == 0:
+                        windows.append((start + 0.68 * band, band))
+                    elif cell == count - 1:
+                        windows.append((start + span - 0.68 * band, band))
+                    else:
+                        windows.append((start + (cell + 0.5) * span / count, span / count))
+                return torch_module.tensor(
+                    [
+                        [
+                            min(length - 1, max(0, int(center + ((tap + 0.5) / 8 - 0.5) * size)))
+                            for tap in range(8)
+                        ]
+                        for center, size in windows
+                    ],
+                    dtype=torch_module.long,
+                    device=source.device,
+                )
+
+            x = axis_taps(width, u * width, visible_width, columns, 8)
+            y = axis_taps(height, v * height, visible_height, rows, 6)
+            grid = self._screen_light_sample_grid = (key, y, x)
+        _, y, x = grid
+        samples = source[y[:, :, None], x[:, None, :], :3].to(dtype=torch_module.float32)
+        if source.dtype == torch_module.uint8:
+            samples = samples / 255.0
+        samples = samples.clamp(0.0, 1.0)
+        return (
+            self._linearly_decode_screen_samples(samples[0], torch_module).mean(dim=(0, 1)),
+            self._linearly_decode_screen_samples(samples[1:].mean(dim=(1, 2)), torch_module),
+        )
+
+    def _uses_native_hip_completion(self) -> bool:
+        return (
+            os.name == "nt"
+            and self.backend_name == "rocm"
+            and bool(getattr(self.presenter, "_rocm_backend", False))
+        )
+
+    def _update_screen_light_sample(self, left, right, *, source_crop_uv=None) -> None:
+        """Publish a small, asynchronous readback for the screen light."""
         pending = self._screen_light_pending
         if pending is not None:
             host, event = pending
             if event.query():
                 values = host.tolist()
+                if len(values) == 25:
+                    self._screen_light_edge_rgb = tuple(
+                        tuple(
+                            max(0.0, min(8.0, float(value)))
+                            for value in row[:3]
+                        )
+                        for row in values[1:]
+                    )
+                    values = values[0]
                 self._screen_light_rgb = tuple(
-                    max(0.0, min(8.0, float(value))) for value in values[:3]
+                    max(0.0, min(8.0, float(value))) for value in values
                 )
                 self._screen_light_pending = None
 
         now = time.monotonic()
+        sample_rate_key = (
+            "_environment_screen_light_sample_hz"
+            if source_crop_uv is not None
+            else "_controller_screen_light_sample_hz"
+        )
         if (
             self._screen_light_pending is not None
             or now - self._screen_light_last_submit < (
                 1.0 / max(1.0, float(getattr(
-                    self.presenter, "_controller_screen_light_sample_hz", 12.0
+                    self.presenter, sample_rate_key, 12.0
                 )))
             )
         ):
@@ -491,6 +587,18 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
         try:
             import torch
 
+            def to_hwc(value):
+                if (
+                    isinstance(value, torch.Tensor)
+                    and value.ndim == 4
+                    and int(value.shape[0]) == 1
+                    and int(value.shape[1]) >= 3
+                ):
+                    return value[0].permute(1, 2, 0)
+                return value
+
+            left = to_hwc(left)
+            right = to_hwc(right)
             if (
                 not isinstance(left, torch.Tensor)
                 or not isinstance(right, torch.Tensor)
@@ -502,33 +610,42 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
                 or right.shape[-1] < 3
             ):
                 return
-            row_step = max(1, int(left.shape[0]) // 32)
-            column_step = max(1, int(left.shape[1]) // 32)
-            sampled = torch.cat(
-                (
-                    left[::row_step, ::column_step, :3].reshape(-1, 3),
-                    right[::row_step, ::column_step, :3].reshape(-1, 3),
-                ),
-                dim=0,
-            ).to(dtype=torch.float32)
-            if left.dtype == torch.uint8:
-                sampled = sampled / 255.0
-            sampled = sampled.clamp(0.0, 1.0)
-            linear = torch.where(
-                sampled <= 0.04045,
-                sampled / 12.92,
-                ((sampled + 0.055) / 1.055).pow(2.4),
-            )
-            rgb = linear.mean(dim=0)
-            host = torch.empty(3, dtype=torch.float32, pin_memory=True)
-            host.copy_(rgb, non_blocking=True)
-            event = torch.cuda.Event()
-            event.record(torch.cuda.current_stream(left.device))
+            if source_crop_uv is not None:
+                result = self._screen_edge_light_samples(
+                    left, torch_module=torch, source_crop_uv=source_crop_uv
+                )
+                if result is None:
+                    return
+                rgb, edges = result
+                host_values = torch.cat((rgb.reshape(1, 3), edges), dim=0)
+            else:
+                row_step = max(1, int(left.shape[0]) // 32)
+                column_step = max(1, int(left.shape[1]) // 32)
+                sampled = torch.cat(
+                    (
+                        left[::row_step, ::column_step, :3].reshape(-1, 3),
+                        right[::row_step, ::column_step, :3].reshape(-1, 3),
+                    ),
+                    dim=0,
+                ).to(dtype=torch.float32)
+                if left.dtype == torch.uint8:
+                    sampled = sampled / 255.0
+                host_values = self._linearly_decode_screen_samples(
+                    sampled, torch
+                ).mean(dim=0)
+            host = torch.empty(host_values.shape, dtype=torch.float32, pin_memory=True)
+            host.copy_(host_values, non_blocking=True)
+            if self._uses_native_hip_completion():
+                event = RocmCompletionEvent.record_current_stream(left.device)
+            else:
+                event = torch.cuda.Event()
+                event.record(torch.cuda.current_stream(left.device))
             self._screen_light_pending = (host, event)
             self._screen_light_last_submit = now
 
-        except Exception:
-            # Screen illumination is supplemental and must never break output.
+        except Exception as exc:  # noqa: BLE001 - keep the last light on a recoverable sampling failure.
+            if self._uses_native_hip_completion() and is_fatal_rocm_error(exc):
+                raise
             self._screen_light_pending = None
 
     def _glow_environment_enabled(self) -> bool:
@@ -564,6 +681,28 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
             getattr(self.presenter, "_environment_screen_light_enabled", False)
             and getattr(self.presenter.config, "filament_glb_path", None)
         )
+        glow_image_available = self.presenter.vulkan is not None
+        gpu_glow_active = glow_active and glow_image_available
+        crop_request = getattr(self.presenter, "_screen_crop_source_request", None)
+        if (
+            self.backend_name in {"rocm", "hip"}
+            and edge_light_active
+            and not gpu_glow_active
+            and os.environ.get("D2S_ROCM_TENSOR_SCREEN_LIGHT", "1").strip().lower()
+            not in {"0", "false", "off", "no", "disabled"}
+        ):
+            # Keep room light on the HIP stream without an external Vulkan image.
+            source_crop_uv = crop_request()[0] if callable(crop_request) else (0.0, 0.0, 1.0, 1.0)
+            self._update_screen_light_sample(source, source, source_crop_uv=source_crop_uv)
+            self._screen_light_sample_path = "rocm_tensor_reduction"
+            self._set_glow_gpu_status(
+                "torch_screen_light_reduction external_image=off"
+            )
+            return {
+                "screen_light_linear_rgb": self._screen_light_rgb,
+                "screen_light_sample_path": self._screen_light_sample_path,
+                "screen_edge_light_linear_rgb": self._screen_light_edge_rgb,
+            }
         if self.backend_name != "cuda":
             # AMD ROCm must use the Vulkan compute glow path. HIP writes only
             # exported staging buffers; Vulkan compute produces the sampled
@@ -585,8 +724,6 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
         # The source image is produced by the Vulkan Glow worker.  Do not use
         # the removed Filament screen/Glow ABI as a capability gate: the
         # Projection Composer owns the eventual sampling pass.
-        glow_image_available = self.presenter.vulkan is not None
-        gpu_glow_active = glow_active and glow_image_available
         host_glow_input = bool(getattr(self, "_force_host_staging", False))
         try:
             if self._glow_gpu_backend is None:
@@ -642,7 +779,6 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
                 )
             backend = self._glow_gpu_backend
             backend.poll()
-            crop_request = getattr(self.presenter, "_screen_crop_source_request", None)
             if callable(crop_request):
                 source_crop_uv, detect_crop = crop_request()
             else:
@@ -734,6 +870,8 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
                     )
             return metadata
         except Exception as exc:
+            if self._uses_native_hip_completion() and is_fatal_rocm_error(exc):
+                raise
             import traceback as _tb
 
             unavailable_callback = getattr(
@@ -1422,6 +1560,7 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
         self.right_slot = None
         self._extent = None
         self._screen_light_pending = None
+        self._screen_light_sample_grid = None
         self._release_signaled.clear()
         self._cuda_release_timelines = []
         self._source_frames.clear()
@@ -1591,7 +1730,7 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
         }
 
     def _ensure_slots(self, width: int, height: int) -> None:
-        """Create AMD binary handoffs without invoking CUDA timeline setup."""
+        """Share only HIP staging buffers. Vulkan owns the sampled eye images."""
         if not bool(getattr(self.presenter, "initialized", False)):
             raise RuntimeError("OpenXR Vulkan presenter is not initialized")
         context = self.presenter.vulkan
@@ -1602,6 +1741,12 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
         self.close()
         with self._lease_condition:
             self._closed = False
+        vk = context.vk
+        eye_usage = (
+            vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+            | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT
+            | vk.VK_IMAGE_USAGE_SAMPLED_BIT
+        )
         if self._host_staging_enabled:
             try:
                 self.importer = None
@@ -1614,15 +1759,13 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
                 for eye in ("left", "right"):
                     slots = getattr(self, f"{eye}_slots")
                     for index in range(self.ring_size):
-                        image = VulkanExportableImage(
+                        image = VulkanTransientImage(
                             context, width, height,
                             label=f"runtime-{eye}-eye-{index}",
-                            format=context.vk.VK_FORMAT_R8G8B8A8_SRGB,
+                            format=vk.VK_FORMAT_R8G8B8A8_SRGB,
+                            usage=eye_usage,
                         )
                         slots.append(image)
-                        context.prepare_external_image_for_producer(
-                            image.resource, wait=False
-                        )
                 self._host_eye_slots = []
                 for index in range(self.ring_size):
                     left_host = VulkanHostImage(
@@ -1686,25 +1829,15 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
                 | context.vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
             )
             self._eye_buffers = []
-            for eye in ("left", "right"):
-                slots = getattr(self, f"{eye}_slots")
-                for index in range(self.ring_size):
-                    image = VulkanExportableImage(
-                        context, width, height,
-                        label=f"runtime-{eye}-eye-{index}",
-                        format=context.vk.VK_FORMAT_R8G8B8A8_SRGB,
-                        memory_handle_type=memory_handle_type,
-                    )
-                    slots.append(image)
-                    self.importer.register_slot(image)
-                for index in range(self.ring_size):
-                    left_buffer = VulkanExportableBuffer(
-                        context,
-                        width * height * 4,
-                        label=f"runtime-left-eye-buffer-{index}",
-                        usage=buffer_usage,
-                        memory_handle_type=memory_handle_type,
-                    )
+            for index in range(self.ring_size):
+                left_buffer = VulkanExportableBuffer(
+                    context,
+                    width * height * 4,
+                    label=f"runtime-left-eye-buffer-{index}",
+                    usage=buffer_usage,
+                    memory_handle_type=memory_handle_type,
+                )
+                try:
                     right_buffer = VulkanExportableBuffer(
                         context,
                         width * height * 4,
@@ -1712,9 +1845,22 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
                         usage=buffer_usage,
                         memory_handle_type=memory_handle_type,
                     )
-                    self.importer.register_buffer(left_buffer)
-                    self.importer.register_buffer(right_buffer)
-                    self._eye_buffers.append((left_buffer, right_buffer))
+                except Exception:
+                    left_buffer.close()
+                    raise
+                self._eye_buffers.append((left_buffer, right_buffer))
+                self.importer.register_buffer(left_buffer)
+                self.importer.register_buffer(right_buffer)
+            for eye in ("left", "right"):
+                slots = getattr(self, f"{eye}_slots")
+                for index in range(self.ring_size):
+                    image = VulkanTransientImage(
+                        context, width, height,
+                        label=f"runtime-{eye}-eye-{index}",
+                        format=vk.VK_FORMAT_R8G8B8A8_SRGB,
+                        usage=eye_usage,
+                    )
+                    slots.append(image)
                 if not self.external_semaphore_enabled:
                     continue
                 for kind in ("ready", "release"):
@@ -1744,7 +1890,7 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
             "[VulkanOutput] ROCm external binary semaphore sync: "
             f"requested={requested} available={available} active={self.external_semaphore_enabled} "
             f"blocked_reason={self._external_semaphore_request_reason or 'none'} "
-            f"memory={memory_mode}",
+            f"memory={memory_mode} eye_images=vulkan_local",
             flush=True,
         )
         self._logged_external_sync_mode = True
@@ -2065,13 +2211,13 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
             host_compute_source_required = glow_active or edge_light_active
         try:
             if not self._force_host_staging:
-                if self._screen_light_sample_path != "vulkan_compute_reduction":
-                    self._update_screen_light_sample(left, right)
                 glow_source = getattr(runtime_result, "source_rgb", None)
                 glow_source = glow_source if glow_source is not None else left
                 glow_metadata = self._update_glow_gpu_source(
                     glow_source, frame_id=frame_id
                 )
+                if not glow_metadata:
+                    self._update_screen_light_sample(left, right)
                 sampled_light = glow_metadata.get("screen_light_linear_rgb")
                 if isinstance(sampled_light, (list, tuple)) and len(sampled_light) >= 3:
                     self._screen_light_rgb = tuple(
@@ -2252,13 +2398,13 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
             self._external_semaphore_request_enabled
         )
         try:
-            if self._screen_light_sample_path != "vulkan_compute_reduction":
-                self._update_screen_light_sample(left, right)
             glow_source = getattr(runtime_result, "source_rgb", None)
             glow_source = glow_source if glow_source is not None else left
             glow_metadata = self._update_glow_gpu_source(
                 glow_source, frame_id=frame_id
             )
+            if not glow_metadata:
+                self._update_screen_light_sample(left, right)
             sampled_light = glow_metadata.get("screen_light_linear_rgb")
             if isinstance(sampled_light, (list, tuple)) and len(sampled_light) >= 3:
                 self._screen_light_rgb = tuple(
@@ -2355,7 +2501,7 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
             timestamp=timestamp,
             left_eye=self.left_slot.resource,
             right_eye=self.right_slot.resource,
-            ready_timeline=int(self._rocm_ready_timelines[int(frame_id)]),
+            ready_timeline=self._rocm_ready_timelines.get(int(frame_id)),
             metadata={
                 **dict(getattr(runtime_result, "debug_info", None) or {}),
                 **self._adapter_transfer_metadata(),
@@ -2991,6 +3137,10 @@ class VulkanRuntimeOutputConsumer:
             "runtime_output_sink_errors",
             last_error=f"{type(exc).__name__}: {exc}",
         )
+        handle_rocm_error = getattr(self.sink, "handle_rocm_device_error", None)
+        if callable(handle_rocm_error) and handle_rocm_error(exc, stage="output queue"):
+            self.shutdown_event.set()
+            return
         context = getattr(self.sink, "vulkan", None)
         fatal = bool(getattr(context, "device_lost", False)) or is_vulkan_device_lost_error(exc)
         if fatal:

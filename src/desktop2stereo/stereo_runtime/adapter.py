@@ -105,7 +105,7 @@ class StereoRuntimeConfig:
     output_min_lod: float = 0.0
     output_max_lod: float = 0.35
     output_mip_lod_bias: float = -0.35
-    output_rcas_sharpness: float = 0.5
+    output_rcas_sharpness: float = 0.25
 
     @property
     def resolved_model_id(self) -> str:
@@ -463,7 +463,7 @@ def runtime_config_from_d2s_settings(
         output_mip_lod_bias=max(-1.5, min(0.0, float(settings.get("Vulkan Projection MIP LOD Bias", -0.35)))),
         output_rcas_sharpness=max(
             0.0,
-            min(1.0, float(settings.get("Vulkan Projection RCAS Sharpness", 0.5))),
+            min(1.0, float(settings.get("Vulkan Projection RCAS Sharpness", 0.25))),
         ),
     )
 
@@ -803,7 +803,7 @@ def openxr_render_config_from_snapshot(
         vulkan_projection_min_lod=0.0 if snapshot.vulkan_projection_min_lod is None else float(snapshot.vulkan_projection_min_lod),
         vulkan_projection_max_lod=0.35 if snapshot.vulkan_projection_max_lod is None else float(snapshot.vulkan_projection_max_lod),
         vulkan_projection_mip_lod_bias=-0.35 if snapshot.vulkan_projection_mip_lod_bias is None else float(snapshot.vulkan_projection_mip_lod_bias),
-        vulkan_projection_rcas_sharpness=0.5 if snapshot.vulkan_projection_rcas_sharpness is None else float(snapshot.vulkan_projection_rcas_sharpness),
+        vulkan_projection_rcas_sharpness=0.25 if snapshot.vulkan_projection_rcas_sharpness is None else float(snapshot.vulkan_projection_rcas_sharpness),
     )
 
 

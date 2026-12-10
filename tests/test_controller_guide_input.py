@@ -98,11 +98,10 @@ def test_no_grip_axes_and_keyboard_axes_are_exclusive() -> None:
     assert [action for action, _values in host.actions] == [
         "arrow_axes",
         "scroll_axes",
-        "rotate_keyboard",
     ]
 
 
-def test_keyboard_grip_controls_require_laser_latched_keyboard_target() -> None:
+def test_keyboard_grip_target_does_not_enable_stick_repositioning() -> None:
     host = GuideHost()
     host._keyboard_visible = True
     host._grip_target_l = "screen"
@@ -118,7 +117,6 @@ def test_keyboard_grip_controls_require_laser_latched_keyboard_target() -> None:
 
     assert [action for action, _values in host.actions] == [
         "rotate_screen",
-        "orbit_keyboard",
     ]
 
 
@@ -143,17 +141,17 @@ def test_operation_guide_matches_b_long_press_product_contract() -> None:
     cn_rows, cn_environment_rows = get_controller_help_rows("CN")
     en_rows, en_environment_rows = get_controller_help_rows("EN")
 
-    assert ("右 B 键", "长按 1s", "显示/隐藏操作指南", False) in cn_rows
-    assert ("右 B 键", "长按 1s", "显示/隐藏操作指南", False) in cn_environment_rows
+    assert ("右 B 键", "屏幕外长按 1s", "显示/隐藏操作指南", False) in cn_rows
+    assert ("右 B 键", "屏幕外长按 1s", "显示/隐藏操作指南", False) in cn_environment_rows
     assert (
         "Right B button",
-        "Long press 1s",
+        "Long press 1s off-screen",
         "Show/hide operation guide",
         False,
     ) in en_rows
     assert (
         "Right B button",
-        "Long press 1s",
+        "Long press 1s off-screen",
         "Show/hide operation guide",
         False,
     ) in en_environment_rows
@@ -165,11 +163,11 @@ def test_operation_guide_matches_b_long_press_product_contract() -> None:
 
 def test_abxy_short_and_long_presses_match_the_controller_action_map() -> None:
     cases = (
-        ("a_button", "right", "toggle_screen_shape", "cycle_status_panel", False),
+        ("a_button", "right", "toggle_screen_shape", None, False),
         ("b_button", "right", "toggle_passthrough", "toggle_operation_guide", False),
         ("x_button", "left", "toggle_keyboard", "toggle_environment_background", False),
-        ("y_button", "left", "reset_screen", "cycle_screen_preset", False),
-        ("y_button", "left", "reset_screen", "cycle_room_environment", True),
+        ("y_button", "left", "reset_screen", "reset_all_panel_positions", False),
+        ("y_button", "left", "reset_screen", "reset_all_panel_positions", True),
     )
     for button, hand, short_action, long_action, environment in cases:
         host = GuideHost()
@@ -178,7 +176,7 @@ def test_abxy_short_and_long_presses_match_the_controller_action_map() -> None:
         host.update_shortcuts(**kwargs, environment=environment)
         host.update_shortcuts(**kwargs, after=1.01, environment=environment)
         host.update_shortcuts(environment=environment)
-        assert [action for action, _values in host.actions] == [long_action]
+        assert [action for action, _values in host.actions] == ([long_action] if long_action else [])
 
         host = GuideHost()
         host.update_shortcuts(**kwargs, environment=environment)
@@ -189,44 +187,52 @@ def test_abxy_short_and_long_presses_match_the_controller_action_map() -> None:
 def test_face_button_rows_document_short_long_and_contextual_behavior_bilingually() -> None:
     cn_rows, cn_environment_rows = get_controller_help_rows("CN")
     en_rows, en_environment_rows = get_controller_help_rows("EN")
-    assert ("右 A 键", "短按", "屏幕曲面/平面切换", False) in cn_rows
-    assert ("右 A 键", "长按 1s", "循环显示: 隐藏/FPS左下角/FPS+快捷键指南", False) in cn_rows
-    assert ("右 A 键", "短按", "屏幕曲面/平面切换", False) in cn_environment_rows
-    assert ("右 A 键", "长按 1s", "循环状态面板: 隐藏/FPS左下角/FPS+快捷键指南", False) in cn_environment_rows
+    assert ("右 A 键", "屏幕外短按", "屏幕曲面/平面切换；长按无操作", False) in cn_rows
+    assert ("右 A 键", "屏幕外短按", "屏幕曲面/平面切换；长按无操作", False) in cn_environment_rows
+    assert all(not any(row[0] == "右 A 键" and row[1] == "长按 1s" for row in rows) for rows in (cn_rows, cn_environment_rows))
     for rows in (cn_rows, cn_environment_rows):
         assert ("左 X 键", "短按", "显示/隐藏虚拟键盘", False) in rows
         assert ("左 X 键", "长按 1s", "切换环境天空盒/黑色背景", False) in rows
-        assert ("右 B 键", "短按", "切换VDXR绿屏/背景色", False) in rows
-        assert ("右 B 键", "长按 1s", "显示/隐藏操作指南", False) in rows
-    assert ("左 Y 键", "长按 1s", "循环屏幕预设", False) in cn_rows
-    assert ("左 Y 键", "长按 1s", "切换房间环境", False) in cn_environment_rows
-    assert ("Right A button", "Short press", "Toggle curved/flat screen", False) in en_rows
-    assert ("Right A button", "Long press 1s", "Cycle panel: hidden/lower-left FPS/FPS + shortcut guide", False) in en_rows
-    assert ("Right A button", "Short press", "Toggle curved/flat screen", False) in en_environment_rows
-    assert ("Right A button", "Long press 1s", "Cycle status panel: hidden/lower-left FPS/FPS + shortcut guide", False) in en_environment_rows
+        assert ("右 B 键", "屏幕外短按", "切换VDXR绿屏/背景色", False) in rows
+        assert ("右 B 键", "屏幕外长按 1s", "显示/隐藏操作指南", False) in rows
+    assert ("左 Y 键", "长按 1s", "恢复所有面板默认位置", False) in cn_rows
+    assert ("左 Y 键", "长按 1s", "恢复所有面板默认位置", False) in cn_environment_rows
+    assert ("左 Menu/Home 键", "长按 1s", "恢复所有面板默认位置", False) in cn_rows
+    assert ("左 Menu/Home 键", "长按 1s", "恢复所有面板默认位置", False) in cn_environment_rows
+    assert ("Right A button", "Short press off-screen", "Toggle curved/flat screen; long press does nothing", False) in en_rows
+    assert ("Right A button", "Short press off-screen", "Toggle curved/flat screen; long press does nothing", False) in en_environment_rows
+    assert all(not any(row[0] == "Right A button" and row[1] == "Long press 1s" for row in rows) for rows in (en_rows, en_environment_rows))
+    assert all(("右 A 键", "单击 / 按住 0.35s", "鼠标左键单击 / 拖动", False) in rows for rows in (cn_rows, cn_environment_rows))
+    assert all(("右 B 键", "单击 / 按住 0.35s", "鼠标右键单击 / 拖动", False) in rows for rows in (cn_rows, cn_environment_rows))
+    assert all(("Right A button", "Click / hold 0.35s", "Left mouse click / drag", False) in rows for rows in (en_rows, en_environment_rows))
+    assert all(("Right B button", "Click / hold 0.35s", "Right mouse click / drag", False) in rows for rows in (en_rows, en_environment_rows))
+    assert all(("Right trigger", "Full press / hold 0.35s", "Left mouse click / drag", False) in rows for rows in (en_rows, en_environment_rows))
+    assert all(("Left trigger", "Full press / hold 0.35s", "Right mouse click / drag", False) in rows for rows in (en_rows, en_environment_rows))
     for rows in (en_rows, en_environment_rows):
         assert ("Left X button", "Short press", "Show/hide virtual keyboard", False) in rows
         assert ("Left X button", "Long press 1s", "Toggle environment skybox / black", False) in rows
-        assert ("Right B button", "Short press", "Toggle VDXR green / background", False) in rows
-        assert ("Right B button", "Long press 1s", "Show/hide operation guide", False) in rows
-    assert ("Left Y button", "Long press 1s", "Cycle screen presets", False) in en_rows
-    assert ("Left Y button", "Long press 1s", "Switch room environment", False) in en_environment_rows
+        assert ("Right B button", "Short press off-screen", "Toggle VDXR green / background", False) in rows
+        assert ("Right B button", "Long press 1s off-screen", "Show/hide operation guide", False) in rows
+    assert ("Left Y button", "Long press 1s", "Restore all panel positions", False) in en_rows
+    assert ("Left Menu/Home button", "Long press 1s", "Restore all panel positions", False) in en_rows
+    assert ("Left Y button", "Long press 1s", "Restore all panel positions", False) in en_environment_rows
+    assert ("Left Menu/Home button", "Long press 1s", "Restore all panel positions", False) in en_environment_rows
 
 
-def test_operation_guide_matches_keyboard_orbit_axis_mapping_and_reset_scope() -> None:
+def test_operation_guide_documents_fixed_distance_keyboard_repositioning() -> None:
     cn_rows, _ = get_controller_help_rows("CN")
     en_rows, _ = get_controller_help_rows("EN")
 
     assert (
-        "左握持 + 左摇杆 左右/前后",
-        "按住推动",
-        "键盘球面环绕",
+        "键盘底部拖动条",
+        "按住移动",
+        "在固定距离调整键盘方位",
         False,
     ) in cn_rows
     assert (
-        "Left Grip + left stick L/R or U/D",
-        "Hold & push",
-        "Orbit keyboard around head",
+        "Keyboard bottom handle",
+        "Hold & move",
+        "Reposition at a fixed distance",
         False,
     ) in en_rows
     assert (

@@ -96,21 +96,8 @@ class CoreControllerGuideInputMixin:
         right_target = getattr(self, "_grip_target_r", None)
         if grip_l and not grip_r:
             if keyboard and left_target == "keyboard":
-                # The legacy viewer used the left stick axes directly for
-                # keyboard orbit. Stick click remains a separate shortcut.
-                if (
-                    self._guide_axis_active(lx, left=True)
-                    or self._guide_axis_active(ly, left=True)
-                ):
-                    self._emit_guide_action(
-                        "orbit_keyboard", horizontal=lx * dt, vertical=ly * dt
-                    )
-                if self._guide_axis_active(rx) or self._guide_axis_active(ry):
-                    self._emit_guide_action(
-                        "rotate_keyboard",
-                        yaw_delta=-rx * self._SCREEN_ROTATION_SPEED * dt,
-                        pitch_delta=ry * self._SCREEN_ROTATION_SPEED * dt,
-                    )
+                # Keyboard placement is changed only by the held panel handle.
+                return
             else:
                 # Preserve both legacy rotation mappings: left stick handles
                 # local fine rotation and right stick handles independent yaw
@@ -134,15 +121,7 @@ class CoreControllerGuideInputMixin:
 
         if grip_r and not grip_l:
             if keyboard and right_target == "keyboard":
-                if (
-                    self._guide_axis_active(lx, left=True)
-                    or self._guide_axis_active(ly, left=True)
-                ):
-                    self._emit_guide_action(
-                        "resize_keyboard",
-                        width_delta=lx * self._SCREEN_SIZE_SPEED * dt,
-                        distance_delta=ly * self._SCREEN_DISTANCE_SPEED * dt,
-                    )
+                return
             else:
                 if self._guide_axis_active(ly, left=True):
                     self._emit_guide_action(

@@ -73,6 +73,7 @@ from media_ui import (
 )
 
 
+_AMD_VULKAN_VENDOR_ID = 0x1002
 _OUTPUT_FRAME_UNSET = object()
 _MEDIA_BAR_TEXTURE_ASPECT = (
     float(MEDIA_BAR_LAYOUT_SIZE[0]) / float(MEDIA_BAR_LAYOUT_SIZE[1])
@@ -91,6 +92,7 @@ from .core_input_helpers import CoreInputHelpersMixin
 from .core_controller_input import CoreControllerInputMixin
 from .core_controller_guide_input import CoreControllerGuideInputMixin
 from .core_controller_shortcuts import CoreControllerShortcutsMixin
+from .controller_mouse import ControllerMouseGestureRouter
 from .core_controller_pose import CoreControllerPoseMixin
 from .core_controller_ray import CoreControllerRayMixin
 from .controller_models import (
@@ -108,13 +110,19 @@ from .xr_math import (
     euler_to_mat4,
     mat4_to_xr_posef,
 )
-from .panel_placement import panel_view_rect, recall_panel, view_rect
+from .panel_placement import panel_view_rect, view_rect
 from .screen_handles import (
-    HIDE_DELAY_S, MOVE_HANDLE, ScreenHandleGrab, near_window_perimeter, window_handle_at, window_handles_rgba,
-    window_corner_near, window_edge_gap_at, window_move_handle_at,
+    CROP_BUTTON, CURVED_SCREEN_BUTTON, DEPTH_BUTTON, GLOW_BUTTON, HIDE_DELAY_S, KEYBOARD_BUTTON,
+    MAX_SCREEN_DISTANCE, MIN_SCREEN_DISTANCE, MOVE_HANDLE, NAVIGATION_TEXTURE_SIZE, NAVIGATION_WORLD_SIZE,
+    PASSTHROUGH_BUTTON, SEAT_BUTTON, SETTINGS_BUTTON, SOFT_EDGE_BUTTON,
+    ScreenHandleGrab, handle_atlas_size, navigation_bar_rgba, navigation_bar_button_centers,
+    navigation_button_at,
+    near_window_perimeter, window_handle_at, window_handles_rgba, window_corner_near,
+    window_edge_gap_at, window_move_handle_at,
 )
 from .screen_crop import (
-    CROP_SIDES, crop_handle_at, crop_handles_rgba, crop_margin_steps, crop_percent, drag_crop_edges,
+    CROP_SIDES, CROP_TOOLTIP_BAND_FACTOR, crop_action_at, crop_handle_at, crop_handles_rgba, crop_margin_steps,
+    crop_percent, drag_crop_edges,
 )
 from .overlay_textures import (
     build_controller_callout_rgba,
@@ -138,8 +146,15 @@ from .settings_menu import (
     SETTINGS_MENU_WORLD_SIZE,
 )
 from .keyboard_layout import _KB_TEX_H, _KB_TEX_W
+from .room_texture_budget import (
+    DEFAULT_ROOM_TEXTURE_CAP,
+    ROCM_ROOM_TEXTURE_BUDGET_BYTES,
+    ROOM_TEXTURE_BUDGET_BYTES,
+    load_room_glb,
+)
 from .msdf_font_atlas import MsdfFontAtlas
 from .windows_input import (
+    _KEYEVENTF_KEYUP,
     _MOUSEEVENTF_LEFTDOWN,
     _MOUSEEVENTF_LEFTUP,
     _MOUSEEVENTF_RIGHTDOWN,
@@ -166,11 +181,9 @@ from utils import LANG
 from gui.localization import gettext_for, normalize_locale
 from gui.config import (
     discover_environment_keys,
-    environment_display_label,
-    load_environment_display_names,
+    get_environment_model_entries,
 )
 from utils.xr_headset_presets import (
-    controller_model_for_xr_headset,
     detect_xr_headset_preset,
     resolve_xr_headset_preset,
 )
@@ -184,7 +197,45 @@ from utils.screen_resolution_policy import (
 
 _OPENXR_SLIDER_UPDATE_INTERVAL_SECONDS = 1.0 / 60.0
 _MENU_HANDLE_MARGINS = (8, 8)
+_SCREEN_HANDLE_KEY = "screen_crop_handles"
+_KEYBOARD_HANDLE_KEY = "keyboard_handles"
+_SETTINGS_MENU_HANDLE_KEY = "settings_menu_handles"
+_NAVIGATION_QUAD_KEY = "navigation_bar"
+_HANDLE_QUAD_KEYS = (
+    _SCREEN_HANDLE_KEY,
+    _KEYBOARD_HANDLE_KEY,
+    _SETTINGS_MENU_HANDLE_KEY,
+    _NAVIGATION_QUAD_KEY,
+)
+# Meta-style spatial placement: a fixed vertical drop below the head and a
+# fixed horizontal orbit radius. The current view heading selects the point on
+# that circle when the menu is revealed.
+_NAVIGATION_DISTANCE_METERS = 1.50
+_NAVIGATION_DOWN_ANGLE_DEGREES = 30.0
+_NAVIGATION_DROP_METERS = (
+    math.sin(math.radians(_NAVIGATION_DOWN_ANGLE_DEGREES))
+    * _NAVIGATION_DISTANCE_METERS
+)
+_NAVIGATION_HORIZONTAL_RADIUS_METERS = (
+    math.cos(math.radians(_NAVIGATION_DOWN_ANGLE_DEGREES))
+    * _NAVIGATION_DISTANCE_METERS
+)
+_NAVIGATION_MENU_GAP = 0.035
+# Tool panels have a stable physical size and distance, independent of the
+# virtual screen profile and its saved size or viewing distance.
+KEYBOARD_FIXED_WIDTH_METERS = 0.95
+TOOL_PANEL_FIXED_DISTANCE_METERS = 1.1
+# Handle marks are authored at this angular height (panel height / distance, in
+# radians), which is the default headset's screen at its default distance. Every
+# panel compensates against it, so marks keep one constant visual size.
+_HANDLE_MARK_REFERENCE = 12.99 / 20.0
+# A restored or reset screen may keep a deliberate offset, so the default
+# placement only repairs poses that no longer read as "in front of me": beyond
+# these angles the panel is re-placed centred on the head axis and facing it.
+_SCREEN_FRONT_TOLERANCE_DEG = 8.0
+_SCREEN_FACING_TOLERANCE_DEG = 10.0
 _CROP_BLANK_HOLD_SECONDS = 0.8
+_CROP_HANDLE_IDLE_SECONDS = 10.0
 _WINDOW_CURSOR_QUAD_KEYS = ("laser_cursor_0", "laser_cursor_1")
 # A reserved entry in the existing OpenXR screen-state persistence channel.
 _PANEL_LAYOUT_STATE_KEY = "__panel_layout__"
@@ -704,6 +755,21 @@ def _build_msdf_help_panel(
     )
 
 
+def _select_openxr_core_device_features(vk: Any, physical_device: Any) -> Any | None:
+    sampler_anisotropy = physical_device_supports_sampler_anisotropy(vk, physical_device)
+    robust_buffer_access = (
+        sys.platform == "win32"
+        and vk.vkGetPhysicalDeviceProperties(physical_device).vendorID == _AMD_VULKAN_VENDOR_ID
+        and bool(vk.vkGetPhysicalDeviceFeatures(physical_device).robustBufferAccess)
+    )
+    if not (sampler_anisotropy or robust_buffer_access):
+        return None
+    return vk.VkPhysicalDeviceFeatures(
+        samplerAnisotropy=vk.VK_TRUE if sampler_anisotropy else vk.VK_FALSE,
+        robustBufferAccess=vk.VK_TRUE if robust_buffer_access else vk.VK_FALSE,
+    )
+
+
 class OpenXrVulkanUnavailableError(RuntimeError):
     pass
 
@@ -736,6 +802,10 @@ class OpenXrVulkanConfig:
     filament_glb_path: str | None = None
     filament_profile_path: str | None = None
     filament_panorama_path: str | None = None
+    # Largest room texture edge, in pixels, when the room GLB is loaded. The
+    # shipped rooms carry up to 8K textures, which cost gigabytes of VRAM and
+    # starve the depth/capture pipelines; 0 keeps the asset untouched.
+    filament_room_texture_cap: int = DEFAULT_ROOM_TEXTURE_CAP
     filament_scene_exposure_ev: float = 0.0
     filament_skybox_brightness: float = 1.0
     # Reuse the legacy headset preset for profiles without a screen. The
@@ -861,11 +931,14 @@ class OpenXrCompositionBuilder:
         width: float, height: float, rotation: tuple[float, float, float],
         eye_index: int, *, layer_flags: Any | None = None,
         sub_image_rect: tuple[int, int, int, int] | None = None,
+        next_ptr: Any | None = None,
     ) -> Any:
         qx, qy, qz, qw = _euler_degrees_to_quaternion(rotation)
-        layer_kwargs = (
+        layer_kwargs: dict[str, Any] = (
             {"layer_flags": layer_flags} if layer_flags is not None else {}
         )
+        if next_ptr is not None:
+            layer_kwargs["next"] = next_ptr
         x, y, span_x, span_y = sub_image_rect or (0, 0, swapchain.width, swapchain.height)
         return self.xr.CompositionLayerQuad(
             **layer_kwargs,
@@ -1091,6 +1164,15 @@ class OpenXrVulkanPresenter(
             "D2S_FILAMENT_CONTROLLER_OVERLAY_AFTER_COMPOSER", default=True
         )
         self._filament_background_frame_count = 0
+        self._filament_environment_animation_count = 0
+        self._filament_background_cache_images: list[VulkanTransientImage] = []
+        self._filament_background_cache_key: tuple[Any, ...] | None = None
+        self._filament_background_cache_candidate_key: tuple[Any, ...] | None = None
+        self._filament_background_cache_valid = False
+        self._filament_background_cache_timeline = 0
+        self._filament_background_copy_timeline = 0
+        self._filament_background_cache_unavailable = False
+        self._filament_background_cache_logged = False
         self._vulkan_projection_composer_active = False
         self._vulkan_projection_composer_frame_id: int | None = None
         self._last_vulkan_projection_composer_status: tuple[Any, ...] | None = None
@@ -1130,6 +1212,7 @@ class OpenXrVulkanPresenter(
         self._screen_quad_glow_requested = _env_flag(
             "D2S_OPENXR_QUAD_GLOW", default=False
         )
+        self._passthrough_glow_quad_active = False
         self._screen_quad_reprojection_unavailable = False
         self._screen_quad_reprojection_active = False
         self._screen_quad_reprojection_frame_id: int | None = None
@@ -1320,6 +1403,7 @@ class OpenXrVulkanPresenter(
             self.config.filament_environment_screen_light_cast_shadows
         )
         self._environment_screen_light_applied = False
+        self._environment_screen_light_applied_color = (0.0, 0.0, 0.0)
         self._environment_screen_light_status = None
         self._filament_lighting_presets: tuple[dict[str, Any], ...] = ()
         self._filament_lighting_preset_index = 0
@@ -1348,6 +1432,7 @@ class OpenXrVulkanPresenter(
             tuple[float, float, float], float, float, tuple[float, float, float]
         ] | None = None
         self._filament_screen_initial = None
+        self._room_screen_size_scale = 1.0
         self._filament_screen_profile_authored = False
         self._filament_screen_head_initialized = False
         self._filament_screen_state_environment = "Default"
@@ -1358,19 +1443,38 @@ class OpenXrVulkanPresenter(
         self._screen_crop_width_percent = 0.0
         self._screen_crop_height_percent = 0.0
         self._screen_crop_edges: tuple[float, float, float, float] | None = None
+        self._screen_crop_enabled = True
         self._window_handles_until = 0.0
+        self._keyboard_handles_until = 0.0
         self._window_handle_hover: tuple[int, ...] = ()
+        # The keyboard owns its own hover: both bars stay independently
+        # highlighted instead of sharing one flag.
+        self._keyboard_handle_hover: tuple[int, ...] = ()
+        self._keyboard_near_corners: tuple[tuple[int, ...], ...] = ()
         self._window_near_corners: tuple[tuple[int, ...], ...] = ()
         self._window_cursor_hits: tuple[tuple[float, float] | None, ...] = (None, None)
+        self._window_cursor_panels: tuple[str | None, ...] = (None, None)
         self._window_handle_grab: ScreenHandleGrab | None = None
         self._window_handle_buttons = ((False, False), (False, False))
         self._window_handles_wait_for_release = False
+        # The navigation menu starts hidden and is toggled by a blank-space
+        # ray click. It is anchored in world space when revealed.
+        self._navigation_open = False
+        self._navigation_pose_world: np.ndarray | None = None
+        self._navigation_hover: tuple[int, ...] = ()
+        self._navigation_trigger_down = [False, False]
+        self._navigation_wait_for_release = False
         self._screen_crop_editing = False
+        self._crop_handle_idle_until = 0.0
+        self._crop_edit_start = None
+        self._crop_menu_page_active = False
+        self._crop_control_hands: set[int] = set()
         self._blank_crop_pressed = False
         self._blank_crop_captured = False
         self._blank_crop_started_at: float | None = None
         self._crop_wait_for_release = False
         self._crop_hover: tuple[int, ...] = ()
+        self._crop_action_hover: str | None = None
         self._crop_drag: tuple[int, tuple[int, ...], tuple[float, ...], tuple[float, float]] | None = None
         self._screen_dynamic_crop = False
         self._screen_auto_crop_pending = False
@@ -1381,8 +1485,12 @@ class OpenXrVulkanPresenter(
         self._screen_crop_hysteresis_hits = 0
         self._screen_curved = False
         self._screen_curve_half_angle = 0.0
+        self._screen_curve_custom = False
+        self._screen_curve_custom_enabled = False
+        self._screen_curve_custom_angle = 0.0
         self._screen_initial_curve_half_angle = 0.0
         self._passthrough_backdrop = False
+        self._passthrough_restore_environment: str | None = None
         self._controllers_root = Path(__file__).resolve().parent / "controllers"
         self._controller_brands = discover_controller_brands(self._controllers_root)
         requested_controller_model = (
@@ -1464,6 +1572,7 @@ class OpenXrVulkanPresenter(
         # session.  The runtime must tear down this child and let the parent
         # relaunch it with a fresh Vulkan/OpenXR instance.
         self.fatal_device_loss = False
+        self._fatal_device_loss_lock = threading.Lock()
         self._runtime_stop_requested = False
         self._shutdown_event: Any | None = None
         self._presenter_commands: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=2)
@@ -1501,6 +1610,9 @@ class OpenXrVulkanPresenter(
         self._last_quad_layers: list[Any] = []
         self._foreground_quad_count = 0
         self._last_screen_quad_layers: list[Any] = []
+        self._last_screen_quad_layer_settings: list[Any] = []
+        self._composition_layer_settings_supported = False
+        self._automatic_layer_filter_supported = False
         self._last_screen_quad_geometry: tuple[Any, ...] | None = None
         self._last_screen_layer_mode: tuple[tuple[str, ...], int, int] | None = None
         self._xr_invalid_rect_recovery_logged = False
@@ -1529,9 +1641,12 @@ class OpenXrVulkanPresenter(
         self._overlay_quad_entries: dict[str, dict[str, Any]] = {}
         self._settings_menu = OpenXrSettingsMenu()
         self._desktop_settings_window = None
+        self._tool_panels_recall_pending = False
+        self._seat_fixed_panel_relative: dict[str, np.ndarray] | None = None
         self._desktop_settings_last_publish = 0.0
         self._desktop_settings_last_action = 0.0
         self._settings_menu_pose: tuple[tuple[float, ...], tuple[float, ...]] | None = None
+        self._panel_layout_migrated = False
         self._settings_menu_cursor_uv: tuple[float, float] | None = None
         self._settings_menu_cursor_hits: tuple[
             tuple[float, float] | None, tuple[float, float] | None
@@ -1591,10 +1706,14 @@ class OpenXrVulkanPresenter(
         self._settings_menu_grab_hand: int | None = None
         self._settings_menu_grab_relative: np.ndarray | None = None
         self._settings_menu_grab_filtered_pose: np.ndarray | None = None
+        self._settings_menu_grab_start_position: np.ndarray | None = None
+        self._settings_menu_grab_radial_axis: np.ndarray | None = None
+        self._settings_menu_grab_radius: float | None = None
         self._settings_menu_grab_local_uv: tuple[float, float] | None = None
         self._settings_menu_grab_anchor_w: np.ndarray | None = None
         self._settings_menu_grip_down = [False, False]
         self._settings_menu_grab_with_trigger = False
+        self._settings_menu_drag_travel = 0.0
         self._settings_menu_handle_until = 0.0
         self._openxr_render_scale_auto = bool(self.config.render_scale_auto)
         self._openxr_render_scale = max(
@@ -1667,8 +1786,9 @@ class OpenXrVulkanPresenter(
         self._aperture_visible = False
         self._init_controller_shortcuts()
         self._init_controller_guide_input()
-        self._keyboard_width = 1.6
-        self._keyboard_height = 0.33
+        self._keyboard_width = KEYBOARD_FIXED_WIDTH_METERS
+        self._settings_menu_world_size = SETTINGS_MENU_WORLD_SIZE
+        self._keyboard_height = self._keyboard_width * _KB_TEX_H / float(_KB_TEX_W)
         self._keyboard_keys = []
         self._kb_show_shifted = False
         self._mod_state = {
@@ -1696,6 +1816,8 @@ class OpenXrVulkanPresenter(
         self._grip_r_now = False
         self._pointer_state = {"left": "idle", "right": "idle"}
         self._pointer_press_time = {"left": 0.0, "right": 0.0}
+        self._mouse_gesture_router = ControllerMouseGestureRouter()
+        self._desktop_ab_shortcut_suppressed = False
         # Windows multi-touch contacts (preferred over mouse clicks).
         self._touch_state = {"left": "idle", "right": "idle"}
         self._touch_px = {"left": (0, 0), "right": (0, 0)}
@@ -1707,6 +1829,13 @@ class OpenXrVulkanPresenter(
         self._screen_hit_grab_anchor_r = None
         self._keyboard_world_position: np.ndarray | None = None
         self._keyboard_rotation_offset = np.zeros(2, dtype=np.float64)
+        # The keyboard is a 6DoF object: its world rotation is captured when it
+        # is placed (or re-aimed on request) and then stays fixed, so walking or
+        # turning the head never swings it around the view direction.
+        self._keyboard_world_rotation: np.ndarray | None = None
+        self._keyboard_rotation_resolved_with_head = False
+        self._keyboard_rotation_offset_used: np.ndarray | None = None
+        self._keyboard_has_been_shown = False
         self._load_panel_layout()
         self._keyboard_grab_anchor = None
         self._kb_grab_local_l = None
@@ -1756,6 +1885,10 @@ class OpenXrVulkanPresenter(
         self._screen_distance_hold_direction = 0
         self._screen_size_hold_seconds = 0.0
         self._screen_size_hold_direction = 0
+        self._window_handle_distance_panel: str | None = None
+        self._window_handle_distance_target: float | None = None
+        self._window_handle_distance_sign = 0
+        self._window_handle_distance_stick_active = False
 
     @property
     def initialized(self) -> bool:
@@ -1995,6 +2128,7 @@ class OpenXrVulkanPresenter(
                     enabled=False,
                 )
             self._environment_screen_light_applied = False
+            self._environment_screen_light_applied_color = (0.0, 0.0, 0.0)
             return
 
         effective_screen = self._effective_filament_screen()
@@ -2041,6 +2175,9 @@ class OpenXrVulkanPresenter(
         if not applied:
             return
         self._environment_screen_light_applied = True
+        self._environment_screen_light_applied_color = tuple(
+            float(value) for value in color
+        )
         status = str(metadata.get("screen_light_sample_path", "unknown"))
         if status != self._environment_screen_light_status:
             self._environment_screen_light_status = status
@@ -2070,10 +2207,7 @@ class OpenXrVulkanPresenter(
             )
             return
         configured_key = self._headset_preset.key
-        controller_model = (
-            controller_model_for_xr_headset(detected.key)
-            or self.config.controller_model
-        )
+        controller_model = self.config.controller_model
         if (
             detected.key == configured_key
             and str(controller_model).strip().casefold()
@@ -2185,6 +2319,42 @@ class OpenXrVulkanPresenter(
         )
         if self._display_refresh_rate_supported:
             enabled_extensions.append(optional_refresh_rate)
+        optional_layer_settings = getattr(
+            xr, "FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME", None
+        )
+        self._composition_layer_settings_supported = bool(
+            optional_layer_settings
+            and optional_layer_settings in available_extensions
+            and hasattr(xr, "CompositionLayerSettingsFB")
+            and hasattr(xr, "CompositionLayerSettingsFlagsFB")
+        )
+        if self._composition_layer_settings_supported:
+            enabled_extensions.append(optional_layer_settings)
+        optional_automatic_layer_filter = getattr(
+            xr, "META_AUTOMATIC_LAYER_FILTER_EXTENSION_NAME", None
+        )
+        layer_settings_flags = getattr(xr, "CompositionLayerSettingsFlagsFB", None)
+        self._automatic_layer_filter_supported = bool(
+            self._composition_layer_settings_supported
+            and optional_automatic_layer_filter
+            and optional_automatic_layer_filter in available_extensions
+            and layer_settings_flags is not None
+            and hasattr(layer_settings_flags, "AUTO_LAYER_FILTER_BIT")
+        )
+        if self._automatic_layer_filter_supported:
+            enabled_extensions.append(optional_automatic_layer_filter)
+        print(
+            "[OpenXRViewer] Composition layer settings capability: "
+            f"extension={bool(optional_layer_settings and optional_layer_settings in available_extensions)} "
+            f"active={self._composition_layer_settings_supported}",
+            flush=True,
+        )
+        print(
+            "[OpenXRViewer] Automatic composition-layer filtering: "
+            f"extension={bool(optional_automatic_layer_filter and optional_automatic_layer_filter in available_extensions)} "
+            f"active={self._automatic_layer_filter_supported}",
+            flush=True,
+        )
         print(
             "[OpenXRViewer] Display refresh-rate capability: "
             f"extension={bool(optional_refresh_rate and optional_refresh_rate in available_extensions)} "
@@ -2283,10 +2453,15 @@ class OpenXrVulkanPresenter(
                 # creating it on the first tracked frame can make VDXR reject
                 # the swapchain.
                 self._precreate_tool_quad_swapchains(
-                    keys_override=("controller_proxy_callout", "screen_crop_handles"),
+                    keys_override=(
+                        "controller_proxy_callout",
+                        _SCREEN_HANDLE_KEY,
+                        _KEYBOARD_HANDLE_KEY,
+                        _SETTINGS_MENU_HANDLE_KEY,
+                    ),
                 )
             else:
-                self._precreate_tool_quad_swapchains(keys_override=("screen_crop_handles",))
+                self._precreate_tool_quad_swapchains(keys_override=tuple(_HANDLE_QUAD_KEYS))
             adjustment_keys = _WINDOW_CURSOR_QUAD_KEYS
             if not self._tool_quads_disabled():
                 adjustment_keys += ("screen_osd",)
@@ -2397,6 +2572,7 @@ class OpenXrVulkanPresenter(
         pre_end = wait_end = input_end = render_end = frame_end = 0.0
         end_duration = 0.0
         self._ensure_initialized()
+        self._passthrough_glow_quad_active = False
         events_started = time.perf_counter()
         self.poll_events()
         if self._on_breakdown_add_time is not None:
@@ -2432,6 +2608,8 @@ class OpenXrVulkanPresenter(
         # enqueue Vulkan work and must not delay the runtime's pacing decision.
         commands_started = time.perf_counter()
         self._drain_presenter_commands()
+        if self.exit_requested:
+            return False
         if self._vulkan_device_is_lost():
             self._request_fatal_device_loss()
             return False
@@ -2500,39 +2678,20 @@ class OpenXrVulkanPresenter(
             self._grip_r_now = bool(
                 self._controller_input(1).get("grip", 0.0) > 0.5
             )
+            self._sync_crop_menu_editing()
+            self._expire_crop_handle_editing()
             if not controller_chord_consumed:
                 self._refresh_openxr_media_state()
                 self._sync_media_controller_mode()
                 blank_crop_consumed = self._handle_blank_crop_trigger()
             else:
+                self._reset_controller_interaction_state(desktop_only=True)
                 self._cancel_blank_crop_trigger()
                 blank_crop_consumed = False
             if blank_crop_consumed:
                 self._pointer_resume_hand = None
             if not controller_chord_consumed and not blank_crop_consumed:
-                window_consumed = False
-                if self._screen_crop_editing and not self._settings_menu.visible:
-                    crop_consumed = self._handle_screen_crop_input(allow_drag=True)
-                    menu_consumed = (
-                        not self._crop_hover and self._crop_drag is None
-                        and not self._crop_wait_for_release and self._handle_settings_menu_input()
-                    )
-                else:
-                    media_consumed = self._window_handle_grab is None and self._handle_media_overlay_input()
-                    can_open_menu = self._settings_menu.visible or not self._crop_wait_for_release
-                    window_consumed = self._handle_screen_window_input(allow_hover=not media_consumed)
-                    menu_consumed = media_consumed or (
-                        not window_consumed and can_open_menu and self._handle_settings_menu_input()
-                    )
-                    crop_consumed = self._handle_screen_crop_input(allow_drag=False)
-                if menu_consumed or crop_consumed or window_consumed:
-                    self._pointer_resume_hand = None
-                else:
-                    self._handle_keyboard_input()
-                    self._handle_vulkan_pointer_input()
-                if not crop_consumed and not window_consumed:
-                    self._handle_controller_shortcuts(controller_toggle_checked=True)
-                    self._handle_controller_guide_input(self._last_frame_dt)
+                self._handle_controller_scene_input()
             if self._crop_drag is None and self._window_handle_grab is None:
                 self._persist_screen_state_if_changed()
             self._persist_openxr_settings_if_due()
@@ -2544,6 +2703,7 @@ class OpenXrVulkanPresenter(
             error = f"{type(exc).__name__}: {exc}"
             if type(exc).__name__ == "SessionNotFocused":
                 self._reset_controller_toggle_timer()
+                self._reset_controller_interaction_state(desktop_only=True)
                 self._cancel_blank_crop_trigger()
                 self._clear_screen_window_handles()
                 self._reset_settings_menu_grab()
@@ -2614,6 +2774,8 @@ class OpenXrVulkanPresenter(
                     self._cache_head_position(views)
                     self._report_profile_alignment()
                     self._initialize_filament_screen_from_head()
+                    if self._tool_panels_recall_pending:
+                        self._recall_visible_tool_panels()
                     if self._on_breakdown_add_time is not None:
                         self._on_breakdown_add_time(
                             "openxr_view_prepare",
@@ -3247,6 +3409,53 @@ class OpenXrVulkanPresenter(
         bridge.set_skybox_brightness(self._filament_skybox_brightness)
         self._apply_filament_bridge_lighting(bridge)
 
+    def _room_seat_navigation_available(self) -> bool:
+        return len(self._filament_view_poses) > 1
+
+    def _seat_display_name(self, index: int, lang: int) -> str:
+        if not self._filament_view_poses:
+            return ""
+        index %= min(3, len(self._filament_view_poses))
+        name = str(
+            self._filament_view_poses[index].get("name", f"Seat {index + 1}")
+        ).strip() or f"Seat {index + 1}"
+        if lang != 0:
+            return name
+        lowered = name.casefold()
+        if "front" in lowered or "前" in name:
+            return "前"
+        if "middle" in lowered or "center" in lowered or "中" in name:
+            return "中"
+        if "back" in lowered or "后" in name:
+            return "后"
+        return name
+
+    def _cycle_room_seat(self) -> bool:
+        if not self._room_seat_navigation_available():
+            return False
+        seat_count = min(3, len(self._filament_view_poses))
+        index = (int(self._filament_view_pose_index) + 1) % seat_count
+        self._apply_settings_menu_seat(index)
+        self._queue_openxr_setting_persistence(
+            "room:seat_index", index, flush=True
+        )
+        lang = 0 if self._overlay_language().upper() == "CN" else 1
+        label = "座位" if lang == 0 else "Seat"
+        self._preset_name_overlay = (
+            f"{label}: {self._seat_display_name(index, lang)}"
+        )
+        self._preset_osd_show_t = time.perf_counter()
+        return True
+
+    def _activate_seat_or_screen_preset(self) -> bool:
+        if self._cycle_room_seat():
+            return True
+        if self._filament_screen is None or not self._shortcut_screen_presets:
+            return False
+        self._cycle_shortcut_screen_preset()
+        self._persist_screen_state(force=True)
+        return True
+
     def _cycle_shortcut_screen_preset(self) -> None:
         if self._filament_screen is None:
             return
@@ -3257,7 +3466,7 @@ class OpenXrVulkanPresenter(
 
     def _apply_shortcut_screen_preset(self, index: int) -> None:
         """Apply the legacy screen preset size, distance, and head-facing pose."""
-        if self._filament_screen is None or not self._shortcut_screen_presets:
+        if self._environment_screen_position_locked() or self._filament_screen is None or not self._shortcut_screen_presets:
             return
         index = int(index) % len(self._shortcut_screen_presets)
         _name, width, distance = self._shortcut_screen_presets[index]
@@ -3302,7 +3511,8 @@ class OpenXrVulkanPresenter(
     def _recenter_filament_screen_to_head(self) -> None:
         """Face the current head direction while preserving screen size and distance."""
         if (
-            self._filament_screen is None
+            self._environment_screen_position_locked()
+            or self._filament_screen is None
             or self._head_position_w is None
             or self._head_forward_w is None
         ):
@@ -3380,6 +3590,11 @@ class OpenXrVulkanPresenter(
         """Release remote desktop holds and, unless requested, scene gestures."""
         self._pointer_resume_hand = None
         self._cancel_touch_contacts()
+        self._mouse_gesture_router.cancel(
+            self._send_controller_mouse_button,
+            self._physical_mouse_button_down,
+        )
+        self._desktop_ab_shortcut_suppressed = False
         for name, up_flag in (
             ("left", _MOUSEEVENTF_RIGHTUP),
             ("right", _MOUSEEVENTF_LEFTUP),
@@ -3524,32 +3739,40 @@ class OpenXrVulkanPresenter(
             self._kb_grab_local_l = None
             self._kb_grab_local_r = None
             if self._keyboard_visible:
-                if self._keyboard_world_position is None:
-                    screen = self._effective_filament_screen()
-                    screen_width = float(screen[1]) if screen is not None else 2.4
-                    self._keyboard_width = max(0.3, min(4.0, screen_width * 0.8))
-                    self._keyboard_height = self._keyboard_width * _KB_TEX_H / float(_KB_TEX_W)
-                self._recall_keyboard_layout()
+                if not hasattr(self, '_keyboard_panel_distance'):
+                    self._set_default_keyboard_distance()
+                if not self._restore_panel_layout("keyboard"):
+                    self._recall_keyboard_layout(force_head_facing=True)
+                self._keyboard_has_been_shown = True
                 self._keyboard_keys = []
                 self._keyboard_texture_key = None
-            else:
-                self._persist_panel_layout()
+                self._reveal_window_handles(True)
         elif action == "reset_screen":
             if self._filament_screen_initial is not None and self._filament_screen is not None:
                 initial = self._filament_screen_initial
                 if self._operation_guide_environment_mode():
-                    self._filament_screen = initial
+                    self._filament_screen = self._room_screen_anchor() or initial
                 else:
-                    position, width, height, _initial_rotation = initial
+                    position, width, height, initial_rotation = initial
+                    # The recorded default may predate a runtime recenter; reset
+                    # has to land in front of the head, not where the room used
+                    # to be.
+                    position = self._screen_pose_in_front_of_head(
+                        (position, width, height, initial_rotation)
+                    )[0]
                     _old_position, _old_width, _old_height, rotation = self._filament_screen
                     self._filament_screen = (position, width, height, rotation)
                 self._persist_screen_state(force=True)
                 self._preset_name_overlay = "Screen Reset"
                 self._preset_osd_show_t = time.perf_counter()
+        elif action == "reset_all_panel_positions":
+            self._reset_all_panel_positions()
         elif action == "cycle_screen_preset":
             self._cycle_shortcut_screen_preset()
             self._persist_screen_state(force=True)
         elif action == "toggle_screen_shape":
+            if not self._settings_menu_allow_curve:
+                return
             self._screen_curved = not self._screen_curved
             self._screen_curve_half_angle = 0.72 if self._screen_curved else 0.0
             self._preset_name_overlay = (
@@ -3575,8 +3798,34 @@ class OpenXrVulkanPresenter(
             ):
                 self._unsupported_shortcut_actions.add(action)
                 return
-            self._passthrough_backdrop = not self._passthrough_backdrop
-            bridge.set_passthrough_backdrop(self._passthrough_backdrop)
+            if not self._passthrough_backdrop:
+                selected_environment = str(
+                    self._settings_menu_values.get("room:model")
+                    or (Path(self.config.filament_profile_path).parent.name
+                        if self.config.filament_profile_path else "Default")
+                )
+                if selected_environment.casefold() != "default":
+                    self._passthrough_restore_environment = selected_environment
+                self._passthrough_backdrop = True
+                bridge.set_passthrough_backdrop(True)
+                if (self._passthrough_restore_environment
+                        and not self._hot_switch_environment("Default", persist_selection=False)):
+                    self._passthrough_backdrop = False
+                    bridge.set_passthrough_backdrop(False)
+                    self._passthrough_restore_environment = None
+                    return
+            else:
+                self._passthrough_backdrop = False
+                bridge.set_passthrough_backdrop(False)
+                restore_environment = self._passthrough_restore_environment
+                if restore_environment and self._hot_switch_environment(
+                    restore_environment, persist_selection=False
+                ):
+                    self._passthrough_restore_environment = None
+            # Rebuild cached layers even when the source frame is paused, so
+            # a previously submitted Glow Quad cannot survive this toggle.
+            self._screen_quad_reprojection_frame_id = None
+            self._quad_glow_active = False
         elif action == "switch_controller_brand":
             self._switch_shortcut_controller_brand()
         elif action == "toggle_controller_calibration":
@@ -3614,20 +3863,8 @@ class OpenXrVulkanPresenter(
                     float(values.get("distance_delta", 0.0)),
                     laser_hit=laser_hit,
                 )
-        elif action == "rotate_keyboard":
-            self._keyboard_rotation_offset += np.asarray(
-                (values.get("yaw_delta", 0.0), values.get("pitch_delta", 0.0)),
-                dtype=np.float64,
-            )
-        elif action == "orbit_keyboard":
-            self._set_keyboard_world_position(self._keyboard_pose_mat4()[:3, 3] + np.asarray((
-                float(values.get("horizontal", 0.0)) * 0.4, float(values.get("vertical", 0.0)) * 0.4, 0.0,
-            )))
-        elif action == "resize_keyboard":
-            self._adjust_shortcut_keyboard(
-                float(values.get("width_delta", 0.0)),
-                float(values.get("distance_delta", 0.0)),
-            )
+        elif action in {"rotate_keyboard", "orbit_keyboard", "resize_keyboard"}:
+            return
         elif action == "arrow_axes":
             if (
                 self._physical_input_override
@@ -3740,7 +3977,7 @@ class OpenXrVulkanPresenter(
     def _adjust_shortcut_screen_rotation(
         self, yaw_delta: float, pitch_delta: float
     ) -> None:
-        if self._filament_screen is None:
+        if self._environment_screen_position_locked() or self._filament_screen is None:
             return
         position, width, height, rotation = self._filament_screen
         next_rotation = (
@@ -3754,7 +3991,7 @@ class OpenXrVulkanPresenter(
     def _adjust_shortcut_screen_size(
         self, width_delta: float, distance_delta: float, laser_hit: Any = None
     ) -> None:
-        if self._filament_screen is None:
+        if self._environment_screen_position_locked() or self._filament_screen is None:
             return
         position, width, height, rotation = self._filament_screen
         next_width = max(0.3, float(width) + width_delta)
@@ -3782,7 +4019,15 @@ class OpenXrVulkanPresenter(
     def _resize_screen_anchored(
         self, width: float, height: float, laser_hit: Any = None
     ) -> np.ndarray | None:
-        """Resize the screen while keeping the current laser UV at its world point."""
+        """Resize a room screen about its anchor or a free screen about the laser hit."""
+        anchor = self._room_screen_anchor()
+        if anchor is not None:
+            default_width = float(self._filament_screen_initial[1])
+            if default_width <= 0.0 or not math.isfinite(width):
+                return None
+            self._room_screen_size_scale = max(0.25, min(2.0, float(width) / default_width))
+            self._restore_room_locked_screen_pose()
+            return np.asarray(anchor[0], dtype=np.float64)
         if self._filament_screen is None:
             return None
         position, _old_width, _old_height, rotation = self._filament_screen
@@ -3806,36 +4051,12 @@ class OpenXrVulkanPresenter(
     def _adjust_shortcut_keyboard(
         self, width_delta: float, distance_delta: float
     ) -> None:
-        position = self._keyboard_pose_mat4()[:3, 3]
-        next_width = max(0.3, min(4.0, self._keyboard_width + width_delta))
-        if next_width != self._keyboard_width:
-            self._keyboard_width = next_width
-            self._keyboard_height = next_width * _KB_TEX_H / float(_KB_TEX_W)
-            self._keyboard_keys = []
-        if distance_delta:
-            head = np.asarray(self._head_position_w if self._head_position_w is not None else (0, 0, 0))
-            radial = position - head
-            distance = float(np.linalg.norm(radial))
-            if distance > 1e-6:
-                position = head + radial * (max(0.3, distance + distance_delta) / distance)
-        self._set_keyboard_world_position(position)
+        del width_delta, distance_delta
 
     def _apply_keyboard_grip_stick(self, inputs) -> bool:
-        axis, value = self._screen_control_stick_axis(
-            float(inputs.get("joystick_x", 0.0) or 0.0), float(inputs.get("joystick_y", 0.0) or 0.0),
-        )
-        dt = self._screen_stick_dt()
-        strength = self._screen_control_axis_value(value)
-        if axis == "distance" and strength:
-            # Vulkan Y is inverted. Use the same hold acceleration as the main screen.
-            strength = -strength
-            speed = self._screen_hold_speed(strength, dt=dt, control="distance")
-            self._adjust_shortcut_keyboard(0.0, math.copysign(speed * dt, strength))
-            return True
-        self._reset_screen_control_hold("distance")
-        if axis == "size" and strength:
-            self._adjust_shortcut_keyboard(0.75 * strength * dt, 0.0)
-            return True
+        del inputs
+        self._reset_window_handle_distance_target()
+        self._reset_screen_control_hold("size")
         return False
 
     def _switch_shortcut_controller_brand(self) -> None:
@@ -3975,26 +4196,64 @@ class OpenXrVulkanPresenter(
         return None
 
     def _keyboard_base_position(self, screen_pose: np.ndarray) -> np.ndarray:
-        _position, _screen_width, screen_height, _rotation = self._filament_screen or (
-            (0.0, 1.2, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0)
+        head = (
+            self._head_panel_view_matrix()
+            if self._head_position_w is not None and self._head_model_matrix is not None
+            else np.asarray(screen_pose, dtype=np.float64)
         )
-        local_position = np.asarray(
-            (0.0, -float(screen_height) / 2.0 - float(screen_height) * 0.15
-             - float(self._keyboard_height) / 2.0, 0.0),
-            dtype=np.float64,
+        vertical_offset = -0.48
+        forward_offset = -math.sqrt(
+            max(0.0, TOOL_PANEL_FIXED_DISTANCE_METERS**2 - vertical_offset**2)
         )
-        return screen_pose[:3, 3] + screen_pose[:3, :3] @ local_position
+        local_position = np.asarray((0.0, vertical_offset, forward_offset), dtype=np.float64)
+        return head[:3, 3] + head[:3, :3] @ local_position
+
+    def _keyboard_width_limits(self) -> tuple[float, float]:
+        """Keep keyboard physical width independent of the screen."""
+        return self._keyboard_width, self._keyboard_width
+
+    def _keyboard_default_width(self) -> float:
+        """Return the stable keyboard width used in every environment."""
+        return self._keyboard_width
 
     def _keyboard_pose_mat4(self) -> np.ndarray:
         screen_pose = self._filament_screen_pose_mat4()
         keyboard_position = self._keyboard_world_position
         if keyboard_position is None:
             keyboard_position = self._keyboard_base_position(screen_pose)
-        # The legacy keyboard is independently head-facing. Do not inherit a
-        # room/profile screen rotation when that rotation is not head-facing.
+        # The keyboard is a world-space 6DoF object. Its rotation is resolved
+        # once, when it is placed or explicitly rotated, and then reused: a
+        # resting keyboard must not swing around the view direction as the head
+        # moves. Only a changed rotation offset re-aims it at the head.
+        offset_now = np.asarray(self._keyboard_rotation_offset, dtype=np.float64)
+        needs_registered_head = (
+            self._head_position_w is not None
+            and not self._keyboard_rotation_resolved_with_head
+        )
+        if (
+            self._keyboard_world_rotation is None
+            or self._keyboard_rotation_offset_used is None
+            or not np.allclose(offset_now, self._keyboard_rotation_offset_used)
+            or needs_registered_head
+        ):
+            self._keyboard_world_rotation = self._keyboard_facing_rotation(
+                keyboard_position, screen_pose, offset_now
+            )
+            self._keyboard_rotation_resolved_with_head = self._head_position_w is not None
+            self._keyboard_rotation_offset_used = offset_now.copy()
+        matrix = self._keyboard_world_rotation.copy()
+        matrix[:3, 3] = keyboard_position
+        return matrix.astype(np.float64)
+
+    def _keyboard_facing_rotation(
+        self, position: np.ndarray, screen_pose: np.ndarray, offset: np.ndarray
+    ) -> np.ndarray:
+        """Rotation that faces the keyboard at the head, plus its own offset."""
         head = self._head_position_w
         if head is not None:
-            direction_from_head = keyboard_position - np.asarray(head, dtype=np.float64)
+            direction_from_head = np.asarray(position, dtype=np.float64) - np.asarray(
+                head, dtype=np.float64
+            )
             distance = float(np.linalg.norm(direction_from_head))
         else:
             direction_from_head = None
@@ -4003,21 +4262,20 @@ class OpenXrVulkanPresenter(
             nx, ny, nz = direction_from_head / distance
             base_yaw = math.atan2(-float(nx), -float(nz))
             base_pitch = math.asin(max(-1.0, min(1.0, float(ny))))
-            matrix = euler_to_mat4(
-                base_yaw + math.radians(float(self._keyboard_rotation_offset[0])),
-                base_pitch + math.radians(float(self._keyboard_rotation_offset[1])),
+            return euler_to_mat4(
+                base_yaw + math.radians(float(offset[0])),
+                base_pitch + math.radians(float(offset[1])),
                 0.0,
             ).astype(np.float64)
-        else:
-            matrix = screen_pose.copy().astype(np.float64)
-            local_rotation = euler_to_mat4(
-                0.0,
-                math.radians(float(self._keyboard_rotation_offset[1])),
-                math.radians(float(self._keyboard_rotation_offset[0])),
-            ).astype(np.float64)
-            matrix[:3, :3] = matrix[:3, :3] @ local_rotation[:3, :3]
-        matrix[:3, 3] = keyboard_position
-        return matrix.astype(np.float64)
+        # No head yet: inherit the panel's orientation plus the local offset.
+        matrix = screen_pose.copy().astype(np.float64)
+        local_rotation = euler_to_mat4(
+            0.0,
+            math.radians(float(offset[1])),
+            math.radians(float(offset[0])),
+        ).astype(np.float64)
+        matrix[:3, :3] = matrix[:3, :3] @ local_rotation[:3, :3]
+        return matrix
 
     def _keyboard_plane_hit(self, origin, direction):
         if not self._keyboard_visible:
@@ -4029,10 +4287,67 @@ class OpenXrVulkanPresenter(
         hit = self._keyboard_ray_local(origin, direction, self._keyboard_pose_mat4())
         if hit is None:
             return None, None
-        _, x, y = hit
+        distance, x, y = hit
         if abs(x) > self._keyboard_width / 2.0 or abs(y) > self._keyboard_height / 2.0:
             return None, None
+        if self._screen_blocks_ray_before(origin, direction, distance):
+            return None, None
         return x, y
+
+    def _screen_blocks_ray_before(self, origin, direction, distance: float) -> bool:
+        if self._filament_screen is None:
+            return False
+        aim = np.eye(4)
+        hit = self._screen_ray_hit(aim, origin, direction)
+        if hit is None:
+            return False
+        point = self._screen_uv_to_world(*hit)
+        return point is not None and 0.0 < float(np.dot(point - origin, direction)) < distance - 0.001
+
+    def _settings_menu_blocks_ray_before_screen(self, origin, direction) -> bool:
+        """Return whether the unsnapped ray hits the menu before the screen."""
+        if not self._settings_menu.visible or self._settings_menu_pose is None:
+            return False
+        position, quaternion = self._settings_menu_pose
+        qx, qy, qz, qw = quaternion
+        rotation = _xr_quat_to_mat4(
+            type("MenuQuaternion", (), {"x": qx, "y": qy, "z": qz, "w": qw})()
+        ).astype(np.float64)
+        normal = rotation[:3, 2]
+        denominator = float(np.dot(normal, direction))
+        if abs(denominator) < 1e-6:
+            return False
+        origin = np.asarray(origin, dtype=np.float64)
+        direction = np.asarray(direction, dtype=np.float64)
+        distance = float(np.dot(normal, np.asarray(position) - origin) / denominator)
+        if not math.isfinite(distance) or distance <= 0.0:
+            return False
+        local = rotation[:3, :3].T @ (origin + direction * distance - np.asarray(position))
+        if abs(float(local[0])) > self._settings_menu_world_size[0] * 0.5:
+            return False
+        if abs(float(local[1])) > self._settings_menu_world_size[1] * 0.5:
+            return False
+        screen_hit = self._screen_ray_hit(np.eye(4), origin, direction)
+        if screen_hit is None:
+            return True
+        screen_point = self._screen_uv_to_world(*screen_hit)
+        if screen_point is None:
+            return True
+        screen_distance = float(np.dot(screen_point - origin, direction))
+        return screen_distance <= 0.0 or distance < screen_distance - 0.001
+
+    def _keyboard_blocks_ray_before(self, origin, direction, distance: float) -> bool:
+        if not self._keyboard_visible:
+            return False
+        local = self._keyboard_ray_local(origin, direction, self._keyboard_pose_mat4())
+        if local is None:
+            return False
+        reach, x, y = local
+        return (
+            0.0 < reach < distance - 0.001
+            and abs(x) <= self._keyboard_width * 0.5
+            and abs(y) <= self._keyboard_height * 0.5
+        )
 
     @staticmethod
     def _keyboard_ray_local(origin, direction, pose) -> tuple[float, float, float] | None:
@@ -4085,7 +4400,7 @@ class OpenXrVulkanPresenter(
             * (1.0 - math.cos(angle))
         )
         if (
-            snap_to_screen and has_smoothed_ray and not self._settings_menu.visible and not self._screen_crop_editing
+            snap_to_screen and has_smoothed_ray and not self._screen_crop_editing
             and not self._keyboard_visible
             and not self._window_handle_hover and self._window_handle_grab is None
         ):
@@ -4096,7 +4411,10 @@ class OpenXrVulkanPresenter(
             # A visible settings Quad has input priority over the screen. Its
             # cursor must follow the real controller ray instead of inheriting
             # the screen-only edge attraction behind the panel.
-            if self._screen_ray_hit(aim_matrix, raw_origin, direction) is None:
+            if (
+                not self._settings_menu_blocks_ray_before_screen(raw_origin, direction)
+                and self._screen_ray_hit(aim_matrix, raw_origin, direction) is None
+            ):
                 raw_direction = (-aim_matrix[:3, 2]).astype(np.float64)
                 raw_direction /= max(float(np.linalg.norm(raw_direction)), 1e-8)
                 raw_direction = self._normalize_interaction_ray(
@@ -4106,7 +4424,10 @@ class OpenXrVulkanPresenter(
                     * float(np.dot(right_axis, raw_direction))
                     * (1.0 - math.cos(angle))
                 )
-                if self._screen_ray_hit(aim_matrix, raw_origin, raw_direction) is None:
+                if (
+                    not self._settings_menu_blocks_ray_before_screen(raw_origin, raw_direction)
+                    and self._screen_ray_hit(aim_matrix, raw_origin, raw_direction) is None
+                ):
                     plane_uv = self._screen_plane_uv(raw_origin, direction)
                     if plane_uv is not None:
                         clamped_u = max(0.0, min(1.0, float(plane_uv[0])))
@@ -4182,11 +4503,26 @@ class OpenXrVulkanPresenter(
         origin, direction = self._controller_interaction_ray(hand)
         if origin is None or direction is None:
             return None
-        return self._screen_ray_hit(aim_matrix, origin, direction)
+        hit = self._screen_ray_hit(aim_matrix, origin, direction)
+        if hit is None:
+            return None
+        point = self._screen_uv_to_world(*hit)
+        if point is not None and self._keyboard_blocks_ray_before(
+            origin, direction, float(np.dot(point - origin, direction))
+        ):
+            return None
+        return hit
 
     def _screen_hit_world_for_hand(self, hand):
         """Return the current calibrated laser hit in screen world space."""
-        hit = self._screen_ray_hit_for_hand(hand)
+        if getattr(self, "_grip_target_l" if hand == 0 else "_grip_target_r") == "screen":
+            aim = self._aim_mat_l if hand == 0 else self._aim_mat_r
+            origin, direction = self._controller_interaction_ray(hand, snap_to_screen=False)
+            hit = None if origin is None or direction is None else self._screen_ray_hit(
+                aim, origin, direction, unbounded=True,
+            )
+        else:
+            hit = self._screen_ray_hit_for_hand(hand)
         if hit is None or self._filament_screen is None:
             return None
         u, v = (float(hit[0]), float(hit[1]))
@@ -4210,6 +4546,8 @@ class OpenXrVulkanPresenter(
         return horizontal, vertical, horizontal, vertical
 
     def _screen_crop_uv(self) -> tuple[float, float, float, float]:
+        if not self._screen_crop_enabled:
+            return 0.0, 0.0, 1.0, 1.0
         left, top, right, bottom = self._screen_crop_sides()
         return left / 100.0, top / 100.0, (100.0 - left - right) / 100.0, (100.0 - top - bottom) / 100.0
 
@@ -4222,7 +4560,10 @@ class OpenXrVulkanPresenter(
         return min(angle, math.pi / 2.0)
 
     def _effective_filament_screen(self):
-        """Keep the uncropped edges anchored to the original plane or cylinder."""
+        """Return the presentation surface, including geometry crop for free screens."""
+        anchor = self._room_screen_anchor()
+        if anchor is not None:
+            return anchor
         screen = self._filament_screen
         if screen is None:
             return None
@@ -4253,10 +4594,16 @@ class OpenXrVulkanPresenter(
         return position, float(width) * visible_width, float(height) * visible_height, rotation
 
     def _effective_screen_curve_half_angle(self) -> float:
-        return self._uncropped_curve_half_angle() * self._screen_crop_uv()[2]
+        half_angle = self._uncropped_curve_half_angle()
+        if self._room_screen_anchor() is not None:
+            return half_angle
+        return half_angle * self._screen_crop_uv()[2]
 
     def _screen_ray_hit(self, matrix, ray_origin=None, ray_direction=None, *, full_source=False, unbounded=False):
-        screen = self._filament_screen if full_source else self._effective_filament_screen()
+        screen = (
+            self._room_screen_anchor() or self._filament_screen
+            if full_source else self._effective_filament_screen()
+        )
         if matrix is None or screen is None:
             return None
         position, width, height, rotation = screen
@@ -4368,12 +4715,42 @@ class OpenXrVulkanPresenter(
     def _set_filament_screen_pose(self, position, rotation=None) -> None:
         if self._filament_screen is None:
             return
+        if self._environment_screen_position_locked():
+            return
         _old_position, width, height, old_rotation = self._filament_screen
         pose_rotation = tuple(rotation if rotation is not None else old_rotation)
         self._filament_screen = (tuple(float(value) for value in position), width, height, pose_rotation)
 
+    def _environment_screen_position_locked(self) -> bool:
+        return bool(
+            getattr(self, "_filament_screen_profile_authored", False)
+            and bool(getattr(self.config, "filament_glb_path", None))
+        )
+
+    def _room_screen_anchor(self):
+        initial = self._filament_screen_initial
+        if initial is None or not self._environment_screen_position_locked():
+            return None
+        position, width, height, rotation = initial
+        scale = self._room_screen_size_scale
+        return position, width * scale, height * scale, rotation
+
+    def _restore_room_locked_screen_pose(self) -> None:
+        anchor = self._room_screen_anchor()
+        if anchor is not None:
+            self._filament_screen = anchor
+
     def _set_keyboard_world_position(self, position) -> None:
         self._keyboard_world_position = np.asarray(position, dtype=np.float64).copy()
+        if self._head_position_w is not None:
+            head = np.asarray(self._head_position_w, dtype=np.float64)
+            radial = self._keyboard_world_position - head
+            distance = float(np.linalg.norm(radial))
+            if distance > 1e-6:
+                radius = float(getattr(self, '_keyboard_panel_distance', TOOL_PANEL_FIXED_DISTANCE_METERS))
+                self._keyboard_world_position = head + radial * (radius / distance)
+            else:
+                self._keyboard_world_position = self._keyboard_base_position(self._head_panel_view_matrix())
 
     @staticmethod
     def _rotation_delta_euler_degrees(rotation: np.ndarray) -> tuple[float, float, float]:
@@ -4433,23 +4810,161 @@ class OpenXrVulkanPresenter(
         self._reset_screen_control_hold("size")
         self._reset_screen_control_axis()
 
+    def _reset_window_handle_distance_target(self) -> None:
+        self._window_handle_distance_panel = None
+        self._window_handle_distance_target = None
+        self._window_handle_distance_sign = 0
+        self._window_handle_distance_stick_active = False
+
+    def _window_handle_radial_distance(self, panel_key: str) -> float | None:
+        head = self._head_position_w
+        if head is None:
+            return None
+        if panel_key == "keyboard":
+            position = self._keyboard_pose_mat4()[:3, 3]
+        elif panel_key == "screen" and self._filament_screen is not None:
+            position = self._filament_screen[0]
+        else:
+            return None
+        return float(
+            np.linalg.norm(
+                np.asarray(position, dtype=np.float64)
+                - np.asarray(head, dtype=np.float64)
+            )
+        )
+
+    def _set_window_handle_radial_distance(
+        self, panel_key: str, distance: float
+    ) -> bool:
+        if panel_key == "screen" and self._environment_screen_position_locked():
+            return False
+        head = self._head_position_w
+        if head is None:
+            return False
+        head = np.asarray(head, dtype=np.float64)
+        if panel_key == "keyboard":
+            return False
+        if panel_key != "screen" or self._filament_screen is None:
+            return False
+        position, _width, _height, rotation = self._filament_screen
+        radial = np.asarray(position, dtype=np.float64) - head
+        radius = float(np.linalg.norm(radial))
+        if radius <= 1e-6:
+            return False
+        next_radius = min(
+            MAX_SCREEN_DISTANCE,
+            max(MIN_SCREEN_DISTANCE, float(distance)),
+        )
+        next_position = head + radial / radius * next_radius
+        dx, dy, dz = (next_position - head) / next_radius
+        next_rotation = (
+            math.degrees(math.atan2(-float(dx), -float(dz))),
+            math.degrees(math.asin(max(-1.0, min(1.0, float(dy))))),
+            float(rotation[2]),
+        )
+        self._set_filament_screen_pose(next_position, next_rotation)
+        self._screen_osd_show_t = time.perf_counter()
+        return True
+
+    def _rebase_window_handle_distance_grab(self, grab: ScreenHandleGrab) -> None:
+        head = self._head_position_w
+        if head is None:
+            return
+        if grab.keyboard:
+            position = self._keyboard_pose_mat4()[:3, 3]
+            grab.screen = (
+                position,
+                self._keyboard_width,
+                self._keyboard_height,
+                (),
+            )
+        elif self._filament_screen is not None:
+            position = self._filament_screen[0]
+            grab.screen = self._filament_screen
+        else:
+            return
+        grab.base_position = np.asarray(position, dtype=np.float64).copy()
+        radial = np.asarray(position, dtype=np.float64) - np.asarray(
+            head, dtype=np.float64
+        )
+        radius = float(np.linalg.norm(radial))
+        if radius <= 1e-6:
+            return
+        grab.base_radius = radius
+        grab.grab_axis = radial / radius
+
+    def _advance_window_handle_distance_target(
+        self, panel_key: str, joystick_y: float
+    ) -> bool:
+        current = self._window_handle_radial_distance(panel_key)
+        if current is None:
+            return False
+        value = -self._screen_control_axis_value(joystick_y)
+        sign = 1 if value > 0.0 else -1 if value < 0.0 else 0
+        dt = self._screen_stick_dt()
+        if sign:
+            new_gesture = (
+                not self._window_handle_distance_stick_active
+                or self._window_handle_distance_panel != panel_key
+                or sign != self._window_handle_distance_sign
+            )
+            if new_gesture:
+                self._window_handle_distance_panel = panel_key
+                self._window_handle_distance_sign = sign
+                self._window_handle_distance_target = current
+            speed = self._screen_hold_speed(value, dt=dt, control="distance")
+            target = float(self._window_handle_distance_target or current)
+            target += sign * speed * dt
+            if panel_key == "screen":
+                target = min(MAX_SCREEN_DISTANCE, max(MIN_SCREEN_DISTANCE, target))
+            else:
+                target = max(0.3, target)
+            self._window_handle_distance_target = target
+            self._window_handle_distance_stick_active = True
+        else:
+            self._window_handle_distance_stick_active = False
+            self._reset_screen_control_hold("distance")
+        target = self._window_handle_distance_target
+        if target is None:
+            return False
+        remaining = float(target) - current
+        if abs(remaining) <= 0.002:
+            self._set_window_handle_radial_distance(panel_key, target)
+            if sign:
+                return True
+            self._window_handle_distance_target = None
+            self._window_handle_distance_sign = 0
+            self._window_handle_distance_stick_active = False
+            # Adopt the exact final pose before falling back to ray dragging.
+            return True
+        alpha = 1.0 - math.exp(-6.0 * dt)
+        next_distance = current + remaining * alpha
+        return self._set_window_handle_radial_distance(panel_key, next_distance)
+
     def _screen_stick_dt(self) -> float:
         return max(0.001, min(0.1, float(self._last_frame_dt)))
 
     def _apply_screen_grip_stick(self, inputs, laser_hit) -> bool:
+        if self._environment_screen_position_locked():
+            self._reset_screen_control_hold("distance")
+            self._reset_screen_control_hold("size")
+            self._reset_screen_control_axis()
+            return False
         axis, value = self._screen_control_stick_axis(
-            float(inputs.get("joystick_x", 0.0) or 0.0), float(inputs.get("joystick_y", 0.0) or 0.0),
+            float(inputs.get("joystick_x", 0.0) or 0.0),
+            float(inputs.get("joystick_y", 0.0) or 0.0),
         )
         before = self._filament_screen
+        distance_moving = self._advance_window_handle_distance_target(
+            "screen", value if axis == "distance" else 0.0
+        )
         if axis == "size":
-            self._apply_right_grip_screen_resize(value, dt=self._screen_stick_dt(), laser_hit=laser_hit)
+            self._apply_right_grip_screen_resize(
+                value, dt=self._screen_stick_dt(), laser_hit=laser_hit
+            )
         else:
             self._reset_screen_control_hold("size")
-        if axis == "distance":
-            self._apply_right_grip_screen_distance(value, dt=self._screen_stick_dt(), laser_hit=laser_hit)
-        else:
-            self._reset_screen_control_hold("distance")
-        return self._filament_screen is not before
+        return self._filament_screen is not before or distance_moving
 
     def _screen_control_axis_value(self, value: float) -> float:
         """Apply the screen-control deadzone while retaining full range."""
@@ -4885,6 +5400,11 @@ class OpenXrVulkanPresenter(
         """
         left, top, width, height = self._target_monitor_rect()
         crop_x, crop_y, crop_width, crop_height = self._screen_crop_uv()
+        fit = self._room_screen_fit_ratio(self._displayed_output, (crop_x, crop_y, crop_width, crop_height))
+        if fit > 1.0:
+            u = 0.5 + (u - 0.5) * fit
+        elif fit < 1.0:
+            v = 0.5 + (v - 0.5) / fit
         source_u = crop_x + max(0.0, min(1.0, float(u))) * crop_width
         source_v_top = crop_y + (1.0 - max(0.0, min(1.0, float(v)))) * crop_height
         return (
@@ -5087,21 +5607,98 @@ class OpenXrVulkanPresenter(
             self._pointer_resume_hand = self._pointer_control_hand
         return self._physical_input_override
 
+    def _reveal_window_handles(self, keyboard: bool) -> None:
+        until = self._frame_now + HIDE_DELAY_S
+        if keyboard:
+            self._keyboard_handles_until = until
+        else:
+            self._window_handles_until = until
+
     def _clear_screen_window_handles(self) -> None:
         self._window_handles_until = 0.0
+        self._keyboard_handles_until = 0.0
         self._window_handle_hover = ()
+        self._keyboard_handle_hover = ()
         self._window_near_corners = ()
+        self._keyboard_near_corners = ()
         self._window_cursor_hits = (None, None)
+        self._window_cursor_panels = (None, None)
         grab = self._window_handle_grab
         if grab is not None:
             self._window_handle_grab = None
             self._window_handles_wait_for_release = True
             self._reset_screen_stick_motion()
+            self._reset_window_handle_distance_target()
             if grab.keyboard:
                 if grab.screen[1] != self._keyboard_width:
                     self._keyboard_keys = []
+                # The screen bar has always committed on release. Keep the
+                # keyboard layout symmetric so a trigger drag survives reopen
+                # and runtime restart even when the keyboard stays visible.
+                self._persist_panel_layout("keyboard")
             else:
                 self._persist_screen_state(force=True)
+                self._screen_osd_show_t = time.perf_counter()
+
+    def _window_input_panels(self) -> list[dict]:
+        """Return every panel whose handles can be touched this frame.
+
+        The screen and the keyboard are independent objects with their own
+        handles and their own hover state, so opening one never changes how the
+        other highlights or responds.
+        """
+        panels: list[dict] = []
+        screen = self._effective_filament_screen()
+        if screen is not None:
+            _position, width, height, rotation = screen
+            panels.append(
+                {
+                    "keyboard": False,
+                    "panel": screen,
+                    "basis": euler_to_mat4(*(math.radians(value) for value in rotation)),
+                    "width": width,
+                    "height": height,
+                    "margins": self._screen_crop_handle_margins(screen),
+                    "aspect_steps": max(1, round(32.0 * width / height)),
+                }
+            )
+        if self._keyboard_visible:
+            pose = self._keyboard_pose_mat4()
+            width, height = self._keyboard_width, self._keyboard_height
+            panel = (pose[:3, 3].copy(), width, height, ())
+            panels.append(
+                {
+                    "keyboard": True,
+                    "panel": panel,
+                    "basis": pose,
+                    "width": width,
+                    "height": height,
+                    "margins": self._screen_crop_handle_margins(panel),
+                    "aspect_steps": max(1, round(32.0 * width / height)),
+                }
+            )
+        return panels
+
+    def _window_panel_hit(
+        self, hand: int, panel: dict, origin: np.ndarray, direction: np.ndarray
+    ) -> tuple[tuple[float, float], float] | None:
+        """Return this hand's ``(uv, reach)`` against one panel, or None."""
+        if panel["keyboard"]:
+            local = self._keyboard_ray_local(origin, direction, panel["basis"])
+            if local is None:
+                return None
+            reach, x, y = local
+            hit = (x / panel["width"] + 0.5, y / panel["height"] + 0.5)
+            return hit, reach
+        aim = self._aim_mat_l if hand == 0 else self._aim_mat_r
+        hit = self._screen_ray_hit(aim, origin, direction, unbounded=True)
+        if hit is None:
+            return None
+        world_hit = self._screen_uv_to_world(*hit)
+        reach = float("nan")
+        if world_hit is not None:
+            reach = float(np.dot(world_hit - origin, direction))
+        return hit, reach
 
     def _handle_screen_window_input(self, *, allow_hover: bool) -> bool:
         keyboard = self._keyboard_visible
@@ -5119,15 +5716,24 @@ class OpenXrVulkanPresenter(
             for hand in (0, 1)
         )
         self._window_handle_buttons = buttons
-        screen = None if keyboard else self._effective_filament_screen()
+        _tool_quads_off = self._tool_quads_disabled()
+        screen = self._effective_filament_screen()
         grab = self._window_handle_grab
         available = (
-            (not self._tool_quads_disabled() if keyboard else screen is not None)
-            and allow_hover and not self._screen_crop_editing and not self._settings_menu.visible
+            (not _tool_quads_off if keyboard else screen is not None)
+            and allow_hover
             and not self._controller_input_disabled and not self._crop_wait_for_release
-            and not self._tool_quads_dead and not _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
+            and not self._tool_quads_dead
+            and not _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
         )
-        if not available or (grab is not None and grab.keyboard != keyboard):
+        # Only the grabbed panel disappearing cancels a grab. A visible keyboard
+        # used to cancel every screen grab, and a screen grab cancelled the
+        # keyboard's, so each panel could fight the other's manipulation.
+        grab_panel_gone = grab is not None and (
+            (grab.keyboard and not keyboard)
+            or (not grab.keyboard and (screen is None or self._screen_crop_editing))
+        )
+        if not available or grab_panel_gone:
             self._clear_screen_window_handles()
         if self._window_handles_wait_for_release:
             if not any(any(pair) for pair in buttons):
@@ -5140,12 +5746,30 @@ class OpenXrVulkanPresenter(
         if grab is not None:
             aim = self._aim_mat_l if grab.hand == 0 else self._aim_mat_r
             origin, direction = self._controller_interaction_ray(grab.hand, snap_to_screen=False)
+            grip = self._grip_mat_l if grab.hand == 0 else self._grip_mat_r
+            grip_position = (
+                np.asarray(grip[:3, 3], dtype=np.float64)
+                if grip is not None and grab.grip_start_position is not None
+                else None
+            )
             held = buttons[grab.hand][controls.index(grab.control)]
-            if not held or aim is None or origin is None or direction is None:
+            using_grip = grip_position is not None
+            if not held or (
+                not using_grip
+                and (aim is None or origin is None or direction is None)
+            ):
+                if not grab.keyboard and grab.handle != MOVE_HANDLE:
+                    self._persist_screen_state(force=True)
                 self._clear_screen_window_handles()
                 if aim is not None:
-                    self._window_handles_until = self._frame_now + HIDE_DELAY_S
+                    self._reveal_window_handles(grab.keyboard)
                 return True
+            if using_grip and (origin is None or direction is None):
+                # The settings panel keeps dragging from the grip pose even if
+                # the aim ray is temporarily unavailable. Use the stored ray
+                # values only as a harmless fallback for the non-move math.
+                origin = np.asarray(grab.origin, dtype=np.float64)
+                direction = np.asarray(grab.direction, dtype=np.float64)
             if grab.handle == MOVE_HANDLE:
                 hand_input = inputs[grab.hand]
                 if grab.keyboard:
@@ -5159,116 +5783,288 @@ class OpenXrVulkanPresenter(
                         grab.screen = self._filament_screen
                 if adjusted:
                     # Rebase on stick motion so releasing the stick doesn't undo the adjustment.
+                    if grab.handle == MOVE_HANDLE:
+                        self._rebase_window_handle_distance_grab(grab)
+                        if grip_position is not None:
+                            # The next physical grip delta must start at the
+                            # pose reached by the stick adjustment, otherwise
+                            # the stick and grip gestures double-count motion.
+                            grab.grip_start_position = grip_position.copy()
+                            grab.grip_start_rotation = np.asarray(grip[:3, :3], dtype=np.float64).copy()
                     grab.origin, grab.direction = origin.copy(), direction.copy()
-                    self._window_handles_until = self._frame_now + HIDE_DELAY_S
+                    self._reveal_window_handles(grab.keyboard)
                     return True
             head = None if self._head_position_w is None else np.asarray(self._head_position_w)
-            result = grab.apply(origin, direction, head)
+            result = grab.apply(
+                origin, direction, head, grip_position=grip_position,
+                grip_rotation=None if grip is None else np.asarray(grip[:3, :3], dtype=np.float64)
+            )
             if grab.keyboard:
-                position, width, _, _ = result
-                if grab.handle != MOVE_HANDLE:
-                    self._keyboard_width = max(0.3, min(4.0, width))
-                    self._keyboard_height = self._keyboard_width * _KB_TEX_H / float(_KB_TEX_W)
+                position, _width, _, _ = result
                 self._set_keyboard_world_position(position)
+                if grab.handle == MOVE_HANDLE:
+                    # Orbit like the screen and the settings panel: the panel
+                    # turns to face the head while it is dragged, then keeps
+                    # that orientation as its fixed 6DoF pose.
+                    self._keyboard_world_rotation = self._keyboard_facing_rotation(
+                        np.asarray(position, dtype=np.float64),
+                        self._filament_screen_pose_mat4(),
+                        np.asarray(self._keyboard_rotation_offset, dtype=np.float64),
+                    )
+                    self._keyboard_rotation_resolved_with_head = self._head_position_w is not None
+                    self._keyboard_rotation_offset_used = np.asarray(
+                        self._keyboard_rotation_offset, dtype=np.float64
+                    ).copy()
             else:
-                self._filament_screen = result
-            self._window_handles_until = self._frame_now + HIDE_DELAY_S
+                if self._environment_screen_position_locked():
+                    if grab.handle != MOVE_HANDLE:
+                        self._resize_screen_anchored(float(result[1]), float(result[2]))
+                else:
+                    self._filament_screen = result
+                self._screen_osd_show_t = time.perf_counter()
+            if grab.handle == MOVE_HANDLE:
+                # Keep the bar grab's current angular pose for the next frame.
+                grab.screen = result
+            self._reveal_window_handles(grab.keyboard)
             return True
 
-        if keyboard:
-            basis = self._keyboard_pose_mat4()
-            width, height = self._keyboard_width, self._keyboard_height
-            panel = (basis[:3, 3].copy(), width, height, ())
-        else:
-            panel = self._filament_screen
-            _, width, height, _ = screen
-        margins = self._screen_crop_handle_margins(panel if keyboard else screen)
-        aspect_steps = round(32.0 * width / height)
-        next_hover = ()
-        nearby = set()
+        panels = self._window_input_panels()
+        if self._screen_crop_editing:
+            panels = tuple(panel for panel in panels if panel["keyboard"])
+        next_hover = {False: (), True: ()}
+        nearby = {False: set(), True: set()}
         cursor_hits = [None, None]
+        cursor_panels: list[str | None] = [None, None]
+        best: tuple | None = None
         for hand, aim in enumerate((self._aim_mat_l, self._aim_mat_r)):
             if aim is None:
+                continue
+            if self._menu_claims_hand(hand) or self._navigation_claims_hand(hand):
+                # Foreground panels own the pointing hand so rays cannot hit
+                # screen handles or media controls behind them.
                 continue
             origin, direction = self._controller_interaction_ray(hand, snap_to_screen=False)
             if origin is None or direction is None:
                 continue
-            if keyboard:
-                local = self._keyboard_ray_local(origin, direction, basis)
-                if local is None:
+            for panel in panels:
+                found = self._window_panel_hit(hand, panel, origin, direction)
+                if found is None:
                     continue
-                reach, x, y = local
-                hit = (x / width + 0.5, y / height + 0.5)
-            else:
-                hit = self._screen_ray_hit(aim, origin, direction, unbounded=True)
-            if hit is None or not near_window_perimeter(*hit, margins):
-                continue
-            self._window_handles_until = self._frame_now + HIDE_DELAY_S
-            handle = window_handle_at(*hit, margins, aspect_steps=aspect_steps)
-            corner = window_corner_near(*hit, margins)
-            if corner:
-                nearby.add(corner)
-            if handle or (
-                not (0.0 <= hit[0] <= 1.0 and 0.0 <= hit[1] <= 1.0)
-                and (corner or window_edge_gap_at(*hit, margins, aspect_steps=aspect_steps))
-            ):
-                cursor_hits[hand] = hit
-            if not handle:
-                continue
-            next_hover = handle
-            control = next((name for name, down, was_down in zip(
-                controls, buttons[hand], previous[hand], strict=True
-            ) if down and not was_down), None)
-            if control is None:
-                continue
-            if not keyboard:
-                world_hit = self._screen_uv_to_world(*hit)
-                if world_hit is None:
+                hit, reach = found
+                if math.isfinite(reach) and (
+                    self._screen_blocks_ray_before(origin, direction, reach)
+                    if panel["keyboard"]
+                    else self._keyboard_blocks_ray_before(origin, direction, reach)
+                ):
                     continue
-                reach = float(np.dot(world_hit - origin, direction))
-            if not math.isfinite(reach) or reach < 0.03:
-                continue
-            if not keyboard:
-                _position, width, height, rotation = screen
-                basis = euler_to_mat4(*(math.radians(value) for value in rotation))
-            # Scale from the actual picked corner about the fixed panel center.
-            axis = basis[:3, 0] * (width * (hit[0] - 0.5)) + basis[:3, 1] * (height * (hit[1] - 0.5))
-            self._window_handle_grab = ScreenHandleGrab(
-                hand, control, handle, panel, origin.copy(), direction.copy(), reach, axis, keyboard=keyboard,
-                resize_normal=basis[:3, 2].copy(),
-            )
+                keyboard_bar = panel["keyboard"] and window_move_handle_at(
+                    *hit, panel["margins"]
+                )
+                near = (
+                    False if panel["keyboard"]
+                    else near_window_perimeter(*hit, panel["margins"])
+                )
+                on_screen_controls = (
+                    not panel["keyboard"]
+                    and window_handle_at(*hit, panel["margins"], aspect_steps=panel["aspect_steps"])
+                )
+                screen_upper = (
+                    not panel["keyboard"] and 0.0 <= hit[0] <= 1.0
+                    and 0.85 <= hit[1] <= 1.0
+                )
+                if near or keyboard_bar or (panel["keyboard"] and (
+                    0.0 <= hit[0] <= 1.0 and 0.0 <= hit[1] <= 1.0
+                )) or on_screen_controls or screen_upper:
+                    self._reveal_window_handles(panel["keyboard"])
+                if not near and not on_screen_controls and not keyboard_bar:
+                    continue
+                handle = (
+                    MOVE_HANDLE if keyboard_bar
+                    else (() if panel["keyboard"] else window_handle_at(
+                        *hit, panel["margins"], aspect_steps=panel["aspect_steps"]
+                    ))
+                )
+                if not panel["keyboard"] and self._environment_screen_position_locked() and handle == MOVE_HANDLE:
+                    handle = ()
+                corner = () if panel["keyboard"] else window_corner_near(*hit, panel["margins"])
+                if corner:
+                    nearby[panel["keyboard"]].add(corner)
+                if handle:
+                    next_hover[panel["keyboard"]] = handle
+                outside = not (0.0 <= hit[0] <= 1.0 and 0.0 <= hit[1] <= 1.0)
+                gap_hit = not panel["keyboard"] and outside and (
+                    bool(corner)
+                    or window_edge_gap_at(*hit, panel["margins"], aspect_steps=panel["aspect_steps"])
+                )
+                if (handle or gap_hit) and cursor_hits[hand] is None:
+                    cursor_hits[hand] = hit
+                    cursor_panels[hand] = "keyboard" if panel["keyboard"] else "screen"
+                if not handle:
+                    continue
+                pressed = any(
+                    down and not was_down
+                    for down, was_down in zip(buttons[hand], previous[hand], strict=True)
+                )
+                score = (0 if pressed else 1, reach if math.isfinite(reach) else float("inf"))
+                if best is None or score < best[0]:
+                    best = (score, panel, handle, hit, hand, origin, direction)
+        self._window_handle_hover = next_hover[False]
+        self._keyboard_handle_hover = next_hover[True]
+        self._window_near_corners = tuple(sorted(nearby[False]))
+        self._keyboard_near_corners = tuple(sorted(nearby[True]))
+        self._window_cursor_hits = tuple(cursor_hits)
+        self._window_cursor_panels = tuple(cursor_panels)
+        if best is None:
+            return False
+        ranked, panel, handle, hit, hand, origin, direction = best
+        reach = ranked[1]
+        if ranked[0] != 0:
+            # Nothing is being pressed yet: only the hover highlight may react,
+            # so a hovering hand can never steal another hand's grab.
+            return False
+        if not math.isfinite(reach) or reach < 0.03:
+            return False
+        control = next((name for name, down, was_down in zip(
+            controls, buttons[hand], previous[hand], strict=True
+        ) if down and not was_down), None)
+        if control is None:
+            return False
+        basis = panel["basis"]
+        # Scale from the actual picked corner about the fixed panel center.
+        axis = (
+            basis[:3, 0] * (panel["width"] * (hit[0] - 0.5))
+            + basis[:3, 1] * (panel["height"] * (hit[1] - 0.5))
+        )
+        self._reset_window_handle_distance_target()
+        base_panel = panel["panel"] if panel["keyboard"] else self._filament_screen
+        grab = ScreenHandleGrab(
+            hand, control, handle, base_panel, origin.copy(), direction.copy(), reach, axis,
+            keyboard=panel["keyboard"], resize_normal=basis[:3, 2].copy(),
+        )
+        if handle == MOVE_HANDLE:
+            # Match the settings panel's constrained bar drag: the initial
+            # panel pose is the translation reference and the physical grip
+            # pose defines the one-to-one hand delta.
+            grab.base_position = np.asarray(base_panel[0], dtype=np.float64).copy()
+            grip = self._grip_mat_l if hand == 0 else self._grip_mat_r
+            if grip is not None:
+                grab.grip_start_rotation = np.asarray(grip[:3, :3], dtype=np.float64).copy()
+                grab.grip_start_position = np.asarray(
+                    grip[:3, 3], dtype=np.float64
+                ).copy()
+        self._window_handle_grab = grab
+        if panel["keyboard"]:
+            self._keyboard_handle_hover = handle
+            self._keyboard_near_corners = ()
+            self._kb_hover_l = self._kb_hover_r = None
+        else:
             self._window_handle_hover = handle
             self._window_near_corners = ()
-            self._window_cursor_hits = (hit, None) if hand == 0 else (None, hit)
-            self._reset_screen_stick_motion()
-            self._reset_controller_interaction_state(desktop_only=True)
-            if keyboard:
-                self._kb_hover_l = self._kb_hover_r = None
-            self._pulse_haptic("/user/hand/left" if hand == 0 else "/user/hand/right")
-            return True
-        self._window_handle_hover = next_hover
-        self._window_near_corners = tuple(sorted(nearby))
-        self._window_cursor_hits = tuple(cursor_hits)
-        return False
+        cursor_panel = "keyboard" if panel["keyboard"] else "screen"
+        self._window_cursor_hits = (hit, None) if hand == 0 else (None, hit)
+        self._window_cursor_panels = (
+            (cursor_panel, None) if hand == 0 else (None, cursor_panel)
+        )
+        self._reset_screen_stick_motion()
+        self._reset_controller_interaction_state(desktop_only=True)
+        self._pulse_haptic("/user/hand/left" if hand == 0 else "/user/hand/right")
+        return True
 
-    def _set_screen_crop_editing(self, enabled: bool) -> None:
-        if enabled and (self._tool_quads_dead or _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")):
-            return
+    def _settings_menu_hit_for_hand(
+        self, hand: int
+    ) -> tuple[float, float] | None:
+        """Return the current settings-panel hit with one source of truth."""
+        if not self._settings_menu.visible:
+            return None
+        try:
+            if self._physical_input_override:
+                if self._settings_menu_pose is None:
+                    return None
+                return self._settings_menu_ray_hit(int(hand))
+            return self._settings_menu_cursor_hits[int(hand)]
+        except (IndexError, TypeError):
+            return None
+
+    def _menu_claims_hand(self, hand: int) -> bool:
+        """Return whether the settings panel owns this hand for the frame.
+
+        Meta's interaction model lets a spatial panel and world-space objects be
+        manipulated side by side; only the pointing hand that is actually on the
+        panel is consumed, so the other hand still drives the screen bar.
+        """
+        if not self._settings_menu.visible:
+            return False
+        if int(hand) == self._settings_menu_grab_hand:
+            return True
+        return self._settings_menu_hit_for_hand(hand) is not None
+
+    def _begin_crop_editing(self) -> None:
+        self._set_screen_crop_enabled(True)
         self._clear_screen_window_handles()
-        self._screen_crop_editing = enabled
-        self._crop_hover = ()
-        self._crop_drag = None
+        self._crop_edit_start = (self._screen_crop_sides(), self._screen_dynamic_crop)
+        self._screen_crop_editing = True
+        self._crop_handle_idle_until = self._frame_now + _CROP_HANDLE_IDLE_SECONDS
         self._crop_wait_for_release = True
         self._reset_controller_interaction_state(desktop_only=True)
-        for button in self._shortcut_last:
-            self._shortcut_last[button] = False
-            self._shortcut_pressed_at[button] = 0.0
-            self._shortcut_long_fired[button] = False
-        if enabled:
-            self._close_settings_menu()
-        else:
-            self._persist_screen_state(force=True)
+
+    def _sync_crop_menu_editing(self) -> None:
+        active = (
+            self._settings_menu.visible
+            and self._settings_menu.tab == "screen"
+            and self._settings_menu.screen_section == "crop"
+        )
+        if active == self._crop_menu_page_active:
+            return
+        self._crop_menu_page_active = active
+        if active:
+            if not self._screen_crop_editing:
+                self._begin_crop_editing()
+        elif self._screen_crop_editing:
+            self._finish_crop_editing()
+
+    def _finish_crop_editing(self, *, cancel: bool = False) -> None:
+        if cancel and self._crop_edit_start is not None:
+            edges, dynamic = self._crop_edit_start
+            self._set_manual_crop_edges(edges)
+            self._screen_dynamic_crop = dynamic
+            self._refresh_crop_menu_values()
+            self._settings_menu.mark_dirty()
+        self._crop_edit_start = None
+        self._screen_crop_editing = False
+        self._crop_drag = None
+        self._crop_hover = ()
+        self._clear_screen_window_handles()
+        self._persist_screen_state(force=True)
+
+    def _expire_crop_handle_editing(self) -> None:
+        if (
+            self._screen_crop_editing
+            and not self._crop_menu_page_active
+            and self._crop_drag is None
+            and self._frame_now >= self._crop_handle_idle_until
+        ):
+            self._finish_crop_editing()
+
+    def _set_screen_crop_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._screen_crop_enabled:
+            return
+        was_dragging = self._crop_drag is not None
+        trigger_held = any(
+            float(self._controller_input(hand).get("trigger", 0.0) or 0.0)
+            > SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
+            for hand in (0, 1)
+        )
+        self._screen_crop_enabled = enabled
+        self._screen_crop_editing = False
+        self._crop_edit_start = None
+        self._clear_screen_window_handles()
+        self._crop_hover = ()
+        self._crop_drag = None
+        self._crop_wait_for_release = was_dragging or trigger_held
+        self._reset_controller_interaction_state(desktop_only=True)
         self._refresh_crop_menu_values()
+        self._persist_screen_state(force=True)
         self._settings_menu.mark_dirty()
 
     def _set_manual_crop_edges(self, edges: tuple[float, ...], *, persist: bool = False) -> None:
@@ -5286,7 +6082,7 @@ class OpenXrVulkanPresenter(
     def _refresh_crop_menu_values(self) -> None:
         for side, value in zip(CROP_SIDES, self._screen_crop_sides(), strict=True):
             self._settings_menu_values[f"screen:crop_{side}"] = value
-        self._settings_menu_values["screen:edit_crop"] = self._screen_crop_editing
+        self._settings_menu_values["screen:crop_enabled"] = self._screen_crop_enabled
         self._settings_menu_values["screen:dynamic_crop"] = self._screen_dynamic_crop
 
     def _screen_crop_handle_margins(self, screen) -> tuple[int, int]:
@@ -5294,7 +6090,14 @@ class OpenXrVulkanPresenter(
         distance = 2.0 if self._head_position_w is None else math.dist(position, self._head_position_w)
         # Use the farthest corner as the target distance so controls remain
         # easy to acquire at the sides of a large virtual screen.
-        return crop_margin_steps(width, height, distance + 0.5 * math.hypot(width, height))
+        # Anchor the atlas layout to the object. Requantizing margins on tiny
+        # head movements shifts every toolbar button and its hit region.
+        layout_key = (tuple(position), float(width), float(height), tuple(_rotation))
+        cached = getattr(self, "_screen_handle_margin_cache", None)
+        if cached is None or cached[0] != layout_key:
+            margins = crop_margin_steps(width, height, distance + 0.5 * math.hypot(width, height))
+            self._screen_handle_margin_cache = (layout_key, margins)
+        return self._screen_handle_margin_cache[1]
 
     def _cancel_blank_crop_trigger(self) -> None:
         # Don't arm a held trigger after regaining focus or after a chord.
@@ -5305,7 +6108,7 @@ class OpenXrVulkanPresenter(
     def _right_trigger_is_on_crop_blank(self) -> bool:
         screen = self._effective_filament_screen()
         if (
-            screen is None or self._aim_mat_r is None or self._settings_menu.visible
+            screen is None or self._aim_mat_r is None
             or self._controller_input_disabled or self._controller_calibration_mode
             or self._window_handle_grab is not None or self._window_handles_wait_for_release
             or self._crop_drag is not None or self._crop_wait_for_release
@@ -5316,6 +6119,10 @@ class OpenXrVulkanPresenter(
         origin, direction = self._controller_interaction_ray(1)
         if origin is None or direction is None:
             return False
+        if self._settings_menu.visible and self._settings_menu_ray_hit(1) is not None:
+            return False
+        if self._navigation_claims_hand(1):
+            return False
         hit = self._screen_ray_hit(self._aim_mat_r, origin, direction, unbounded=True)
         if hit is not None:
             u, v = hit
@@ -5323,9 +6130,12 @@ class OpenXrVulkanPresenter(
                 return False
             margins = self._screen_crop_handle_margins(screen)
             if self._screen_crop_editing:
-                if crop_handle_at(u, v, margins):
+                if crop_handle_at(u, v, margins) or crop_action_at(u, v, margins):
                     return False
-            elif not self._keyboard_visible and self._window_hit_blocks_blank(u, v, margins, screen[1], screen[2]):
+            elif self._window_hit_blocks_blank(u, v, margins, screen[1], screen[2]):
+                # The screen keeps its handles while the keyboard is visible.
+                # Never let the blank-space crop shortcut consume a trigger
+                # press that landed on those handles.
                 return False
         if self._keyboard_visible:
             keyboard = self._keyboard_pose_mat4()
@@ -5337,7 +6147,7 @@ class OpenXrVulkanPresenter(
                 if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
                     return False
                 margins = self._screen_crop_handle_margins((keyboard[:3, 3], width, height, ()))
-                if not self._screen_crop_editing and self._window_hit_blocks_blank(u, v, margins, width, height):
+                if self._window_hit_blocks_blank(u, v, margins, width, height):
                     return False
         return (
             not self._media_overlay_visible()
@@ -5370,9 +6180,9 @@ class OpenXrVulkanPresenter(
                 self._blank_crop_started_at = None
             elif self._shortcut_time() - started_at >= _CROP_BLANK_HOLD_SECONDS:
                 self._blank_crop_started_at = None
-                self._set_screen_crop_editing(not self._screen_crop_editing)
+                self._set_screen_crop_enabled(not self._screen_crop_enabled)
             elif released:
-                self._open_settings_menu()
+                self._toggle_navigation_menu()
         if released:
             self._blank_crop_pressed = False
             self._blank_crop_captured = False
@@ -5381,6 +6191,8 @@ class OpenXrVulkanPresenter(
 
     def _handle_screen_crop_input(self, *, allow_drag: bool) -> bool:
         self._crop_hover = ()
+        self._crop_action_hover = None
+        self._crop_control_hands.clear()
         if not self._screen_crop_editing and not self._crop_wait_for_release:
             return False
         inputs = (self._controller_input(0), self._controller_input(1))
@@ -5394,7 +6206,7 @@ class OpenXrVulkanPresenter(
                 self._crop_wait_for_release = False
             return True
         screen = self._effective_filament_screen()
-        if screen is None or self._controller_input_disabled or self._settings_menu.visible or not allow_drag:
+        if screen is None or self._controller_input_disabled or not allow_drag:
             if self._crop_drag is not None:
                 self._crop_drag = None
                 self._crop_wait_for_release = True
@@ -5402,11 +6214,16 @@ class OpenXrVulkanPresenter(
         drag = self._crop_drag
         if drag is not None and triggers[drag[0]] <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD:
             self._crop_drag = None
+            self._crop_handle_idle_until = self._frame_now + _CROP_HANDLE_IDLE_SECONDS
             self._crop_wait_for_release = True
             self._persist_screen_state(force=True)
             return True
         margins = self._screen_crop_handle_margins(screen)
+        cursor_hits = list(self._window_cursor_hits)
+        cursor_panels = list(self._window_cursor_panels)
         for hand in ((drag[0],) if drag is not None else (0, 1)):
+            if drag is None and self._menu_claims_hand(hand):
+                continue
             aim = self._aim_mat_l if hand == 0 else self._aim_mat_r
             origin, direction = self._controller_interaction_ray(hand)
             if aim is None or origin is None or direction is None:
@@ -5414,14 +6231,50 @@ class OpenXrVulkanPresenter(
                     self._crop_drag = None
                     self._crop_wait_for_release = True
                 continue
-            full_hit = self._screen_ray_hit(aim, origin, direction, full_source=True, unbounded=True)
+            if self._window_handle_grab is not None and self._window_handle_grab.keyboard and self._window_handle_grab.hand == hand:
+                continue
+            if self._keyboard_visible:
+                keyboard_local = self._keyboard_ray_local(
+                    origin, direction, self._keyboard_pose_mat4()
+                )
+                if keyboard_local is not None:
+                    _, keyboard_x, keyboard_y = keyboard_local
+                    if abs(keyboard_x) <= self._keyboard_width * 0.5 and abs(keyboard_y) <= self._keyboard_height * 0.5:
+                        continue
+            full_hit = self._screen_ray_hit(
+                aim, origin, direction, full_source=True, unbounded=True
+            )
             if full_hit is None:
                 continue
+            left, top, crop_width, crop_height = self._screen_crop_uv()
+            if self._room_screen_anchor() is not None:
+                u, v = full_hit
+            else:
+                u = (full_hit[0] - left) / crop_width
+                v = (full_hit[1] - (1.0 - top - crop_height)) / crop_height
+            inside = 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0
+            near_handles = near_window_perimeter(u, v, margins)
+            action = crop_action_at(u, v, margins) if self._crop_edit_start is not None else None
+            sides = crop_handle_at(u, v, margins) if drag is None else ()
+            if action or sides or drag is not None:
+                self._crop_control_hands.add(hand)
+            if drag is None and action is not None:
+                self._crop_action_hover = action
+            if inside or near_handles or action:
+                cursor_hits[hand] = (u, v)
+                cursor_panels[hand] = "screen"
             if drag is None:
-                left, top, width, height = self._screen_crop_uv()
-                u = (full_hit[0] - left) / width
-                v = (full_hit[1] - (1.0 - top - height)) / height
-                sides = crop_handle_at(u, v, margins)
+                if action and triggers[hand] >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD:
+                    self._crop_wait_for_release = True
+                    self._crop_handle_idle_until = self._frame_now + _CROP_HANDLE_IDLE_SECONDS
+                    if action in {"Confirm", "Cancel"}:
+                        self._finish_crop_editing(cancel=action == "Cancel")
+                        return True
+                    if action == "Reset":
+                        self._set_manual_crop_edges((0.0, 0.0, 0.0, 0.0))
+                    else:
+                        self._request_auto_crop()
+                    break
                 if sides:
                     self._crop_hover = sides
                     if triggers[hand] >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD:
@@ -5429,24 +6282,76 @@ class OpenXrVulkanPresenter(
                         self._pulse_haptic("/user/hand/left" if hand == 0 else "/user/hand/right")
                         break
             else:
+                self._crop_handle_idle_until = self._frame_now + _CROP_HANDLE_IDLE_SECONDS
                 self._set_manual_crop_edges(drag_crop_edges(drag[2], drag[1], drag[3], full_hit))
+        self._window_cursor_hits = tuple(cursor_hits)
+        self._window_cursor_panels = tuple(cursor_panels)
         return True
 
-    def _handle_vulkan_pointer_input(self) -> None:
+    def _handle_controller_scene_input(self) -> None:
+        """Route scene controls without suppressing independent hand grabs."""
+        window_consumed = False
+        navigation_consumed = False
+        if self._screen_crop_editing:
+            window_consumed = self._handle_screen_window_input(allow_hover=True)
+            navigation_consumed = self._handle_navigation_bar_input()
+            crop_consumed = self._handle_screen_crop_input(allow_drag=True)
+            menu_consumed = self._handle_settings_menu_input()
+        else:
+            media_consumed = self._window_handle_grab is None and self._handle_media_overlay_input()
+            navigation_consumed = not media_consumed and self._handle_navigation_bar_input()
+            window_consumed = (
+                not media_consumed and not navigation_consumed
+                and self._handle_screen_window_input(allow_hover=True)
+            )
+            menu_consumed = media_consumed or self._handle_settings_menu_input()
+            crop_consumed = self._handle_screen_crop_input(allow_drag=False)
+        if menu_consumed or navigation_consumed or crop_consumed or window_consumed:
+            self._pointer_resume_hand = None
+            # Menu visibility consumes desktop clicks, not the other hand's grip.
+            self._handle_vulkan_pointer_input(allow_desktop_input=False)
+        else:
+            self._handle_keyboard_input()
+            self._handle_vulkan_pointer_input()
+        if not crop_consumed and not window_consumed and not navigation_consumed:
+            self._handle_controller_shortcuts(controller_toggle_checked=True)
+            self._handle_controller_guide_input(self._last_frame_dt)
+
+    def _handle_vulkan_pointer_input(self, *, allow_desktop_input: bool = True) -> None:
         """Reuse legacy trigger hold/drag semantics for the Vulkan screen."""
         self._right_grip_screen_pointer_applied = False
         self._sync_media_controller_mode()
-        desktop_input_blocked = self._media_player_mode_active() or self._physical_input_has_priority()
+        desktop_input_blocked = (
+            not allow_desktop_input or self._media_player_mode_active() or self._physical_input_has_priority()
+        )
         now = time.perf_counter()
-        inputs = (self._controller_input(0), self._controller_input(1))
-        hits = (self._screen_ray_hit_for_hand(0), self._screen_ray_hit_for_hand(1))
+        grab = self._window_handle_grab
+        controller_inputs = tuple(self._controller_input(hand) for hand in (0, 1))
+        blocked_hands = set(self._crop_control_hands)
+        if grab is not None:
+            blocked_hands.add(grab.hand)
+        inputs = tuple(
+            {} if hand in blocked_hands else controller_inputs[hand]
+            for hand in (0, 1)
+        )
+        nav_claims = tuple(self._navigation_claims_hand(hand) for hand in (0, 1))
+        menu_claims = tuple(self._menu_claims_hand(hand) for hand in (0, 1))
+        hits = tuple(
+            None if hand in blocked_hands or menu_claims[hand] or nav_claims[hand]
+            else self._screen_ray_hit_for_hand(hand)
+            for hand in (0, 1)
+        )
         left_grip = bool(inputs[0].get("grip", 0.0) > 0.5)
         right_grip = bool(inputs[1].get("grip", 0.0) > 0.5)
-        if not (
+        right_grip_owns_stick = (
             right_grip
-            and not left_grip
-            and (self._grip_target_r == "keyboard" or (self._grip_target_r == "screen" and hits[1] is not None))
-        ):
+            and self._grip_target_r == "screen"
+            and not (
+                left_grip
+                and self._grip_target_l == self._grip_target_r
+            )
+        )
+        if not right_grip_owns_stick:
             self._reset_screen_stick_motion()
         stick_active = (
             abs(float(inputs[0].get("joystick_x", 0.0))) > 0.04
@@ -5462,6 +6367,8 @@ class OpenXrVulkanPresenter(
             rotation_attr = f"_grip_rotation_anchor_{suffix}"
             screen_rotation_attr = f"_screen_rotation_anchor_{suffix}"
             if not grip_values[index]:
+                if getattr(self, target_attr) == "keyboard":
+                    self._persist_panel_layout("keyboard")
                 setattr(self, target_attr, None)
                 setattr(self, anchor_attr, None)
                 setattr(self, rotation_attr, None)
@@ -5469,6 +6376,16 @@ class OpenXrVulkanPresenter(
                 setattr(self, f"_kb_grab_local_{suffix}", None)
                 if index == 0:
                     self._grip_screen_rotation_snapped_l = False
+                setattr(self, f"_screen_hit_grab_anchor_{suffix}", None)
+                continue
+            if self._menu_claims_hand(index) or nav_claims[index]:
+                # A hand pointing at a foreground panel must not also move the
+                # screen or keyboard behind it. The other hand remains free.
+                setattr(self, target_attr, None)
+                setattr(self, anchor_attr, None)
+                setattr(self, rotation_attr, None)
+                setattr(self, screen_rotation_attr, None)
+                setattr(self, f"_kb_grab_local_{suffix}", None)
                 setattr(self, f"_screen_hit_grab_anchor_{suffix}", None)
                 continue
             if getattr(self, target_attr) is None:
@@ -5521,8 +6438,11 @@ class OpenXrVulkanPresenter(
                 self._grip_screen_rotation_snapped_l = False
 
         both_grips = left_grip and right_grip
-        if both_grips and not any(stick_active) and all(
-            matrix is not None for matrix in grip_matrices
+        if (
+            both_grips and self._grip_target_l is not None
+            and self._grip_target_l == self._grip_target_r
+            and not any(stick_active)
+            and all(matrix is not None for matrix in grip_matrices)
         ):
             common_target = (
                 self._grip_target_l
@@ -5546,6 +6466,14 @@ class OpenXrVulkanPresenter(
                         "keyboard", self._keyboard_pose_mat4()[:3, 3] - center
                     )
                 keyboard_position = center + self._both_grip_anchor[1]
+                if self._head_position_w is not None:
+                    head = np.asarray(self._head_position_w, dtype=np.float64)
+                    current_radial = self._keyboard_pose_mat4()[:3, 3] - head
+                    current_radius = float(np.linalg.norm(current_radial))
+                    desired_radial = keyboard_position - head
+                    desired_radius = float(np.linalg.norm(desired_radial))
+                    if current_radius > 1e-6 and desired_radius > 1e-6:
+                        keyboard_position = head + desired_radial * (current_radius / desired_radius)
                 self._set_keyboard_world_position(keyboard_position)
         else:
             self._both_grip_anchor = None
@@ -5562,6 +6490,8 @@ class OpenXrVulkanPresenter(
                     setattr(self, f"_kb_grab_local_{suffix}", None)
                     continue
                 target = getattr(self, f"_grip_target_{suffix}")
+                if target == "screen" and self._environment_screen_position_locked():
+                    continue
                 if target == "keyboard":
                     # Port the legacy keyboard grip-to-move behavior: keep
                     # the laser's original keyboard-local point attached
@@ -5653,19 +6583,34 @@ class OpenXrVulkanPresenter(
                     self._set_filament_screen_pose(target_center, target_rotation)
                     if index == 0:
                         self._apply_grip_screen_rotation(index)
-        if (
+        right_grip_owns_stick = (
             right_grip
-            and not left_grip
-            and getattr(self, "_grip_target_r", None) == "screen"
+            and self._grip_target_r in {"keyboard", "screen"}
+            and not (
+                left_grip
+                and self._grip_target_l == self._grip_target_r
+            )
+        )
+        if (
+            right_grip_owns_stick
+            and self._grip_target_r == "screen"
             and self._filament_screen is not None
         ):
             self._right_grip_screen_pointer_applied = True
             self._apply_screen_grip_stick(inputs[1], hits[1])
-        if right_grip and not left_grip and self._grip_target_r == "keyboard":
-            self._apply_keyboard_grip_stick(inputs[1])
         # Screen/keyboard panel transforms remain available during physical
         # ownership. Only OS mouse, touch and keyboard injection is suspended.
         if desktop_input_blocked:
+            self._desktop_ab_shortcut_suppressed = self._mouse_gesture_router.update(
+                pressed=self._controller_mouse_pressed(controller_inputs),
+                target_valid={},
+                cursor_uv={},
+                now=now,
+                move_cursor=lambda _uv: None,
+                send_mouse=self._send_controller_mouse_button,
+                physical_down=self._physical_mouse_button_down,
+                blocked=True,
+            )
             return
         resume_hand = self._pointer_resume_hand
         self._pointer_resume_hand = None
@@ -5675,7 +6620,21 @@ class OpenXrVulkanPresenter(
             and not self._hand_keyboard_hit(resume_hand)
             and float(inputs[resume_hand].get("trigger", 0.0) or 0.0) >= self._TRIGGER_PRESS_THRESHOLD
         )
-        if resume_mouse_click or any(state != "idle" for state in self._pointer_state.values()):
+        face_buttons_pressed = any(
+            self._shortcut_pressed(inputs[1], button)
+            for button in ("a_button", "b_button")
+        )
+        touch_was_active = any(state == "down" for state in self._touch_state.values())
+        if face_buttons_pressed:
+            self._cancel_touch_contacts()
+            if touch_was_active:
+                self._mouse_gesture_router.ignore_until_release(
+                    {"left_trigger", "right_trigger"},
+                    self._send_controller_mouse_button,
+                    self._physical_mouse_button_down,
+                )
+            touch_active = False
+        elif resume_mouse_click or self._mouse_gesture_router.active:
             # The takeover press uses the existing immediate mouse click/drag
             # path. Keep that gesture on mouse input until release so touch
             # injection cannot turn the same press into a second click.
@@ -5684,167 +6643,910 @@ class OpenXrVulkanPresenter(
                 self._touch_trig_prev[name] = float(hand.get("trigger", 0.0) or 0.0)
         else:
             touch_active = self._update_touch_contacts(inputs, hits)
-        for name, hand, hit, down_flag, up_flag in (
-            ("left", inputs[0], hits[0], _MOUSEEVENTF_RIGHTDOWN, _MOUSEEVENTF_RIGHTUP),
-            ("right", inputs[1], hits[1], _MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP),
-        ):
-            trigger = float(hand.get("trigger", 0.0) or 0.0)
-            state = self._pointer_state[name]
-            hand_index = 0 if name == "left" else 1
-            keyboard_hit = self._hand_keyboard_hit(hand_index)
-            if touch_active:
-                # Windows multi-touch is the preferred input. The OS pins the
-                # cursor to an active contact, so only move SetCursorPos for
-                # hover, and never fight a two-contact gesture (pinch/zoom/pan)
-                # with it.
+        if touch_active:
+            # A live touch contact owns the pointer until release. Don't let
+            # the fallback trigger path inject a second mouse gesture.
+            for name, hit in zip(("left", "right"), hits):
                 if (
-                    hand_index == self._pointer_control_hand
+                    self._pointer_control_hand == (0 if name == "left" else 1)
                     and hit is not None
-                    and not keyboard_hit
-                    and not (
-                        self._touch_state["left"] == "down"
-                        and self._touch_state["right"] == "down"
-                    )
+                    and not self._hand_keyboard_hit(0 if name == "left" else 1)
+                    and not (self._touch_state["left"] == "down" and self._touch_state["right"] == "down")
                 ):
                     _set_cursor_pos(*self._cursor_pixel_for_screen_uv(hit[0], hit[1]))
-                self._pointer_state[name] = "idle"
-                continue
-            if hit is None or keyboard_hit:
-                if state != "idle":
-                    _send_mouse_flags(up_flag)
-                self._pointer_state[name] = "idle"
-                continue
-            # Follow the last pressed controller's circle; another controller's
-            # hover must not move the desktop cursor away from that click.
-            if hand_index == self._pointer_control_hand or trigger >= 0.7 or state == "dragging":
-                _set_cursor_pos(*self._cursor_pixel_for_screen_uv(hit[0], hit[1]))
-            if state == "idle" and trigger >= 0.7:
-                _send_mouse_flags(down_flag)
-                _send_mouse_flags(up_flag)
-                self._pointer_press_time[name] = now
-                self._pointer_state[name] = "pressed"
-            elif state == "pressed":
-                if trigger <= 0.3:
-                    self._pointer_state[name] = "idle"
-                elif now - self._pointer_press_time[name] >= 0.35:
-                    _send_mouse_flags(down_flag)
-                    self._pointer_state[name] = "dragging"
-            elif state == "dragging":
-                if trigger <= 0.3:
-                    _send_mouse_flags(up_flag)
-                    self._pointer_state[name] = "idle"
 
-    def _open_settings_menu(self) -> None:
+        target_valid = {}
+        cursor_uv = {}
+        for source, hand_index in (
+            ("left_trigger", 0), ("right_trigger", 1), ("right_a", 1), ("right_b", 1),
+        ):
+            hit = hits[hand_index]
+            valid = hit is not None and not self._hand_keyboard_hit(hand_index)
+            target_valid[source] = valid
+            cursor_uv[source] = hit if valid else None
+        pressed = self._controller_mouse_pressed(controller_inputs)
+        calibration_mode = bool(self._controller_calibration_mode)
+        if calibration_mode:
+            pressed["right_a"] = False
+            pressed["right_b"] = False
+        ab_chord = bool(
+            self._shortcut_pressed(inputs[1], "a_button")
+            and self._shortcut_pressed(inputs[1], "b_button")
+        )
+        keyboard_claims = tuple(self._hand_keyboard_hit(hand) for hand in (0, 1))
+        ui_claims = tuple(
+            hand in blocked_hands or menu_claims[hand] or nav_claims[hand] or keyboard_claims[hand]
+            for hand in (0, 1)
+        )
+        blocked_sources = {
+            source
+            for source, hand in (
+                ("left_trigger", 0),
+                ("right_trigger", 1),
+                ("right_a", 1),
+                ("right_b", 1),
+            )
+            if ui_claims[hand] and self._mouse_gesture_router.held(source)
+        }
+        self._desktop_ab_shortcut_suppressed = self._mouse_gesture_router.update(
+            pressed=pressed,
+            target_valid=target_valid,
+            cursor_uv=cursor_uv,
+            now=now,
+            move_cursor=lambda uv: _set_cursor_pos(*self._cursor_pixel_for_screen_uv(*uv)),
+            send_mouse=self._send_controller_mouse_button,
+            physical_down=self._physical_mouse_button_down,
+            blocked_sources=blocked_sources,
+            ab_chord=ab_chord,
+            touch_active=touch_active,
+        )
+        if not self._mouse_gesture_router.active and not touch_active:
+            for hand_index, hit in enumerate(hits):
+                if (
+                    hit is not None
+                    and not self._hand_keyboard_hit(hand_index)
+                    and hand_index == self._pointer_control_hand
+                ):
+                    _set_cursor_pos(*self._cursor_pixel_for_screen_uv(hit[0], hit[1]))
+
+    def _controller_mouse_pressed(self, inputs) -> dict[str, bool]:
+        left, right = inputs
+        def trigger_active(hand, source):
+            value = float(hand.get("trigger", 0.0) or 0.0)
+            return value >= 0.7 or (
+                self._mouse_gesture_router.held(source)
+                and value > 0.3
+            )
+
+        return {
+            "left_trigger": trigger_active(left, "left_trigger"),
+            "right_trigger": trigger_active(right, "right_trigger"),
+            "right_a": CoreControllerShortcutsMixin._shortcut_pressed(right, "a_button"),
+            "right_b": CoreControllerShortcutsMixin._shortcut_pressed(right, "b_button"),
+        }
+
+    @staticmethod
+    def _send_controller_mouse_button(button: str, down: bool) -> None:
+        flags = {
+            ("left", True): _MOUSEEVENTF_LEFTDOWN,
+            ("left", False): _MOUSEEVENTF_LEFTUP,
+            ("right", True): _MOUSEEVENTF_RIGHTDOWN,
+            ("right", False): _MOUSEEVENTF_RIGHTUP,
+        }
+        _send_mouse_flags(flags[(button, down)])
+
+    @staticmethod
+    def _physical_mouse_button_down(button: str) -> bool:
+        return _physical_key_down(0x01 if button == "left" else 0x02)
+
+    def _open_settings_menu(self, hand: int = 1) -> None:
+        """Open the full menu above the revealed navigation rail."""
+        del hand
         self._cancel_touch_contacts()
         if self._head_position_w is None or self._head_model_matrix is None:
             return
         self._reset_settings_menu_grab()
         self._settings_menu_handle_until = 0.0
-        pose = self._settings_menu_matrix()
-        first_open = pose is None
-        if first_open:
-            pose = self._head_panel_view_matrix()
-            pose[:3, 3] -= pose[:3, 2] * 1.1 + pose[:3, 1] * 0.12
-        recalled = self._recall_tool_panel(pose, SETTINGS_MENU_WORLD_SIZE, prefer_below=False, first_open=first_open)
-        if first_open or recalled is not pose:
-            self._set_settings_menu_matrix(recalled)
+        self._navigation_open = True
+        self._settings_menu_world_size = SETTINGS_MENU_WORLD_SIZE
+        self._set_settings_menu_matrix(self._navigation_menu_pose())
         self._refresh_settings_menu_values()
         self._refresh_openxr_media_state(force=True)
+        # A held trigger on either hand predates this opening; it must be
+        # released before it can select a control or dismiss the new panel.
+        self._settings_menu_trigger_down = [
+            float(self._controller_input(hand).get("trigger", 0.0) or 0.0)
+            > SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
+            for hand in (0, 1)
+        ]
+        for hand in (0, 1):
+            self._settings_menu.reset_trigger_sample(hand)
         self._settings_menu.open()
 
     def _close_settings_menu(self) -> None:
         self._settings_menu.close()
-        self._persist_panel_layout()
 
     def _head_panel_view_matrix(self) -> np.ndarray:
-        head = self._head_model_matrix.copy()
-        head[:3, 3] = self._head_position_w
+        head = (
+            np.eye(4, dtype=np.float64)
+            if self._head_model_matrix is None
+            else np.asarray(self._head_model_matrix, dtype=np.float64).copy()
+        )
+        if self._head_position_w is not None:
+            head[:3, 3] = self._head_position_w
         return head
 
-    def _recall_tool_panel(self, pose, size, *, prefer_below: bool, first_open: bool = False):
-        frustum = view_rect(self._head_fovs)
-        if frustum is None or self._head_model_matrix is None or self._head_position_w is None:
-            return pose
-        head = self._head_panel_view_matrix()
+    def _set_default_keyboard_distance(self) -> None:
         screen = self._effective_filament_screen()
-        occluder = None
-        if screen is not None:
-            position, width, height, rotation = screen
-            screen_pose = euler_to_mat4(*(math.radians(value) for value in rotation)).astype(np.float64)
-            screen_pose[:3, 3] = position
-            occluder = panel_view_rect(head, screen_pose, (width, height))
-        return recall_panel(
-            head, frustum, pose, size, occluder=occluder, prefer_below=prefer_below, keep_visible=not first_open,
+        if screen is not None and self._head_position_w is not None:
+            anchor = self._screen_uv_to_world(0.5, -0.24)
+            self._keyboard_panel_distance = max(TOOL_PANEL_FIXED_DISTANCE_METERS, float(np.linalg.norm(
+                np.asarray(screen[0] if anchor is None else anchor) - self._head_position_w
+            )))
+        else:
+            self._keyboard_panel_distance = TOOL_PANEL_FIXED_DISTANCE_METERS
+
+    def _recall_keyboard_layout(self, *, force_head_facing: bool = False) -> None:
+        del force_head_facing
+        self._set_default_keyboard_distance()
+        self._update_default_tool_size(keyboard=True)
+        self._keyboard_rotation_offset[:] = 0.0
+        pose = self._screen_relative_tool_pose(keyboard=True)
+        self._set_keyboard_world_position(pose[:3, 3])
+        self._update_tool_size_at_distance(True, self._keyboard_panel_distance)
+        pose[:3, 3] = self._keyboard_world_position
+        if not self._keyboard_pose_fits_view(pose):
+            pose = self._head_view_tool_pose(keyboard=True)
+            self._set_keyboard_world_position(pose[:3, 3])
+            self._update_tool_size_at_distance(True, self._keyboard_panel_distance)
+        self._keyboard_world_rotation = None
+        self._keyboard_rotation_resolved_with_head = False
+        offset = np.zeros(2, dtype=np.float64)
+        self._keyboard_world_rotation = self._keyboard_facing_rotation(
+            pose[:3, 3], self._head_panel_view_matrix(), offset
+        )
+        self._keyboard_rotation_resolved_with_head = self._head_position_w is not None
+        self._keyboard_rotation_offset_used = offset.copy()
+        self._keyboard_keys = []
+
+    def _head_relative_tool_panel_pose(
+        self, vertical_offset: float, size: tuple[float, float]
+    ) -> np.ndarray:
+        """Build a fixed-radius pose in the current view's lower or upper area."""
+        head = self._head_panel_view_matrix()
+        vertical_offset = float(vertical_offset)
+        frustum = view_rect(self._head_fovs)
+        if frustum is not None:
+            min_offset = TOOL_PANEL_FIXED_DISTANCE_METERS * frustum[1] + float(size[1]) * 0.5
+            max_offset = TOOL_PANEL_FIXED_DISTANCE_METERS * frustum[3] - float(size[1]) * 0.5
+            if min_offset <= max_offset:
+                vertical_offset = max(min_offset, min(max_offset, vertical_offset))
+        vertical_offset = max(
+            -0.9 * TOOL_PANEL_FIXED_DISTANCE_METERS,
+            min(0.9 * TOOL_PANEL_FIXED_DISTANCE_METERS, vertical_offset),
+        )
+        forward_offset = -math.sqrt(
+            max(0.0, TOOL_PANEL_FIXED_DISTANCE_METERS**2 - vertical_offset**2)
+        )
+        position = head[:3, 3] + head[:3, :3] @ np.asarray(
+            (0.0, vertical_offset, forward_offset), dtype=np.float64
+        )
+        pose = np.eye(4, dtype=np.float64)
+        pose[:3, :3] = self._keyboard_facing_rotation(
+            position, head, np.zeros(2, dtype=np.float64)
+        )[:3, :3]
+        pose[:3, 3] = position
+        return pose
+
+    def _toggle_navigation_menu(self) -> bool:
+        """Show or hide the menu, anchoring it to the current view on show."""
+        if self._navigation_open:
+            self._navigation_open = False
+            self._navigation_hover = ()
+            self._navigation_trigger_down = [False, False]
+            self._navigation_wait_for_release = False
+            if self._settings_menu.visible:
+                self._close_settings_menu()
+            return False
+        self._navigation_pose_world = None
+        self._navigation_open = True
+        self._navigation_hover = ()
+        self._navigation_trigger_down = [False, False]
+        self._navigation_wait_for_release = False
+        self._navigation_panel_pose(NAVIGATION_WORLD_SIZE)
+        return True
+
+    def _navigation_panel_pose(self, size: tuple[float, float]) -> np.ndarray:
+        """Place the rail once on the current heading's lower orbit.
+
+        Meta XR spatial UI guidance favors a stable world panel rather than a
+        continuously billboarded head-locked surface. The panel faces the head
+        on reveal only, then keeps both its position and orientation fixed.
+        """
+        del size
+        if self._navigation_pose_world is not None:
+            return self._navigation_pose_world.copy()
+        head = self._head_panel_view_matrix()
+        head_position = np.asarray(head[:3, 3], dtype=np.float64)
+        world_up = np.asarray((0.0, 1.0, 0.0), dtype=np.float64)
+        right_axis = np.asarray(head[:3, 0], dtype=np.float64)
+        forward = np.cross(world_up, right_axis)
+        forward[1] = 0.0
+        length = float(np.linalg.norm(forward))
+        if length <= 1e-6:
+            forward = -np.asarray(head[:3, 2], dtype=np.float64)
+            forward[1] = 0.0
+            length = float(np.linalg.norm(forward))
+        if length <= 1e-6:
+            forward = np.asarray((0.0, 0.0, -1.0), dtype=np.float64)
+            length = 1.0
+        forward /= length
+        position = head_position + forward * _NAVIGATION_HORIZONTAL_RADIUS_METERS
+        position[1] = head_position[1] - _NAVIGATION_DROP_METERS
+        pose = np.eye(4, dtype=np.float64)
+        pose[:3, :3] = self._keyboard_facing_rotation(
+            position, head, np.zeros(2, dtype=np.float64)
+        )[:3, :3]
+        pose[:3, 3] = position
+        self._navigation_pose_world = pose.copy()
+        return pose
+
+    def _navigation_menu_pose(self) -> np.ndarray:
+        """Anchor the full settings menu just above the navigation rail."""
+        navigation = self._navigation_panel_pose(NAVIGATION_WORLD_SIZE)
+        menu_height = float(self._settings_menu_world_size[1])
+        offset = float(NAVIGATION_WORLD_SIZE[1]) * 0.5 + _NAVIGATION_MENU_GAP + menu_height * 0.5
+        position = navigation[:3, 3] + navigation[:3, 1] * offset
+        pose = np.eye(4, dtype=np.float64)
+        pose[:3, :3] = self._keyboard_facing_rotation(
+            position, self._head_panel_view_matrix(), np.zeros(2, dtype=np.float64)
+        )[:3, :3]
+        pose[:3, 3] = position
+        return pose
+
+    def _navigation_ray_hit(
+        self, hand: int
+    ) -> tuple[float, float, float] | None:
+        """Return panel UV and reach for the visible navigation rail."""
+        if (
+            not self._navigation_open
+            or self._head_position_w is None
+            or self._head_model_matrix is None
+        ):
+            return None
+        origin, direction = self._controller_interaction_ray(hand, snap_to_screen=False)
+        if origin is None or direction is None:
+            return None
+        size = NAVIGATION_WORLD_SIZE
+        pose = self._navigation_panel_pose(size)
+        local = self._keyboard_ray_local(origin, direction, pose)
+        if local is None:
+            return None
+        reach, x, y = local
+        if abs(x) > size[0] * 0.5 or abs(y) > size[1] * 0.5:
+            return None
+        if self._screen_blocks_ray_before(origin, direction, reach) or self._keyboard_blocks_ray_before(
+            origin, direction, reach
+        ):
+            return None
+        u = x / size[0] + 0.5
+        v = y / size[1] + 0.5
+        return u, v, reach
+
+    def _navigation_claims_hand(self, hand: int) -> bool:
+        """Return whether this hand's ray lands on the navigation panel."""
+        return self._navigation_ray_hit(hand) is not None
+
+    def _navigation_cursor_matrix(self, u: float, v: float) -> np.ndarray:
+        """Place the standard circular cursor on the navigation panel."""
+        pose = self._navigation_panel_pose(NAVIGATION_WORLD_SIZE)
+        pose[:3, 3] += pose[:3, :3] @ np.asarray(
+            (
+                (float(u) - 0.5) * NAVIGATION_WORLD_SIZE[0],
+                (float(v) - 0.5) * NAVIGATION_WORLD_SIZE[1],
+                0.006,
+            ),
+            dtype=np.float64,
+        )
+        return pose
+
+    def _screen_curve_steps(self) -> tuple[tuple[str, float], ...]:
+        """Return the navigation curvature cycle, including Custom when active."""
+        steps: list[tuple[str, float]] = [
+            ("flat", 0.0),
+            ("subtle", math.radians(20.0)),
+            ("medium", math.radians(30.0)),
+            ("deep", 0.72),
+        ]
+        if self._screen_curve_custom_enabled:
+            custom_angle = max(
+                0.0, min(float(self._screen_curve_custom_angle), math.pi / 2.0)
+            )
+            steps.append(("custom", custom_angle))
+        return tuple(steps)
+
+    def _screen_curve_step_index(self, steps: tuple[tuple[str, float], ...]) -> int:
+        if self._screen_curve_custom:
+            for index, (name, _angle) in enumerate(steps):
+                if name == "custom":
+                    return index
+        angle = float(self._screen_curve_half_angle) if self._screen_curved else 0.0
+        preset_count = min(4, len(steps))
+        return min(
+            range(preset_count),
+            key=lambda index: abs(angle - steps[index][1]),
         )
 
-    def _recall_keyboard_layout(self) -> None:
-        pose = self._keyboard_pose_mat4()
-        recalled = self._recall_tool_panel(pose, (self._keyboard_width, self._keyboard_height), prefer_below=True)
-        if recalled is not pose:
-            self._keyboard_rotation_offset[:] = 0.0
-        self._set_keyboard_world_position(recalled[:3, 3])
+    def _navigation_button_states(self) -> tuple[tuple[tuple[int, ...], ...], str]:
+        """Return active toggle visuals and the localized hover tooltip."""
+        cropped = self._screen_crop_enabled and any(self._screen_crop_sides())
+        depth = self._controller_callback_depth_strength()
+        if depth is None:
+            depth = float(self._settings_menu_values.get("depth_strength", 0.5))
+        seat_navigation = self._room_seat_navigation_available()
+        states = (
+            (CROP_BUTTON, cropped),
+            (KEYBOARD_BUTTON, self._keyboard_visible),
+            (SEAT_BUTTON, seat_navigation),
+            (PASSTHROUGH_BUTTON, self._passthrough_backdrop),
+            (SOFT_EDGE_BUTTON, self._screen_edge_softening),
+            (GLOW_BUTTON, self._filament_glow_mode != "off"),
+            (DEPTH_BUTTON, depth > 0.0),
+            (CURVED_SCREEN_BUTTON, self._screen_curved),
+            (SETTINGS_BUTTON, self._settings_menu.visible),
+        )
+        names = {
+            CROP_BUTTON: ("裁切", "Crop"),
+            KEYBOARD_BUTTON: ("键盘", "Keyboard"),
+            SEAT_BUTTON: (
+                ("座位", "Seat") if seat_navigation else ("屏幕预设", "Screen preset")
+            ),
+            PASSTHROUGH_BUTTON: ("VD 绿幕透视", "VD passthrough"),
+            SOFT_EDGE_BUTTON: ("边缘柔化", "Soft edges"),
+            GLOW_BUTTON: ("光效", "Lighting"),
+            DEPTH_BUTTON: ("立体强度", "3D strength"),
+            CURVED_SCREEN_BUTTON: ("曲面屏幕", "Curved screen"),
+            SETTINGS_BUTTON: ("设置", "Settings"),
+        }
+        tooltip = ""
+        hover = self._navigation_hover
+        if hover in names:
+            lang = 0 if self._overlay_language().upper() == "CN" else 1
+            status = ("开启", "On") if dict(states)[hover] else ("关闭", "Off")
+            if hover == CROP_BUTTON:
+                status = ("已裁切", "Cropped") if cropped else ("原始画面", "Original")
+            elif hover == SEAT_BUTTON:
+                if seat_navigation:
+                    seat_name = self._seat_display_name(self._filament_view_pose_index, lang)
+                    status = (seat_name, seat_name)
+                else:
+                    preset_index = int(self._shortcut_screen_preset_index) % max(
+                        1, len(self._shortcut_screen_presets)
+                    )
+                    preset_name = (
+                        self._shortcut_screen_presets[preset_index][0]
+                        if self._shortcut_screen_presets
+                        else ""
+                    )
+                    status = (preset_name, preset_name)
+            elif hover == GLOW_BUTTON:
+                status = {
+                    "surround": ("环绕光", "Surround"),
+                    "glow": ("发光", "Glow"),
+                    "veil": ("光幕", "Veil"),
+                }.get(self._filament_glow_mode, status)
+            elif hover == CURVED_SCREEN_BUTTON:
+                steps = self._screen_curve_steps()
+                index = self._screen_curve_step_index(steps)
+                name, angle = steps[index]
+                if name == "custom":
+                    status = (
+                        f"自定义 {math.degrees(angle):.0f}°",
+                        f"Custom {math.degrees(angle):.0f}°",
+                    )
+                else:
+                    status = (
+                        ("平面", "轻度", "中度", "深度")[index],
+                        ("Flat", "Subtle", "Medium", "Deep")[index],
+                    )
+            elif hover == DEPTH_BUTTON:
+                status = (f"{depth:.2f}", f"{depth:.2f}")
+            tooltip = f"{names[hover][lang]} · {status[lang]}"
+        return tuple(key for key, enabled in states if enabled), tooltip
 
-    def _load_panel_layout(self) -> None:
-        self._panel_layout_last_saved = {}
-        states = self.config.filament_screen_states
-        state = states.get(_PANEL_LAYOUT_STATE_KEY) if isinstance(states, dict) else None
-        if not isinstance(state, dict):
+    def _navigation_bar_spec(self) -> tuple | None:
+        """Return the highest-priority navigation rail when visible."""
+        if (
+            not self._navigation_open
+            or
+            self._head_position_w is None
+            or self._head_model_matrix is None
+            or self._controller_input_disabled
+            or self._tool_quads_dead
+            or self._tool_quads_disabled()
+            or _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
+        ):
+            return None
+        active, tooltip = self._navigation_button_states()
+        rgba = navigation_bar_rgba(self._navigation_hover, active, tooltip)
+        size = NAVIGATION_WORLD_SIZE
+        if rgba.shape[1] != NAVIGATION_TEXTURE_SIZE[0] or rgba.shape[0] != NAVIGATION_TEXTURE_SIZE[1]:
+            raise ValueError("navigation rail texture size changed without updating its swapchain")
+        position, quaternion = self._overlay_pose_from_matrix(self._navigation_panel_pose(size))
+        return _NAVIGATION_QUAD_KEY, rgba, position, size, quaternion
+
+    def _activate_navigation_button(self, handle: tuple[int, ...], hand: int) -> None:
+        """Apply one navigation-rail action without involving the screen panel."""
+        if handle == CROP_BUTTON:
+            self._begin_crop_editing()
+        elif handle == KEYBOARD_BUTTON:
+            self._dispatch_controller_shortcut("toggle_keyboard")
+        elif handle == SEAT_BUTTON:
+            self._activate_seat_or_screen_preset()
+        elif handle == PASSTHROUGH_BUTTON:
+            self._dispatch_controller_shortcut("toggle_passthrough")
+        elif handle == SOFT_EDGE_BUTTON:
+            self._set_screen_edge_softening(not self._screen_edge_softening)
+        elif handle == GLOW_BUTTON and self._filament_glow_environment_enabled:
+            self._cycle_filament_glow_mode()
+        elif handle == DEPTH_BUTTON:
+            current = self._controller_callback_depth_strength()
+            if current is None:
+                current = float(self._settings_menu_values.get("depth_strength", 0.5))
+            levels = (0.0, 0.25, 0.5, 0.75, 1.0)
+            target = next((level for level in levels if level > current + 1e-5), 0.0)
+            self._dispatch_controller_shortcut(
+                "set_runtime_setting", name="depth_strength", value=target, persist=True
+            )
+            self._settings_menu_values["depth_strength"] = target
+            self._tool_overlay_depth_strength = target
+            self._tool_overlay_depth_strength_pending = target
+            self._settings_menu.mark_dirty()
+        elif handle == CURVED_SCREEN_BUTTON:
+            steps = self._screen_curve_steps()
+            index = self._screen_curve_step_index(steps)
+            name, angle = steps[(index + 1) % len(steps)]
+            if angle and not self._settings_menu_allow_curve:
+                name, angle = "flat", 0.0
+                self._screen_curve_custom_enabled = False
+            self._screen_curve_custom = name == "custom"
+            if self._screen_curve_custom:
+                self._screen_curve_custom_angle = angle
+            self._screen_curve_half_angle = angle
+            self._screen_curved = angle > 0.0
+            self._settings_menu.screen_curve_custom = self._screen_curve_custom
+            self._settings_menu_values["screen:curve_custom"] = (
+                self._screen_curve_custom
+            )
+            self._settings_menu_values["screen:curve_custom_enabled"] = (
+                self._screen_curve_custom_enabled
+            )
+            self._settings_menu_values["screen:curve_half_angle"] = angle
+            self._settings_menu_values["screen:curve_half_angle_deg"] = math.degrees(
+                angle
+            )
+            self._settings_menu_values["screen:curve"] = self._screen_curved
+            self._persist_screen_state(force=True)
+            self._settings_menu.mark_dirty()
+        elif handle == SETTINGS_BUTTON:
+            if self._settings_menu.visible:
+                self._close_settings_menu()
+            else:
+                self._open_settings_menu(hand)
+        self._refresh_settings_menu_values()
+
+    def _handle_navigation_bar_input(self) -> bool:
+        """Activate one of the visible navigation menu targets."""
+        if (
+            not self._navigation_open
+            or
+            self._controller_input_disabled
+            or self._tool_quads_dead
+            or self._tool_quads_disabled()
+            or _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
+        ):
+            self._navigation_hover = ()
+            return False
+        inputs = (self._controller_input(0), self._controller_input(1))
+        triggers = tuple(float(hand.get("trigger", 0.0) or 0.0) for hand in inputs)
+        if self._navigation_wait_for_release:
+            if all(value <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD for value in triggers):
+                self._navigation_wait_for_release = False
+            return True
+
+        best: tuple[float, int, tuple[int, ...], float, float] | None = None
+        for hand in (0, 1):
+            if self._menu_claims_hand(hand):
+                continue
+            hit = self._navigation_ray_hit(hand)
+            if hit is None:
+                continue
+            u, v, reach = hit
+            key = navigation_button_at(u, v)
+            if not key:
+                continue
+            if best is None or reach < best[0]:
+                best = (reach, hand, key, u, v)
+        if best is None:
+            for hand in (0, 1):
+                self._navigation_trigger_down[hand] = False
+            self._navigation_hover = ()
+            return False
+
+        _reach, hand, key, _u, _v = best
+        self._navigation_hover = key
+        was_down = self._navigation_trigger_down[hand]
+        down = triggers[hand] > (
+            SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
+            if was_down
+            else SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD
+        )
+        self._navigation_trigger_down[hand] = down
+        if down and not was_down:
+            self._navigation_wait_for_release = True
+            self._settings_menu.reset_trigger_sample(hand)
+            self._activate_navigation_button(key, hand)
+            self._pulse_haptic("/user/hand/left" if hand == 0 else "/user/hand/right")
+            return True
+        return False
+
+    def _update_default_tool_size(self, *, keyboard: bool) -> None:
+        """Choose a world size from the headset FOV at the screen's distance."""
+        if keyboard:
+            self._update_tool_size_at_distance(True, getattr(self, '_keyboard_panel_distance', TOOL_PANEL_FIXED_DISTANCE_METERS))
             return
+        screen = self._effective_filament_screen()
+        head = self._head_position_w
+        fov = view_rect(self._head_fovs)
+        horizontal_span = fov[2] - fov[0] if fov is not None else 2.0
+        fraction = 0.512 if keyboard else 0.32
+        if screen is None or head is None:
+            distance = TOOL_PANEL_FIXED_DISTANCE_METERS
+        else:
+            use_view_layout = self._screen_needs_view_panel_layout()
+            if use_view_layout:
+                distance = TOOL_PANEL_FIXED_DISTANCE_METERS
+            else:
+                anchor = self._screen_uv_to_world(0.5 if keyboard else 1.0, -0.24 if keyboard else 0.5)
+                anchor = np.asarray(screen[0] if anchor is None else anchor, dtype=np.float64)
+                distance = max(0.3, float(np.linalg.norm(anchor - np.asarray(head, dtype=np.float64))))
+        self._update_tool_size_at_distance(keyboard, distance)
+        if screen is not None and head is not None:
+            # Off-axis panels sit farther away than their screen anchor. Solve
+            # against their actual centre so both retain the requested angle.
+            for _ in range(32):
+                position = self._screen_relative_tool_pose(keyboard=keyboard)[:3, 3]
+                distance = float(np.linalg.norm(position - np.asarray(head, dtype=np.float64)))
+                width = max(0.35, distance * horizontal_span * fraction)
+                self._update_tool_size_at_distance(keyboard, distance)
 
-        def vector(data, key, length):
-            result = np.asarray(data[key], dtype=np.float64)
-            if result.shape != (length,) or not np.isfinite(result).all():
-                raise ValueError(key)
-            return result
-
-        try:
-            keyboard = state["keyboard"]
-            position = vector(keyboard, "position", 3)
-            rotation = vector(keyboard, "rotation_offset", 2)
-            width = float(keyboard["width"])
-            if not math.isfinite(width) or not 0.3 <= width <= 4.0:
-                raise ValueError("keyboard width")
-            self._keyboard_world_position = position
-            self._keyboard_rotation_offset = rotation
+    def _update_tool_size_at_distance(self, keyboard: bool, distance: float) -> None:
+        frustum = view_rect(self._head_fovs)
+        horizontal_span = frustum[2] - frustum[0] if frustum is not None else 2.0
+        fraction = 0.512 if keyboard else 0.32
+        width = max(0.35, max(0.3, float(distance)) * horizontal_span * fraction)
+        if keyboard:
+            if self._head_position_w is not None:
+                head = self._head_panel_view_matrix()
+                position = self._keyboard_world_position
+                if position is None:
+                    position = self._head_view_tool_pose(keyboard=True)[:3, 3]
+                radial = np.asarray(position) - head[:3, 3]
+                radius = float(np.linalg.norm(radial))
+                if radius > 1e-6:
+                    position = head[:3, 3] + radial * (max(0.3, float(distance)) / radius)
+                    pose = self._keyboard_facing_rotation(position, head, np.zeros(2))
+                    pose[:3, 3] = position
+                    # Fit the projected bounds: a tilted keyboard's nearer
+                    # edge is wider in view than its centre-distance estimate.
+                    low, high = 0.0, width * 2.0
+                    for _ in range(24):
+                        candidate = (low + high) * 0.5
+                        rect = panel_view_rect(head, pose, (candidate, candidate * _KB_TEX_H / _KB_TEX_W))
+                        if rect is None or rect[2] - rect[0] > horizontal_span * fraction:
+                            high = candidate
+                        else:
+                            low = candidate
+                    width = (low + high) * 0.5
+            if not math.isclose(self._keyboard_width, width, rel_tol=1e-6):
+                self._keyboard_keys = []
             self._keyboard_width = width
             self._keyboard_height = width * _KB_TEX_H / float(_KB_TEX_W)
-        except (KeyError, TypeError, ValueError, OverflowError):
-            pass
-        try:
-            menu = state["menu"]
-            position = vector(menu, "position", 3)
-            quaternion = vector(menu, "quaternion", 4)
-            norm = float(np.linalg.norm(quaternion))
-            if not math.isfinite(norm) or norm < 1e-6:
-                raise ValueError("menu quaternion")
-            self._settings_menu_pose = tuple(map(float, position)), tuple(map(float, quaternion / norm))
-        except (KeyError, TypeError, ValueError, OverflowError):
-            pass
-        self._panel_layout_last_saved = self._panel_layout_payload()
+        else:
+            self._settings_menu_world_size = (width, width * SETTINGS_MENU_WORLD_SIZE[1] / SETTINGS_MENU_WORLD_SIZE[0])
+
+    def _default_settings_menu_pose(self) -> np.ndarray:
+        return self._screen_relative_tool_pose(keyboard=False)
+
+    def _screen_needs_view_panel_layout(self) -> bool:
+        """Use head-view anchors when a large screen occupies most of the FOV."""
+        screen = self._effective_filament_screen()
+        if screen is None or self._head_position_w is None or self._head_model_matrix is None:
+            return False
+        view = view_rect(self._head_fovs)
+        if view is None:
+            return False
+        head = self._head_panel_view_matrix()
+        pose = self._filament_screen_pose_mat4()
+        rect = panel_view_rect(head, pose, (screen[1], screen[2]))
+        if rect is None:
+            return False
+        view_width, view_height = view[2] - view[0], view[3] - view[1]
+        screen_width, screen_height = rect[2] - rect[0], rect[3] - rect[1]
+        return (
+            screen_width >= view_width * 0.68
+            or screen_height >= view_height * 0.78
+            or rect[0] <= view[0] and rect[2] >= view[2]
+            or rect[1] <= view[1] and rect[3] >= view[3]
+        )
+
+    def _head_view_tool_pose(self, *, keyboard: bool) -> np.ndarray:
+        """Place a visible keyboard below or settings panel right of the view centre."""
+        head = self._head_panel_view_matrix()
+        view = view_rect(self._head_fovs) or (-0.9, -0.8, 0.9, 0.8)
+        view_width, view_height = view[2] - view[0], view[3] - view[1]
+        horizontal = 0.5 * (view[0] + view[2]) + (0.30 * view_width if not keyboard else 0.0)
+        vertical = view[1] + 0.34 * view_height if keyboard else 0.5 * (view[1] + view[3])
+        direction = head[:3, :3] @ np.asarray((horizontal, vertical, -1.0), dtype=np.float64)
+        direction /= max(float(np.linalg.norm(direction)), 1e-9)
+        position = head[:3, 3] + direction * TOOL_PANEL_FIXED_DISTANCE_METERS
+        pose = np.eye(4, dtype=np.float64)
+        pose[:3, :3] = self._keyboard_facing_rotation(position, head, np.zeros(2))[:3, :3]
+        pose[:3, 3] = position
+        if not keyboard:
+            size = self._settings_menu_world_size
+            for _ in range(8):
+                rect = panel_view_rect(head, pose, size)
+                if rect is None:
+                    break
+                depth = max(0.1, -float((pose[:3, 3] - head[:3, 3]) @ head[:3, 2]))
+                shift = 0.0
+                if rect[2] > view[2] - 0.025:
+                    shift = -(rect[2] - view[2] + 0.025) * depth
+                elif rect[0] < view[0] + 0.025:
+                    shift = (view[0] - rect[0] + 0.025) * depth
+                if abs(shift) < 1e-4:
+                    break
+                local = head[:3, :3].T @ (position - head[:3, 3])
+                local[0] += shift
+                remaining = TOOL_PANEL_FIXED_DISTANCE_METERS**2 - float(np.dot(local[:2], local[:2]))
+                if remaining <= 0.0:
+                    break
+                local[2] = -math.sqrt(remaining)
+                position = head[:3, 3] + head[:3, :3] @ local
+                pose[:3, 3] = position
+                pose[:3, :3] = self._keyboard_facing_rotation(position, head, np.zeros(2))[:3, :3]
+        return pose
+
+    def _screen_relative_tool_pose(self, *, keyboard: bool) -> np.ndarray:
+        """Place a tool next to the current screen and face it toward the head."""
+        if keyboard and self._screen_needs_view_panel_layout():
+            pose = self._head_view_tool_pose(keyboard=True)
+            if self._head_position_w is not None:
+                head = np.asarray(self._head_position_w)
+                radial = pose[:3, 3] - head
+                pose[:3, 3] = head + radial * (getattr(self, '_keyboard_panel_distance', TOOL_PANEL_FIXED_DISTANCE_METERS) / np.linalg.norm(radial))
+            return pose
+        if self._screen_needs_view_panel_layout():
+            return self._head_view_tool_pose(keyboard=keyboard)
+        screen = self._effective_filament_screen()
+        if screen is None:
+            return self._head_relative_tool_panel_pose(
+                -0.22 if keyboard else 0.0,
+                (self._keyboard_width, self._keyboard_height) if keyboard else self._settings_menu_world_size,
+            )
+        _, width, height, rotation = screen
+        basis = euler_to_mat4(*(math.radians(value) for value in rotation))[:3, :3]
+        if keyboard:
+            # The navigation centres sit at v=-0.24. Leave a small visible gap
+            # below their circular targets before the keyboard's top edge.
+            anchor = self._screen_uv_to_world(0.5, -0.24)
+            offset = -basis[:, 1] * (height * 0.10 + self._keyboard_height * 0.5 + 0.10)
+        else:
+            anchor = self._screen_uv_to_world(1.0, 0.5)
+            offset = basis[:, 0] * (self._settings_menu_world_size[0] * 0.5 + 0.08)
+        if anchor is None:
+            anchor = np.asarray(screen[0], dtype=np.float64) + basis[:, 0] * (0.0 if keyboard else width * 0.5)
+        position = np.asarray(anchor, dtype=np.float64) + offset
+        if not keyboard and self._head_position_w is not None:
+            # Right-of-screen placement must not inherit the screen's tilt or
+            # height; the settings panel opens upright at the user's eye level.
+            position[1] = float(self._head_position_w[1])
+        head = self._head_panel_view_matrix()
+        pose = np.eye(4, dtype=np.float64)
+        pose[:3, :3] = self._keyboard_facing_rotation(position, head, np.zeros(2))[:3, :3]
+        pose[:3, 3] = position
+        if not keyboard and self._head_position_w is not None:
+            screen_pose = self._filament_screen_pose_mat4()
+            screen_rect = panel_view_rect(head, screen_pose, (width, height))
+            # Compare from the eye, because a panel placed beside a plane in
+            # world space can still project over it when facing the user.
+            for _ in range(24):
+                menu_rect = panel_view_rect(head, pose, self._settings_menu_world_size)
+                if screen_rect is None or menu_rect is None or menu_rect[0] >= screen_rect[2] + 0.025:
+                    break
+                position += basis[:, 0] * max(0.05, self._settings_menu_world_size[0] * 0.15)
+                position[1] = float(self._head_position_w[1])
+                pose[:3, :3] = self._keyboard_facing_rotation(position, head, np.zeros(2))[:3, :3]
+                pose[:3, 3] = position
+        return pose
+
+    def _tool_panel_pose_visible(self, pose: np.ndarray, size: tuple[float, float]) -> bool:
+        head = self._head_panel_view_matrix()
+        view = view_rect(self._head_fovs)
+        rect = panel_view_rect(head, pose, size)
+        if view is None or rect is None:
+            return True
+        panel_area = max(1e-9, (rect[2] - rect[0]) * (rect[3] - rect[1]))
+        visible_area = max(0.0, min(rect[2], view[2]) - max(rect[0], view[0])) * max(
+            0.0, min(rect[3], view[3]) - max(rect[1], view[1])
+        )
+        return visible_area / panel_area >= 0.55
+
+    def _keyboard_pose_fits_view(self, pose: np.ndarray) -> bool:
+        view = view_rect(self._head_fovs)
+        if view is None:
+            return True
+        rect = panel_view_rect(self._head_panel_view_matrix(), pose, (self._keyboard_width, self._keyboard_height))
+        return rect is not None and view[0] <= rect[0] and view[1] <= rect[1] and rect[2] <= view[2] and rect[3] <= view[3]
+
+    def _recall_visible_tool_panels(self) -> None:
+        if self._head_position_w is None or self._head_model_matrix is None:
+            return
+        menu_restored, keyboard_restored = self._restore_seat_fixed_panels()
+        if self._settings_menu.visible:
+            if not menu_restored:
+                if not self._restore_panel_layout("menu"):
+                    self._update_default_tool_size(keyboard=False)
+                    self._set_settings_menu_matrix(self._default_settings_menu_pose())
+            self._reset_settings_menu_grab()
+        if self._keyboard_visible:
+            if not keyboard_restored:
+                self._set_default_keyboard_distance()
+                self._panel_restored.discard("keyboard")
+                if not self._restore_panel_layout("keyboard"):
+                    self._recall_keyboard_layout(force_head_facing=True)
+        self._tool_panels_recall_pending = False
+
+    def _reset_all_panel_positions(self) -> None:
+        """Restore default screen and tool-panel positions without resizing."""
+        self._saved_panel_layout = {}
+        self._panel_user_placed = set()
+        self._panel_restored = set()
+        states = getattr(self.config, "filament_screen_states", None)
+        if isinstance(states, dict):
+            states.pop(_PANEL_LAYOUT_STATE_KEY, None)
+        if callable(self._on_controller_shortcut):
+            self._on_controller_shortcut("reset_openxr_screen_state", environment=_PANEL_LAYOUT_STATE_KEY)
+        if self._environment_screen_position_locked():
+            self._restore_room_locked_screen_pose()
+        elif self._filament_screen is not None:
+            default = self._filament_screen_initial or self._filament_screen
+            default = self._screen_pose_in_front_of_head(default)
+            _old_position, width, height, _old_rotation = self._filament_screen
+            self._filament_screen = (
+                default[0], width, height, default[3],
+            )
+            self._persist_screen_state(force=True)
+        if self._head_position_w is not None and self._head_model_matrix is not None:
+            self._recall_keyboard_layout(force_head_facing=True)
+            self._update_default_tool_size(keyboard=False)
+            menu_pose = self._default_settings_menu_pose()
+            self._set_settings_menu_matrix(menu_pose)
+        self._tool_panels_recall_pending = False
+        self._seat_fixed_panel_relative = None
+        self._reset_settings_menu_grab()
+        self._window_handle_grab = None
+        self._window_handles_wait_for_release = True
+        self._settings_menu_grip_down = [
+            float(self._controller_input(hand).get("grip", 0.0) or 0.0) > 0.5
+            for hand in (0, 1)
+        ]
+        self._clear_screen_window_handles()
+        self._preset_name_overlay = "Panel Positions Reset"
+        self._preset_osd_show_t = time.perf_counter()
+
+    def _load_panel_layout(self) -> None:
+        if self._panel_layout_migrated:
+            return
+        self._panel_layout_migrated = True
+        states = self.config.filament_screen_states
+        entry = states.get(_PANEL_LAYOUT_STATE_KEY, {}) if isinstance(states, dict) else {}
+        self._saved_panel_layout = dict(entry) if isinstance(entry, dict) and entry.get("version") == 1 else {}
+        self._panel_user_placed = set()
+        self._panel_restored = set()
+        if isinstance(states, dict) and _PANEL_LAYOUT_STATE_KEY in states and not self._saved_panel_layout:
+            remaining = dict(states)
+            remaining.pop(_PANEL_LAYOUT_STATE_KEY, None)
+            self.config = replace(self.config, filament_screen_states=remaining)
+            if callable(self._on_controller_shortcut):
+                self._on_controller_shortcut(
+                    "reset_openxr_screen_state", environment=_PANEL_LAYOUT_STATE_KEY
+                )
+        self._keyboard_world_position = None
+        self._keyboard_world_rotation = None
+        self._keyboard_rotation_offset[:] = 0.0
+        self._keyboard_rotation_resolved_with_head = False
+        self._keyboard_width = KEYBOARD_FIXED_WIDTH_METERS
+        self._keyboard_height = self._keyboard_width * _KB_TEX_H / float(_KB_TEX_W)
+        self._settings_menu_pose = None
 
     def _panel_layout_payload(self) -> dict:
-        state = {}
-        if self._keyboard_world_position is not None:
-            state["keyboard"] = {
-                "position": self._keyboard_world_position.tolist(),
-                "width": float(self._keyboard_width),
-                "rotation_offset": self._keyboard_rotation_offset.tolist(),
-            }
-        if self._settings_menu_pose is not None:
-            position, quaternion = self._settings_menu_pose
-            state["menu"] = {"position": list(position), "quaternion": list(quaternion)}
-        return state
+        return dict(self._saved_panel_layout)
 
-    def _persist_panel_layout(self) -> None:
-        if not callable(self._on_controller_shortcut):
+    def _persist_panel_layout(self, panel: str | None = None) -> None:
+        if panel not in {"keyboard", "menu"} or self._head_position_w is None or self._head_model_matrix is None:
             return
-        state = self._panel_layout_payload()
-        if state and state != self._panel_layout_last_saved and self._on_controller_shortcut(
-            "persist_openxr_screen_state", environment=_PANEL_LAYOUT_STATE_KEY, state=state,
-        ):
-            self._panel_layout_last_saved = state
-            if isinstance(self.config.filament_screen_states, dict):
-                self.config.filament_screen_states[_PANEL_LAYOUT_STATE_KEY] = state
+        pose = self._keyboard_pose_mat4() if panel == "keyboard" else self._settings_menu_matrix()
+        if pose is None:
+            return
+        relative = np.linalg.inv(self._head_panel_view_matrix()) @ pose
+        self._saved_panel_layout["version"] = 1
+        self._saved_panel_layout[panel] = {
+            "position": [float(value) for value in relative[:3, 3]],
+            "rotation": [float(value) for value in _mat3_to_quat_xyzw(relative[:3, :3])],
+        }
+        self._panel_user_placed.add(panel)
+        self._panel_restored.add(panel)
+        states = getattr(self.config, "filament_screen_states", None)
+        if isinstance(states, dict):
+            states[_PANEL_LAYOUT_STATE_KEY] = self._panel_layout_payload()
+        if callable(self._on_controller_shortcut):
+            self._on_controller_shortcut(
+                "persist_openxr_screen_state", environment=_PANEL_LAYOUT_STATE_KEY, state=self._panel_layout_payload()
+            )
+
+    def _restore_panel_layout(self, panel: str) -> bool:
+        if panel in self._panel_user_placed and panel in self._panel_restored:
+            if panel == "keyboard" and self._keyboard_world_position is not None:
+                self._set_keyboard_world_position(self._keyboard_world_position)
+            if panel == "menu" and self._settings_menu_pose is not None:
+                # Keep the saved pose and angular size on the same distance
+                # basis; the main screen may be many metres farther away.
+                pose = self._settings_menu_matrix()
+                distance = float(np.linalg.norm(pose[:3, 3] - self._head_panel_view_matrix()[:3, 3]))
+                self._update_tool_size_at_distance(False, distance)
+            return (self._keyboard_world_position is not None if panel == "keyboard" else self._settings_menu_pose is not None)
+        data = self._saved_panel_layout.get(panel)
+        if not isinstance(data, dict):
+            return False
+        try:
+            position = np.asarray(data["position"], dtype=np.float64)
+            rotation = np.asarray(data["rotation"], dtype=np.float64)
+            if position.shape != (3,) or rotation.shape != (4,) or not np.isfinite(position).all() or not np.isfinite(rotation).all():
+                return False
+            norm = float(np.linalg.norm(rotation))
+            if norm < 1e-6 or np.linalg.norm(position) < 0.1 or np.linalg.norm(position) > 100.0:
+                return False
+            q = rotation / norm
+            quat = type("PanelQuaternion", (), dict(zip(("x", "y", "z", "w"), q, strict=True)))()
+            local = _xr_quat_to_mat4(quat).astype(np.float64)
+            local[:3, 3] = position
+            pose = self._head_panel_view_matrix() @ local
+        except (KeyError, TypeError, ValueError, np.linalg.LinAlgError):
+            return False
+        if panel == "keyboard":
+            self._set_keyboard_world_position(pose[:3, 3])
+            self._update_tool_size_at_distance(True, self._keyboard_panel_distance)
+            pose[:3, 3] = self._keyboard_world_position
+            if not self._keyboard_pose_fits_view(pose):
+                return False
+            self._set_keyboard_world_position(pose[:3, 3])
+            self._keyboard_world_rotation = pose.copy()
+            self._keyboard_rotation_offset[:] = 0.0
+            self._keyboard_rotation_offset_used = np.zeros(2)
+            self._keyboard_rotation_resolved_with_head = True
+            self._keyboard_keys = []
+        else:
+            distance = float(np.linalg.norm(pose[:3, 3] - self._head_panel_view_matrix()[:3, 3]))
+            self._update_tool_size_at_distance(False, distance)
+            if not self._tool_panel_pose_visible(pose, self._settings_menu_world_size):
+                self._update_tool_size_at_distance(False, TOOL_PANEL_FIXED_DISTANCE_METERS)
+                pose = self._head_view_tool_pose(keyboard=False)
+            self._set_settings_menu_matrix(pose)
+        self._panel_user_placed.add(panel)
+        self._panel_restored.add(panel)
+        return True
 
     def _settings_menu_matrix(self) -> np.ndarray | None:
         if self._settings_menu_pose is None:
@@ -6020,6 +7722,7 @@ class OpenXrVulkanPresenter(
         self._controller_hdr_lighting = False
         self._filament_screen = None
         self._filament_screen_initial = None
+        self._room_screen_size_scale = 1.0
         self._filament_screen_profile_authored = False
         self._filament_screen_head_initialized = False
         self._filament_screen_state_environment = "Default"
@@ -6040,6 +7743,9 @@ class OpenXrVulkanPresenter(
         self._settings_menu_allow_curve = True
         self._screen_curved = False
         self._screen_curve_half_angle = 0.0
+        self._screen_curve_custom = False
+        self._screen_curve_custom_enabled = False
+        self._screen_curve_custom_angle = 0.0
         self._screen_initial_curve_half_angle = 0.0
         self._filament_glow_mode = "off"
         self._filament_glow_intensity = 0.175
@@ -6074,6 +7780,9 @@ class OpenXrVulkanPresenter(
             defaults["screen:curve_half_angle"] = float(
                 self._screen_initial_curve_half_angle
             )
+            defaults["screen:curve_custom"] = False
+            defaults["screen:curve_custom_enabled"] = False
+            defaults["screen:curve_custom_angle_rad"] = 0.0
 
         authored_glow = {**dict(profile_values or {}), **dict(lighting_values or {})}
         override_mode = os.environ.get("D2S_OPENXR_GLOW_MODE")
@@ -6093,9 +7802,11 @@ class OpenXrVulkanPresenter(
             initial = self._filament_screen_initial
             current = self._filament_screen
             if initial is not None and current is not None:
-                self._filament_screen = (
-                    initial[0], initial[1], initial[2], current[3]
-                )
+                if self._environment_screen_position_locked():
+                    self._room_screen_size_scale = 1.0
+                    self._restore_room_locked_screen_pose()
+                else:
+                    self._filament_screen = (initial[0], initial[1], initial[2], current[3])
                 self._persist_screen_state(force=True)
                 self._refresh_settings_menu_values()
         elif key == "reset:screen_rotation":
@@ -6113,16 +7824,20 @@ class OpenXrVulkanPresenter(
                 "screen:curve_half_angle", self._screen_initial_curve_half_angle
             ))
             self._screen_curve_half_angle = max(0.0, min(half_angle, math.pi / 2.0))
+            self._screen_curve_custom = False
+            self._screen_curve_custom_enabled = False
+            self._screen_curve_custom_angle = 0.0
             self._screen_curved = (
                 self._settings_menu_allow_curve
                 and self._screen_curve_half_angle > 1e-6
             )
             if not self._screen_curved:
                 self._screen_curve_half_angle = 0.0
+            self._settings_menu.screen_curve_custom = False
             self._persist_screen_state(force=True)
             self._refresh_settings_menu_values()
         elif key == "reset:depth_stereo":
-            settings = {"depth_strength": 0.25, "cross_eyed": False}
+            settings = {"depth_strength": 0.5, "cross_eyed": False}
             self._settings_menu_values.update(settings)
             self._dispatch_controller_shortcut(
                 "set_runtime_settings", settings=settings, persist=True
@@ -6205,18 +7920,30 @@ class OpenXrVulkanPresenter(
         self._flush_openxr_settings_and_screen_state()
         self._settings_menu.mark_dirty()
 
-    def _hot_switch_environment(self, model: str) -> bool:
+    def _hot_switch_environment(
+        self, model: str, *, persist_selection: bool = True
+    ) -> bool:
         try:
             glb_path, profile_path, panorama_path = (
                 self._resolve_environment_selection(model)
             )
-            glb_data = glb_path.read_bytes() if glb_path is not None else None
+            glb_data = (
+                load_room_glb(
+                    glb_path,
+                    cap=int(self.config.filament_room_texture_cap),
+                    budget_bytes=self._room_texture_budget_bytes(),
+                )
+                if glb_path is not None
+                else None
+            )
         except Exception as exc:
             self._preset_name_overlay = f"Room switch failed: {exc}"
             self._preset_osd_show_t = time.perf_counter()
             print(f"[OpenXRViewer] Environment hot switch rejected: {exc}", flush=True)
             return False
 
+        if self._filament_screen_head_initialized or self._environment_screen_position_locked():
+            self._flush_openxr_settings_and_screen_state()
         old_config = self.config
         old_paths = (
             old_config.filament_glb_path,
@@ -6226,40 +7953,40 @@ class OpenXrVulkanPresenter(
         old_glb_data = None
         if old_paths[0]:
             try:
-                old_glb_data = Path(old_paths[0]).read_bytes()
+                old_glb_data = load_room_glb(
+                    old_paths[0],
+                    cap=int(self.config.filament_room_texture_cap),
+                    budget_bytes=self._room_texture_budget_bytes(),
+                )
             except OSError:
                 pass
         previous_head_transform = (
             None if self._profile_head_transform is None
             else np.asarray(self._profile_head_transform, dtype=np.float64).copy()
         )
+        queue_scope = getattr(self.vulkan, "_lock", None) or nullcontext()
         try:
             bridge = self.filament_bridge
-            if bridge is not None:
-                # Drain Filament's render thread before touching any Vulkan
-                # projection pipelines.  vkDeviceWaitIdle alone cannot stop
-                # Filament from submitting another command after it returns.
-                bridge.wait_for_idle()
-            if self.vulkan is not None:
-                self.vulkan.wait_idle()
-            # A custom/legacy presenter may still hold a pass created without
-            # panorama support. Upgrade it at this frame boundary, never from
-            # the first HDR render call.
-            self._ensure_vulkan_projection_screen_pass(
-                enable_panorama=(
-                    bool(panorama_path)
-                    and (
-                        self._is_rocm_backend()
-                        or not self._openxr_equirect_supported
+            with queue_scope:
+                if bridge is not None:
+                    bridge.wait_for_idle()
+                if self.vulkan is not None:
+                    self.vulkan.wait_idle()
+                self._ensure_vulkan_projection_screen_pass(
+                    enable_panorama=(
+                        bool(panorama_path)
+                        and (
+                            self._is_rocm_backend()
+                            or not self._openxr_equirect_supported
+                        )
                     )
                 )
-            )
-            if bridge is not None:
-                if glb_data is None:
-                    bridge.unload_glb()
-                else:
-                    bridge.load_glb(glb_data)
-            self._release_panorama_sources()
+                if bridge is not None:
+                    if glb_data is None:
+                        bridge.unload_glb()
+                    else:
+                        bridge.load_glb(glb_data)
+                self._release_panorama_sources()
             self.config = replace(
                 self.config,
                 filament_glb_path=(str(glb_path) if glb_path is not None else None),
@@ -6284,6 +8011,7 @@ class OpenXrVulkanPresenter(
                         "Filament Bridge is unavailable for the selected GLB room"
                     )
             if bridge is not None:
+                self._refresh_filament_environment_animation_state(bridge)
                 self._apply_filament_scene_exposure_to_bridge(bridge)
                 bridge.set_skybox_brightness(self._filament_skybox_brightness)
                 self._apply_filament_bridge_lighting(bridge)
@@ -6298,9 +8026,10 @@ class OpenXrVulkanPresenter(
             selected = profile_path.parent.name
             self._settings_menu_values["room:model"] = selected
             self._refresh_settings_menu_values()
-            self._dispatch_controller_shortcut(
-                "select_environment_model", model=selected
-            )
+            if persist_selection:
+                self._dispatch_controller_shortcut(
+                    "select_environment_model", model=selected
+                )
             self._preset_name_overlay = f"Room: {selected}"
             self._preset_osd_show_t = time.perf_counter()
             self._settings_menu.mark_dirty()
@@ -6317,13 +8046,14 @@ class OpenXrVulkanPresenter(
             )
             self.config = old_config
             try:
-                if self.filament_bridge is not None:
-                    self.filament_bridge.wait_for_idle()
-                    if old_glb_data is None:
-                        self.filament_bridge.unload_glb()
-                    else:
-                        self.filament_bridge.load_glb(old_glb_data)
-                self._release_panorama_sources()
+                with queue_scope:
+                    if self.filament_bridge is not None:
+                        self.filament_bridge.wait_for_idle()
+                        if old_glb_data is None:
+                            self.filament_bridge.unload_glb()
+                        else:
+                            self.filament_bridge.load_glb(old_glb_data)
+                    self._release_panorama_sources()
                 self._reset_environment_profile_state()
                 self._load_filament_profile()
                 self._apply_filament_bridge_lighting()
@@ -6359,30 +8089,70 @@ class OpenXrVulkanPresenter(
         next_model = models[(current_index + 1) % len(models)]
         self._hot_switch_environment(next_model)
 
+    def _capture_seat_fixed_panels(self) -> None:
+        """Capture tool-panel poses relative to the head before a seat change."""
+        if self._head_position_w is None or self._head_model_matrix is None:
+            return
+        head = self._head_panel_view_matrix()
+        inverse_head = np.linalg.inv(head)
+        relative: dict[str, np.ndarray] = {}
+        if self._navigation_open:
+            relative["navigation"] = inverse_head @ self._navigation_panel_pose(
+                NAVIGATION_WORLD_SIZE
+            )
+        if self._settings_menu.visible and self._settings_menu_pose is not None:
+            relative["menu"] = inverse_head @ self._settings_menu_matrix()
+        if self._keyboard_visible:
+            relative["keyboard"] = inverse_head @ self._keyboard_pose_mat4()
+        self._seat_fixed_panel_relative = relative or None
+
+    def _restore_seat_fixed_panels(self) -> tuple[bool, bool]:
+        """Reapply captured head-relative tool poses after a seat rebase."""
+        relative = self._seat_fixed_panel_relative
+        self._seat_fixed_panel_relative = None
+        if not relative:
+            return False, False
+        head = self._head_panel_view_matrix()
+        navigation = relative.get("navigation")
+        if navigation is not None and self._navigation_open:
+            self._navigation_pose_world = head @ navigation
+        menu = relative.get("menu")
+        menu_restored = False
+        if menu is not None and self._settings_menu.visible:
+            self._set_settings_menu_matrix(head @ menu)
+            menu_restored = True
+        keyboard = relative.get("keyboard")
+        keyboard_restored = False
+        if keyboard is not None and self._keyboard_visible:
+            pose = head @ keyboard
+            self._keyboard_world_position = pose[:3, 3].copy()
+            self._keyboard_panel_distance = float(
+                np.linalg.norm(pose[:3, 3] - head[:3, 3])
+            )
+            self._keyboard_world_rotation = pose.copy()
+            self._keyboard_rotation_offset[:] = 0.0
+            self._keyboard_rotation_resolved_with_head = True
+            self._keyboard_keys = []
+            keyboard_restored = True
+        return menu_restored, keyboard_restored
+
     def _move_settings_menu_with_profile_head(
         self, previous_head_transform: np.ndarray | None
     ) -> None:
-        if (
-            previous_head_transform is None
-            or self._profile_head_transform is None
-        ):
-            return
-        menu_matrix = self._settings_menu_matrix()
-        if menu_matrix is None:
-            return
-        seat_delta = (
-            np.asarray(self._profile_head_transform, dtype=np.float64)
-            @ np.linalg.inv(np.asarray(previous_head_transform, dtype=np.float64))
-        )
-        self._set_settings_menu_matrix(seat_delta @ menu_matrix)
+        del previous_head_transform
+        self._tool_panels_recall_pending = True
 
     def _reset_settings_menu_grab(self) -> None:
         self._settings_menu_grab_hand = None
         self._settings_menu_grab_relative = None
         self._settings_menu_grab_filtered_pose = None
+        self._settings_menu_grab_start_position = None
+        self._settings_menu_grab_radial_axis = None
+        self._settings_menu_grab_radius = None
         self._settings_menu_grab_local_uv = None
         self._settings_menu_grab_anchor_w = None
         self._settings_menu_grab_with_trigger = False
+        self._settings_menu_drag_travel = 0.0
         self._settings_menu_cursor_hits = (None, None)
 
     def _settings_menu_point_world(
@@ -6395,8 +8165,8 @@ class OpenXrVulkanPresenter(
             return None
         u, v = (float(value) for value in local_uv)
         local_point = np.asarray(
-            ((u - 0.5) * SETTINGS_MENU_WORLD_SIZE[0],
-             (0.5 - v) * SETTINGS_MENU_WORLD_SIZE[1], 0.0),
+            ((u - 0.5) * self._settings_menu_world_size[0],
+             (0.5 - v) * self._settings_menu_world_size[1], 0.0),
             dtype=np.float64,
         )
         return menu_matrix[:3, 3] + menu_matrix[:3, :3] @ local_point
@@ -6419,6 +8189,7 @@ class OpenXrVulkanPresenter(
                     if self._settings_menu_grab_with_trigger else pressed
                 )
                 if not held:
+                    self._persist_panel_layout("menu")
                     self._reset_settings_menu_grab()
                 continue
             hit = hits[hand]
@@ -6437,6 +8208,16 @@ class OpenXrVulkanPresenter(
                 self._settings_menu_grab_with_trigger = new_trigger and not new_grip
                 self._settings_menu_grab_local_uv = (float(hit[0]), float(hit[1]))
                 self._settings_menu_grab_filtered_pose = grip.copy()
+                self._settings_menu_grab_start_position = grip[:3, 3].copy()
+                self._settings_menu_grab_radial_axis = None
+                self._settings_menu_grab_radius = None
+                head = self._head_position_w
+                if head is not None:
+                    radial = menu_matrix[:3, 3] - np.asarray(head, dtype=np.float64)
+                    radial_length = float(np.linalg.norm(radial))
+                    if radial_length > 1e-6:
+                        self._settings_menu_grab_radius = radial_length
+                        self._settings_menu_grab_radial_axis = radial / radial_length
                 self._settings_menu_grab_relative = np.linalg.inv(grip) @ menu_matrix
         hand = self._settings_menu_grab_hand
         if (
@@ -6451,6 +8232,24 @@ class OpenXrVulkanPresenter(
             dt = max(0.001, min(0.1, float(self._last_frame_dt)))
 
             position_delta = raw_grip[:3, 3] - filtered[:3, 3]
+            start = self._settings_menu_grab_start_position
+            axis = self._settings_menu_grab_radial_axis
+            if start is not None and axis is not None:
+                # Use the unfiltered grab pose as the travel reference. Using
+                # the lagging filtered pose double-counted catch-up motion and
+                # made the menu accelerate harder than the two handle bars.
+                raw_delta = raw_grip[:3, 3] - start
+                radial = float(np.dot(raw_delta, axis))
+                tangential = raw_delta - axis * radial
+                self._settings_menu_drag_travel = radial
+                target_position = (
+                    start
+                    + axis * radial
+                    + tangential
+                )
+                position_delta = target_position - filtered[:3, 3]
+            else:
+                self._settings_menu_drag_travel = 0.0
             position_error = float(np.linalg.norm(position_delta))
             position_follow = min(1.0, 0.3 + position_error / 0.04)
             position_alpha = 1.0 - (1.0 - position_follow) ** (dt * 90.0)
@@ -6470,6 +8269,18 @@ class OpenXrVulkanPresenter(
 
             self._settings_menu_grab_filtered_pose = filtered
             target = filtered @ self._settings_menu_grab_relative
+            if self._head_position_w is not None and self._settings_menu_grab_radius is not None:
+                head = np.asarray(self._head_position_w, dtype=np.float64)
+                radial = target[:3, 3] - head
+                radius = float(np.linalg.norm(radial))
+                if radius > 1e-6:
+                    target[:3, 3] = head + radial * (
+                        self._settings_menu_grab_radius / radius
+                    )
+                    target[:3, :3] = self._keyboard_facing_rotation(
+                        target[:3, 3], self._head_panel_view_matrix(),
+                        np.zeros(2, dtype=np.float64),
+                    )[:3, :3]
             self._set_settings_menu_matrix(target)
             self._settings_menu_grab_anchor_w = self._settings_menu_point_world(
                 self._settings_menu_grab_local_uv
@@ -6483,36 +8294,7 @@ class OpenXrVulkanPresenter(
             expires_at, cached_locale, models = self._environment_menu_cache
             if now < expires_at and cached_locale == locale:
                 return models
-        environment_keys = discover_environment_keys()
-        display_names = load_environment_display_names(environment_keys)
-        environments_root = Path(__file__).resolve().parent / "environments"
-        room_keys = []
-        for key in environment_keys:
-            try:
-                profile = json.loads(
-                    (environments_root / key / "profile.json").read_text(
-                        encoding="utf-8-sig"
-                    )
-                )
-            except (OSError, ValueError):
-                continue
-            background = profile.get("background") if isinstance(profile, dict) else None
-            has_panorama = (
-                isinstance(background, dict)
-                and background.get("image") not in (None, "", False)
-                and str(profile.get("environment_type", "")).strip().lower()
-                == "panorama"
-            )
-            if isinstance(profile, dict) and (
-                key.lower() == "default"
-                or profile.get("glb") not in (None, "", False)
-                or has_panorama
-            ):
-                room_keys.append(key)
-        models = tuple(
-            (key, environment_display_label(key, locale, display_names))
-            for key in room_keys
-        )
+        models = get_environment_model_entries(locale)
         if self._environment_menu_cache_enabled:
             self._environment_menu_cache = (
                 now + 10.0,
@@ -6535,7 +8317,7 @@ class OpenXrVulkanPresenter(
             "vulkan_projection_min_lod": 0.0,
             "vulkan_projection_max_lod": 0.35,
             "vulkan_projection_mip_lod_bias": -0.35,
-            "vulkan_projection_rcas_sharpness": 0.5,
+            "vulkan_projection_rcas_sharpness": 0.25,
         }
         for key, default in defaults.items():
             value = getattr(snapshot, key, None) if snapshot is not None else None
@@ -6553,7 +8335,7 @@ class OpenXrVulkanPresenter(
         if depth_value is not None:
             self._settings_menu_values["depth_strength"] = float(depth_value)
         else:
-            self._settings_menu_values.setdefault("depth_strength", 0.25)
+            self._settings_menu_values.setdefault("depth_strength", 0.5)
         cross_eyed = getattr(snapshot, "cross_eyed", None) if snapshot is not None else None
         if cross_eyed is not None:
             self._settings_menu_values["cross_eyed"] = bool(cross_eyed)
@@ -6607,8 +8389,23 @@ class OpenXrVulkanPresenter(
                 / max(float(np.linalg.norm(initial_position - head)), 1e-6)
             )
         self._settings_menu_values["screen:curve"] = bool(self._screen_curved)
+        self._settings_menu_values["screen:curve_custom"] = bool(
+            self._screen_curve_custom
+        )
+        self._settings_menu_values["screen:curve_custom_enabled"] = bool(
+            self._screen_curve_custom_enabled
+        )
+        self._settings_menu_values["screen:curve_custom_angle_rad"] = float(
+            self._screen_curve_custom_angle
+        )
         self._settings_menu_values["screen:curve_half_angle"] = float(
             self._screen_curve_half_angle
+        )
+        self._settings_menu_values["screen:curve_half_angle_deg"] = math.degrees(
+            self._screen_curve_half_angle
+        )
+        self._settings_menu.screen_curve_custom = bool(
+            self._screen_curve_custom
         )
         self._settings_menu_values["screen:section"] = str(
             self._settings_menu.screen_section
@@ -6618,6 +8415,7 @@ class OpenXrVulkanPresenter(
         )
         self._refresh_crop_menu_values()
         self._settings_menu_values["screen_allow_curve"] = bool(self._settings_menu_allow_curve)
+        self._settings_menu_values["screen:pose_locked"] = self._environment_screen_position_locked()
         show_glow = bool(self._filament_glow_environment_enabled)
         self._settings_menu_values["show_glow_tab"] = show_glow
         self._settings_menu_values["glow:edge_softening"] = self._screen_edge_softening
@@ -6803,7 +8601,8 @@ class OpenXrVulkanPresenter(
         if not desktop_settings_menu_enabled():
             return
         window = DesktopOpenXrSettingsWindow(
-            monitor_rect=self._target_monitor_rect()
+            monitor_rect=self._target_monitor_rect(),
+            widget_visible=getattr(self, "_desktop_widget_visible", os.environ.get("D2S_OPENXR_FLOATING_WIDGET", "1") != "0"),
         )
         window.start()
         if not window.is_running:
@@ -6904,6 +8703,15 @@ class OpenXrVulkanPresenter(
             self._ensure_desktop_settings_window()
             self._publish_desktop_settings_snapshot(force=True)
         window = self._desktop_settings_window
+        if not visible and (
+            window is None or not getattr(window, "is_running", True)
+        ):
+            self._openxr_controls_pending = None
+            print(
+                f"[D2S_OPENXR_CONTROLS] visible=0 revision={revision}",
+                flush=True,
+            )
+            return
         queued = window is not None and window.set_panel_visible(visible, revision=revision)
         self._openxr_controls_pending = (
             revision, visible, time.monotonic() + (8.0 if queued else 0.0), attempt,
@@ -6928,6 +8736,21 @@ class OpenXrVulkanPresenter(
             )
 
     def _pump_main_gui_openxr_controls_request(self) -> None:
+        widget_path = str(os.environ.get("D2S_OPENXR_CONTROLS_REQUEST_FILE", "") or "")
+        now = time.monotonic()
+        if widget_path and now >= getattr(self, "_desktop_widget_poll_at", 0.0):
+            self._desktop_widget_poll_at = now + 0.1
+            try:
+                widget_value = Path(widget_path + ".widget").read_text(encoding="ascii").strip()
+                if widget_value in {"0", "1"}:
+                    widget_visible = widget_value == "1"
+                    if widget_visible != getattr(self, "_desktop_widget_visible", None):
+                        self._desktop_widget_visible = widget_visible
+                        window = self._desktop_settings_window
+                        if window is not None:
+                            window.set_widget_visible(widget_visible)
+            except OSError:
+                pass
         self._service_openxr_controls_open()
         if self._openxr_controls_async:
             self._start_openxr_controls_worker()
@@ -7183,10 +9006,14 @@ class OpenXrVulkanPresenter(
         distance = float(np.dot(normal, np.asarray(position) - origin) / denominator)
         if distance <= 0.0:
             return None
+        if self._screen_blocks_ray_before(origin, direction, distance) or self._keyboard_blocks_ray_before(
+            origin, direction, distance
+        ):
+            return None
         world = np.asarray(origin) + np.asarray(direction) * distance
         local = basis4[:3, :3].T @ (world - np.asarray(position))
-        u = float(local[0]) / SETTINGS_MENU_WORLD_SIZE[0] + 0.5
-        v = 0.5 - float(local[1]) / SETTINGS_MENU_WORLD_SIZE[1]
+        u = float(local[0]) / self._settings_menu_world_size[0] + 0.5
+        v = 0.5 - float(local[1]) / self._settings_menu_world_size[1]
         if (0.0 <= u <= 1.0 and 0.0 <= v <= 1.0) or (
             not self._tool_quads_disabled() and window_move_handle_at(u, 1.0 - v, _MENU_HANDLE_MARGINS)
         ):
@@ -7474,6 +9301,9 @@ class OpenXrVulkanPresenter(
         consumed = False
         hover_key: str | None = None
         for hand in (0, 1):
+            if self._navigation_claims_hand(hand):
+                self._media_overlay_trigger_down[hand] = False
+                continue
             hit = self._media_overlay_ray_hit(hand, browser=browser)
             action = None
             value = None
@@ -7636,12 +9466,8 @@ class OpenXrVulkanPresenter(
             return []
         normal = menu_matrix[:3, 2]
         specs = []
-        cursor_hits = (
-            tuple(self._settings_menu_ray_hit(hand) for hand in (0, 1))
-            if self._physical_input_override
-            else self._settings_menu_cursor_hits
-        )
-        for hand, local_uv in enumerate(cursor_hits):
+        for hand in (0, 1):
+            local_uv = self._settings_menu_hit_for_hand(hand)
             if local_uv is None:
                 continue
             if hand == self._settings_menu_grab_hand:
@@ -7675,6 +9501,13 @@ class OpenXrVulkanPresenter(
 
     def _apply_settings_menu_control(self, control, uv, *, persist: bool = False) -> None:
         key = control.key
+        if self._environment_screen_position_locked() and (
+            key in {
+                "screen:height", "screen:distance", "reset:screen_rotation",
+            }
+            or key.startswith("screen:rotate:")
+        ):
+            return
         if key == "runtime:stop":
             self._request_runtime_stop()
             return
@@ -7731,12 +9564,13 @@ class OpenXrVulkanPresenter(
                         allow_curve=self._settings_menu_allow_curve,
                         show_glow=self._filament_glow_environment_enabled,
                         lang=self._overlay_language(),
+                        values=self._settings_menu_values,
                     )
                     if item.key == target_key and item.kind == "slider"
                 ),
                 None,
             )
-            if target is None:
+            if target is None or not target.enabled:
                 return
             current = float(
                 self._settings_menu_values.get(
@@ -7756,9 +9590,8 @@ class OpenXrVulkanPresenter(
             slider_u = target.rect[0] + fraction * (
                 target.rect[2] - target.rect[0]
             )
-            self._apply_settings_menu_control(
-                target, (slider_u, uv[1]), persist=True
-            )
+            slider_v = (target.rect[1] + target.rect[3]) * 0.5
+            self._apply_settings_menu_control(target, (slider_u, slider_v), persist=True)
             return
         if key == "close":
             self._reset_settings_menu_grab()
@@ -7816,12 +9649,12 @@ class OpenXrVulkanPresenter(
             return
         if key == "section:reset_defaults" and self._settings_menu.tab == "depth":
             self._settings_menu_values.update({
-                "depth_strength": 0.25,
+                "depth_strength": 0.5,
                 "cross_eyed": False,
             })
             self._dispatch_controller_shortcut(
                 "set_runtime_settings",
-                settings={"depth_strength": 0.25, "cross_eyed": False},
+                settings={"depth_strength": 0.5, "cross_eyed": False},
                 persist=True,
             )
             self._settings_menu.mark_dirty()
@@ -7842,9 +9675,6 @@ class OpenXrVulkanPresenter(
         if key.startswith("room:model:"):
             model = key.split(":", 2)[2]
             self._reset_settings_menu_grab()
-            # Environment reload replaces profile state, so flush adjustments
-            # for the current room before switching environments.
-            self._flush_openxr_settings_and_screen_state()
             self._hot_switch_environment(model)
             return
         if key.startswith("room:seat:"):
@@ -7872,6 +9702,9 @@ class OpenXrVulkanPresenter(
             self._settings_menu.mark_dirty()
             return
         if key == "section:reset_defaults" and self._settings_menu.tab == "screen":
+            if self._environment_screen_position_locked():
+                self._reset_settings_menu_card("reset:screen_placement")
+                return
             if self._filament_screen_initial is not None:
                 initial_position, initial_width, initial_height, _initial_rotation = (
                     self._filament_screen_initial
@@ -7887,16 +9720,8 @@ class OpenXrVulkanPresenter(
             self._refresh_settings_menu_values()
             self._settings_menu.mark_dirty()
             return
-        if key == "screen:edit_crop":
-            self._set_screen_crop_editing(not self._screen_crop_editing)
-            return
         if key == "screen:auto_crop":
-            self._screen_dynamic_crop = False
-            self._screen_auto_crop_pending = True
-            self._screen_crop_detector_inflight = False
-            self._screen_crop_detector_next = 0.0
-            self._reset_screen_crop_hysteresis()
-            self._settings_menu_values["screen:dynamic_crop"] = False
+            self._request_auto_crop()
             self._persist_screen_state(force=True)
             self._settings_menu.mark_dirty()
             return
@@ -7941,6 +9766,27 @@ class OpenXrVulkanPresenter(
             return
         if control.kind == "slider":
             value = control.value_from_u(float(uv[0]))
+            if key == "screen:curve_half_angle_deg":
+                if not self._settings_menu_allow_curve:
+                    return
+                angle_deg = max(0.0, min(90.0, float(value)))
+                half_angle = math.radians(angle_deg)
+                self._screen_curve_custom = True
+                self._screen_curve_custom_enabled = True
+                self._screen_curve_custom_angle = half_angle
+                self._screen_curve_half_angle = half_angle
+                self._screen_curved = half_angle > 1e-6
+                self._settings_menu.screen_curve_custom = True
+                self._settings_menu_values["screen:curve_custom"] = True
+                self._settings_menu_values["screen:curve_custom_enabled"] = True
+                self._settings_menu_values["screen:curve_custom_angle_rad"] = half_angle
+                self._settings_menu_values["screen:curve_half_angle"] = half_angle
+                self._settings_menu_values["screen:curve_half_angle_deg"] = angle_deg
+                self._settings_menu_values["screen:curve"] = self._screen_curved
+                if persist:
+                    self._persist_screen_state(force=True)
+                self._settings_menu.mark_dirty()
+                return
             if key in {"media_seek", "media_volume"}:
                 self._settings_menu_values[key] = value
                 if key == "media_seek":
@@ -7991,6 +9837,10 @@ class OpenXrVulkanPresenter(
                     return
                 if self._filament_screen is None or self._filament_screen_initial is None:
                     return
+                if key == "screen:width" and self._environment_screen_position_locked():
+                    value = max(0.25, min(2.0, float(value)))
+                    self._room_screen_size_scale = value
+                    self._restore_room_locked_screen_pose()
                 position, width, height, rotation = self._filament_screen
                 initial_position, initial_width, initial_height, _initial_rotation = self._filament_screen_initial
                 if key == "screen:width":
@@ -8050,18 +9900,49 @@ class OpenXrVulkanPresenter(
             self._settings_menu_values[key] = value
             self._settings_menu.mark_dirty()
         elif key.startswith("screen:type:"):
-            levels = {
-                "screen:type:flat": 0.0,
-                "screen:type:subtle": math.radians(20.0),
-                "screen:type:medium": math.radians(30.0),
-                "screen:type:deep": 0.72,
-            }
-            half_angle = levels[key]
-            if half_angle > 0.0 and not self._settings_menu_allow_curve:
-                return
+            if key == "screen:type:custom":
+                if not self._settings_menu_allow_curve:
+                    return
+                current = float(self._screen_curve_half_angle)
+                stored = float(self._screen_curve_custom_angle)
+                half_angle = (
+                    stored if stored > 1e-6
+                    else current if current > 1e-6
+                    else math.radians(45.0)
+                )
+                half_angle = max(0.0, min(half_angle, math.pi / 2.0))
+                self._screen_curve_custom = True
+                self._screen_curve_custom_enabled = True
+                self._screen_curve_custom_angle = half_angle
+            else:
+                levels = {
+                    "screen:type:flat": 0.0,
+                    "screen:type:subtle": math.radians(20.0),
+                    "screen:type:medium": math.radians(30.0),
+                    "screen:type:deep": 0.72,
+                }
+                half_angle = levels.get(key)
+                if half_angle is None:
+                    return
+                if half_angle > 0.0 and not self._settings_menu_allow_curve:
+                    return
+                self._screen_curve_custom = False
             self._screen_curve_half_angle = half_angle
             self._screen_curved = half_angle > 0.0
+            self._settings_menu.screen_curve_custom = self._screen_curve_custom
+            self._settings_menu_values["screen:curve_custom"] = (
+                self._screen_curve_custom
+            )
+            self._settings_menu_values["screen:curve_custom_enabled"] = (
+                self._screen_curve_custom_enabled
+            )
+            self._settings_menu_values["screen:curve_custom_angle_rad"] = (
+                self._screen_curve_custom_angle
+            )
             self._settings_menu_values["screen:curve_half_angle"] = half_angle
+            self._settings_menu_values["screen:curve_half_angle_deg"] = math.degrees(
+                half_angle
+            )
             self._settings_menu_values["screen:curve"] = self._screen_curved
             self._persist_screen_state(force=True)
             self._settings_menu.mark_dirty()
@@ -8074,11 +9955,13 @@ class OpenXrVulkanPresenter(
             else np.asarray(self._profile_head_transform, dtype=np.float64).copy()
         )
         index = int(index) % min(3, len(self._filament_view_poses))
+        self._capture_seat_fixed_panels()
         self._filament_view_pose_index = index
         pose = self._filament_view_poses[index]
         self._set_profile_head_transform_from_view_pose(
             pose, self._filament_profile_data
         )
+        self._restore_room_locked_screen_pose()
         self._move_settings_menu_with_profile_head(previous_head_transform)
         self._room_seat_height_offset = 0.0
         self._profile_space_applied = False
@@ -8096,8 +9979,10 @@ class OpenXrVulkanPresenter(
         previous_head_transform = np.asarray(
             self._profile_head_transform, dtype=np.float64
         ).copy()
+        self._capture_seat_fixed_panels()
         delta = float(offset) - float(self._room_seat_height_offset)
         self._profile_head_transform[1, 3] += delta
+        self._restore_room_locked_screen_pose()
         self._move_settings_menu_with_profile_head(previous_head_transform)
         self._room_seat_height_offset = float(offset)
         self._profile_space_applied = False
@@ -8150,19 +10035,6 @@ class OpenXrVulkanPresenter(
                 if self._settings_menu_trigger_down[hand]:
                     if trigger <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD:
                         self._settings_menu_trigger_down[hand] = False
-                    continue
-                origin, direction = self._controller_interaction_ray(hand)
-                keyboard_hit = (
-                    self._keyboard_visible and origin is not None
-                    and self._keyboard_plane_hit(origin, direction) != (None, None)
-                )
-                outside = self._screen_ray_hit_for_hand(hand) is None and not keyboard_hit
-                if self._settings_menu.sample_trigger(
-                    hand, trigger,
-                    outside_targets=outside,
-                ):
-                    self._open_settings_menu()
-                    return True
             return False
 
         media_slider_active = (
@@ -8217,6 +10089,8 @@ class OpenXrVulkanPresenter(
                     self._settings_menu.active_key = None
                 continue
             control_for_hand = controls_by_hand[hand]
+            if hits[hand] is None and hand in self._crop_control_hands:
+                continue
             if (
                 not self._settings_menu_trigger_down[hand]
                 and trigger >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD
@@ -8349,6 +10223,8 @@ class OpenXrVulkanPresenter(
                         self.exit_requested = False
                         self._notify_headset_waiting()
                 except Exception as exc:
+                    if self.handle_rocm_device_error(exc, stage="presenter"):
+                        break
                     if self._vulkan_device_is_lost():
                         self._request_fatal_device_loss()
                         shutdown_event.set()
@@ -8432,18 +10308,28 @@ class OpenXrVulkanPresenter(
             and getattr(self.vulkan, "device_lost", False)
         )
 
-    def _request_fatal_device_loss(self) -> None:
+    def _request_fatal_device_loss(self, *, reason: str | None = None) -> None:
         """Latch device loss and stop all producer output immediately."""
-        if self._runtime_stop_requested:
+        with self._fatal_device_loss_lock:
             self._accept_output = False
+            first_failure = not self._runtime_stop_requested and not self.fatal_device_loss
+            if not self._runtime_stop_requested:
+                self.fatal_device_loss = True
+                self.exit_requested = True
+            if first_failure and reason:
+                print(f"[OpenXRViewer] Fatal GPU error ({reason})", flush=True)
             if self._shutdown_event is not None:
                 self._shutdown_event.set()
-            return
-        self.fatal_device_loss = True
-        self.exit_requested = True
-        self._accept_output = False
-        if self._shutdown_event is not None:
-            self._shutdown_event.set()
+
+    def handle_rocm_device_error(self, exc: Exception, *, stage: str) -> bool:
+        if os.name != "nt" or not self._rocm_backend:
+            return False
+        from viewer.rocm_vulkan_interop import is_fatal_rocm_error
+
+        if not is_fatal_rocm_error(exc):
+            return False
+        self._request_fatal_device_loss(reason=f"ROCm {stage}: {type(exc).__name__}: {exc}")
+        return True
 
     @staticmethod
     def _is_no_headset_error(exc: BaseException) -> bool:
@@ -8604,6 +10490,10 @@ class OpenXrVulkanPresenter(
                 self.vulkan.wait_idle()
             except Exception:
                 pass
+
+        # Cache images are owned by the Vulkan context and must be released
+        # while that device is still alive.
+        self._close_filament_background_cache()
 
         # Destroy Filament's external-texture wrappers before the adapters
         # destroy the borrowed screen and Glow VkImages.
@@ -8939,14 +10829,10 @@ class OpenXrVulkanPresenter(
         device_extensions = tuple(
             dict.fromkeys((*external_extensions, *enabled_optional))
         )
-        sampler_anisotropy_enabled = physical_device_supports_sampler_anisotropy(
-            vk, vk_physical_device
+        enabled_core_features = _select_openxr_core_device_features(vk, vk_physical_device)
+        sampler_anisotropy_enabled = bool(
+            enabled_core_features is not None and enabled_core_features.samplerAnisotropy
         )
-        enabled_core_features = None
-        if sampler_anisotropy_enabled:
-            enabled_core_features = vk.VkPhysicalDeviceFeatures(
-                samplerAnisotropy=vk.VK_TRUE
-            )
         device_create_info = vk.VkDeviceCreateInfo(
             sType=vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
             pNext=timeline_features,
@@ -8968,6 +10854,8 @@ class OpenXrVulkanPresenter(
             ),
         )
         _check_vulkan_result(vulkan_result, "xrCreateVulkanDeviceKHR")
+        if enabled_core_features is not None and enabled_core_features.robustBufferAccess:
+            print("[OpenXRViewer] AMD Windows Vulkan robust buffer access enabled", flush=True)
         vk_device = _ctypes_handle_to_cffi(vk, "VkDevice", xr_device)
         self._provisional_vk_device = vk_device
         frame_context_count = int(
@@ -9344,9 +11232,10 @@ class OpenXrVulkanPresenter(
         key: str, pool_size: tuple[int, int]
     ) -> tuple[int, int]:
         """Return a VDXR-safe startup canvas for each known overlay."""
-        if key == "screen_crop_handles":
-            atlas_height, atlas_width = crop_handles_rgba().shape[:2]
-            return atlas_width, atlas_height
+        if key == _NAVIGATION_QUAD_KEY:
+            return NAVIGATION_TEXTURE_SIZE
+        if key in _HANDLE_QUAD_KEYS:
+            return handle_atlas_size()
         if key in _WINDOW_CURSOR_QUAD_KEYS:
             return 64, 64
         minimum_sizes = {
@@ -9375,16 +11264,16 @@ class OpenXrVulkanPresenter(
         if keys_override is not None:
             keys = list(keys_override)
         elif self._tool_quads_disabled():
-            # VDXR rejects mid-frame swapchain creation. Reserve only the
-            # controller help layers it is safe to expose in its isolated
-            # ROCm path; explicit full isolation above still creates none.
-            keys = ["hand_help", "screen_crop_handles"]
+            # VDXR rejects mid-frame swapchain creation. Reserve the controller
+            # help and per-panel handle layers it is safe to expose in its
+            # isolated ROCm path; explicit full isolation above creates none.
+            keys = ["hand_help", *_HANDLE_QUAD_KEYS]
             if self._vulkan_controller_proxy_enabled or self._controller_guide_quad_fallback:
                 keys.append("controller_proxy_callout")
         else:
             keys = [
                 "screen_osd",
-                "screen_crop_handles",
+                *_HANDLE_QUAD_KEYS,
                 "depth_osd",
                 "screen_fps",
                 "hand_fps",
@@ -9733,6 +11622,9 @@ class OpenXrVulkanPresenter(
             or getattr(projection_pass, "panorama_pipeline", None) is None
         ):
             return None
+        staging_image = None
+        panorama_image = None
+        upload_timeline = 0
         try:
             import imageio.v2 as imageio
             raw = np.asarray(imageio.imread(path_value))
@@ -9770,15 +11662,14 @@ class OpenXrVulkanPresenter(
                     dtype=np.uint8,
                 )
             fmt = int(self.swapchain_format)
-            self._vulkan_panorama_staging = VulkanHostImage(self.vulkan, w, h, format=fmt, label="panorama-staging")
-            self._vulkan_panorama_staging.upload(rgba)
-            self._vulkan_panorama_image = VulkanTransientImage(self.vulkan, w, h, format=fmt, label="panorama-source")
-            timeline = self.vulkan.copy_image(self._vulkan_panorama_staging.resource, self._vulkan_panorama_image.resource)
-            self.vulkan.wait_for_timeline(timeline)
-            # The copy is complete before this point; keeping the full upload
-            # staging image alive needlessly doubles the HDR allocation.
-            self._vulkan_panorama_staging.close()
-            self._vulkan_panorama_staging = None
+            staging_image = VulkanHostImage(self.vulkan, w, h, format=fmt, label="panorama-staging")
+            staging_image.upload(rgba)
+            panorama_image = VulkanTransientImage(self.vulkan, w, h, format=fmt, label="panorama-source")
+            upload_timeline = self.vulkan.copy_image(
+                staging_image.resource, panorama_image.resource, destination_sampled=True
+            )
+            self.vulkan.wait_for_timeline(upload_timeline)
+            self._vulkan_panorama_image = panorama_image
             print(
                 "[OpenXRViewer] Vulkan HDR panorama source uploaded: "
                 f"source={source_w}x{source_h} uploaded={w}x{h} "
@@ -9790,6 +11681,15 @@ class OpenXrVulkanPresenter(
             self._panorama_failed = True
             print(f"[OpenXRViewer] Vulkan HDR panorama upload failed: {type(exc).__name__}: {exc}", flush=True)
             return None
+        finally:
+            try:
+                if upload_timeline and self._vulkan_panorama_image is not panorama_image:
+                    self.vulkan.wait_idle()
+            finally:
+                if staging_image is not None:
+                    staging_image.close()
+                if panorama_image is not None and self._vulkan_panorama_image is not panorama_image:
+                    panorama_image.close()
 
     def _panorama_push_constants(self, view: Any) -> bytes:
         # Pass the OpenXR orientation and FOV directly. This avoids all CPU /
@@ -10030,6 +11930,8 @@ class OpenXrVulkanPresenter(
                 )
                 self._output_adapter_error = None
             except Exception as exc:
+                if self.handle_rocm_device_error(exc, stage="output adapter initialization"):
+                    return
                 message = f"{type(exc).__name__}: {exc}"
                 if self._vulkan_device_is_lost():
                     self._request_fatal_device_loss()
@@ -10092,6 +11994,8 @@ class OpenXrVulkanPresenter(
             self._next_output_frame_id += 1
             self._last_runtime_output_conversion_error = None
         except Exception as exc:
+            if self.handle_rocm_device_error(exc, stage="output conversion"):
+                return
             if self._vulkan_device_is_lost():
                 self._request_fatal_device_loss()
             error = f"{type(exc).__name__}: {exc}"
@@ -10106,7 +12010,7 @@ class OpenXrVulkanPresenter(
                     flush=True,
                 )
             return
-        if self._vulkan_device_is_lost():
+        if self.fatal_device_loss or self._vulkan_device_is_lost():
             self._request_fatal_device_loss()
             self._release_output_frame(frame)
             return
@@ -10555,7 +12459,7 @@ class OpenXrVulkanPresenter(
             return
         # A frame can appear in displayed/rendering/pending bookkeeping while
         # unwinding an exception.  Its callbacks own idempotent CPU cleanup,
-        # but Vulkan submissions must never be attempted twice—especially
+        # but Vulkan submissions must never be attempted twice鈥攅specially
         # after VK_ERROR_DEVICE_LOST made every handle terminal.
         metadata["_vulkan_release_attempted"] = True
         consumer_release = metadata.get("_vulkan_source_consumer_release")
@@ -10897,6 +12801,7 @@ class OpenXrVulkanPresenter(
             glb_path = self.config.filament_glb_path
             if glb_path:
                 bridge.load_glb(asset_reads["environment"].result())
+                self._refresh_filament_environment_animation_state(bridge)
             if (
                 self._controller_brand is not None
                 and self._controller_brand.left_glb is not None
@@ -11002,6 +12907,48 @@ class OpenXrVulkanPresenter(
             raise ValueError("Vulkan Projection Composer screen transform is invalid")
         return values.tobytes()
 
+    def _veil_eye_alignment_push_constants(
+        self, push_constants: bytes, views: list[Any], eye_index: int
+    ) -> bytes:
+        """Offset each Veil endpoint by its eye position to align both ray images."""
+        if (
+            self._normalize_filament_glow_mode(self._filament_glow_mode) != "veil"
+            or len(views) < 2
+            or not 0 <= int(eye_index) < 2
+        ):
+            return push_constants
+        screen = self._effective_filament_screen()
+        if screen is None:
+            return push_constants
+
+        eye_positions = []
+        for view in views[:2]:
+            position = view.pose.position
+            eye_positions.append(
+                np.asarray(
+                    (position.x, position.y, position.z)
+                    if hasattr(position, "x")
+                    else position,
+                    dtype=np.float64,
+                )
+            )
+        eye_center = (eye_positions[0] + eye_positions[1]) * 0.5
+        rotation = euler_to_mat4(
+            *(math.radians(float(value)) for value in screen[3][:3])
+        )
+        screen_right = np.asarray(rotation[:3, 0], dtype=np.float64)
+        eye_offset = float(
+            np.dot(eye_positions[int(eye_index)] - eye_center, screen_right)
+        )
+        values = np.frombuffer(push_constants, dtype="<f4")
+        if values.size != 32 or not np.all(np.isfinite(values)):
+            raise ValueError("Vulkan Veil push constants are invalid")
+        aligned = values.copy()
+        # size_curve.w is consumed by the screen shader but unused by the Glow
+        # shader; carry the per-eye horizontal correction only in its copy.
+        aligned[31] = eye_offset
+        return aligned.astype("<f4", copy=False).tobytes()
+
     def _projection_screen_sampling_constants(
         self, source: Any, target: Any, *, use_lanczos: bool = False
     ) -> bytes:
@@ -11044,8 +12991,8 @@ class OpenXrVulkanPresenter(
         mode = self._normalize_filament_glow_mode(self._filament_glow_mode)
         if (
             mode == "off"
-            or not self._filament_glow_environment_enabled
             or self._passthrough_backdrop
+            or not self._filament_glow_environment_enabled
             or self._filament_screen is None
         ):
             return None
@@ -11138,10 +13085,7 @@ class OpenXrVulkanPresenter(
         if (
             grip_matrix is None
             or aim_matrix is None
-            or (
-                not self._physical_input_override
-                and self._frame_now - float(last_move) > self._LASER_HIDE_AFTER
-            )
+            or self._frame_now - float(last_move) > self._LASER_HIDE_AFTER
         ):
             return None
         origin, direction = self._controller_visual_ray(hand)
@@ -11239,7 +13183,7 @@ class OpenXrVulkanPresenter(
                 min_lod=metadata.get("vulkan_projection_min_lod", 0.0),
                 max_lod=max_lod,
                 mip_lod_bias=metadata.get("vulkan_projection_mip_lod_bias", -0.35),
-                rcas_sharpness=metadata.get("vulkan_projection_rcas_sharpness", 0.5),
+                rcas_sharpness=metadata.get("vulkan_projection_rcas_sharpness", 0.25),
             )
         except (TypeError, ValueError):
             return
@@ -11314,6 +13258,15 @@ class OpenXrVulkanPresenter(
             return bool(getattr(torch.version, "hip", None))
         except Exception:
             return False
+
+    def _room_texture_budget_bytes(self) -> int:
+        """Keep room textures below the shared VRAM ceiling for the backend."""
+        rocm_backend = getattr(self, "_rocm_backend", None)
+        if rocm_backend is None:
+            rocm_backend = self._is_rocm_backend()
+        if bool(rocm_backend):
+            return ROCM_ROOM_TEXTURE_BUDGET_BYTES
+        return ROOM_TEXTURE_BUDGET_BYTES
 
     def _recommended_openxr_render_scale(self) -> float:
         """Resolve the selected headset's panel-to-eye-buffer scale.
@@ -11398,7 +13351,9 @@ class OpenXrVulkanPresenter(
         controller_underlay: bool = False,
         skip_screen: bool = False,
         clear_glow_target: bool = False,
+        background_wait_timeline: int = 0,
     ) -> int:
+        background_wait_timeline = max(0, int(background_wait_timeline))
         if self.vulkan is None or len(acquired_images) not in {1, 2}:
             raise RuntimeError("Vulkan Projection Composer has no valid targets")
         diagnostic = _env_flag("D2S_VULKAN_PROJECTION_COMPOSER_EYE_DIAGNOSTIC")
@@ -11525,9 +13480,12 @@ class OpenXrVulkanPresenter(
         )
         projection_draws = []
         source_crop_uv = self._screen_crop_uv()
+        content_fit_ratio = self._room_screen_fit_ratio(frame, source_crop_uv)
         glow_source = (frame.metadata or {}).get("glow_vulkan_image")
         glow_state = (
-            None if skip_screen and self._quad_glow_active else self._projection_glow_state()
+            None
+            if skip_screen and self._quad_glow_active
+            else self._projection_glow_state()
         )
         if glow_source is not None:
             self._last_vulkan_glow_source = glow_source
@@ -11576,8 +13534,12 @@ class OpenXrVulkanPresenter(
                 "frame_slot": int(self.frame_count) % 3,
                 "push_constants": screen_push_constants,
                 "source_crop_uv": source_crop_uv,
+                "content_fit_ratio": content_fit_ratio,
                 "edge_softening": self._screen_edge_softening,
-                "clear_color": self.config.clear_color,
+                "clear_color": (
+                    (0.0, 0.31854677812509186, 0.033104766570885055, 1.0)
+                    if self._passthrough_backdrop else self.config.clear_color
+                ),
                 "wait_semaphore": wait_semaphore,
                 "screen_underlay": controller_underlay,
             }
@@ -11596,7 +13558,13 @@ class OpenXrVulkanPresenter(
                 )
             if glow_source is not None and glow_state is not None:
                 projection_draw["glow_source"] = glow_source
-                projection_draw["glow_push_constants"] = screen_push_constants
+                projection_draw["glow_push_constants"] = (
+                    self._veil_eye_alignment_push_constants(
+                        screen_push_constants, views, eye_index
+                    )
+                    if glow_state[0] == 2
+                    else screen_push_constants
+                )
                 projection_draw["glow_mode"] = glow_state[0]
                 projection_draw["glow_params"] = glow_state[1]
                 projection_draw["glow_curved"] = bool(self._screen_curved)
@@ -11688,8 +13656,13 @@ class OpenXrVulkanPresenter(
                 surround_timeline = (
                     self._vulkan_projection_screen_pass.submit_stereo_glow(
                         projection_draws,
-                        wait_for_timeline=int(filament_hdr_timeline),
-                        clear_target=not bool(filament_hdr_timeline),
+                        wait_for_timeline=max(
+                            int(filament_hdr_timeline),
+                            background_wait_timeline,
+                        ),
+                        clear_target=not bool(
+                            filament_hdr_timeline or background_wait_timeline
+                        ),
                     )
                 )
                 surround_active = True
@@ -11725,7 +13698,10 @@ class OpenXrVulkanPresenter(
             try:
                 surround_timeline = self._vulkan_projection_screen_pass.submit_stereo_glow(
                     projection_draws,
-                    wait_for_timeline=int(filament_hdr_timeline),
+                    wait_for_timeline=max(
+                        int(filament_hdr_timeline),
+                        background_wait_timeline,
+                    ),
                     clear_target=clear_glow_target and panorama_source is None,
                 )
                 surround_active = True
@@ -11765,12 +13741,14 @@ class OpenXrVulkanPresenter(
                         or filament_wait_semaphores
                         or depth_sampling_timeline
                         or panorama_timeline
+                        or background_wait_timeline
                     ),
                         wait_for_timeline=max(
                             int(surround_timeline),
                             int(depth_sampling_timeline),
                             int(panorama_timeline),
                             source_ready_timeline,
+                            background_wait_timeline,
                         ),
                     extra_wait_semaphores=filament_wait_semaphores,
                 )
@@ -11796,6 +13774,7 @@ class OpenXrVulkanPresenter(
                     or depth_sampling_timeline
                     or panorama_timeline
                     or controller_underlay
+                    or background_wait_timeline
                 ),
                 extra_wait_semaphores=filament_wait_semaphores,
                 wait_for_timeline=max(
@@ -11803,6 +13782,7 @@ class OpenXrVulkanPresenter(
                     int(depth_sampling_timeline),
                     int(panorama_timeline),
                     source_ready_timeline,
+                    background_wait_timeline,
                 ),
             )
         if defer_filament_resolve:
@@ -12068,16 +14048,10 @@ class OpenXrVulkanPresenter(
             flush=True,
         )
 
-    def _sync_screen_aspect_to_frame(self, output_frame: Any) -> None:
-        """Auto-fit the screen quad height to the content aspect ratio.
-
-        The screen quad defaults to a 16:9 height; sources with any other
-        aspect (16:10 windows, ultrawide, portrait) would be stretched to fill
-        it. Width (user-adjustable) is kept; only the height follows the
-        actual frame aspect.
-        """
-        if self._filament_screen is None or output_frame is None:
-            return
+    @staticmethod
+    def _screen_frame_aspect(output_frame: Any) -> float | None:
+        if output_frame is None:
+            return None
         metadata = dict(getattr(output_frame, "metadata", None) or {})
 
         def metadata_size(value: Any) -> tuple[int, int] | None:
@@ -12113,8 +14087,26 @@ class OpenXrVulkanPresenter(
                 except (AttributeError, TypeError, ValueError):
                     size = None
         if size is None or size[0] <= 0 or size[1] <= 0:
+            return None
+        return float(size[0]) / float(size[1])
+
+    def _room_screen_fit_ratio(self, frame: Any, crop: tuple[float, float, float, float]) -> float:
+        anchor = self._room_screen_anchor()
+        if anchor is None:
+            return 1.0
+        aspect = self._screen_frame_aspect(frame)
+        if aspect is None:
+            return 1.0
+        _, width, height, _ = anchor
+        return (width / height) / (aspect * crop[2] / crop[3])
+
+    def _sync_screen_aspect_to_frame(self, output_frame: Any) -> None:
+        """Auto-fit the height of a free screen to the content aspect ratio."""
+        if self._environment_screen_position_locked() or self._filament_screen is None:
             return
-        aspect = float(size[0]) / float(size[1])
+        aspect = self._screen_frame_aspect(output_frame)
+        if aspect is None:
+            return
         position, width, height, rotation = self._filament_screen
         if width <= 0.0:
             return
@@ -12190,12 +14182,15 @@ class OpenXrVulkanPresenter(
         try:
             footprints = ()
             targets = self._projection_eye_extents()
-            if views is not None and len(views) >= 2 and len(targets) >= 2:
+            has_view_geometry = views is not None and len(views) >= 2 and len(targets) >= 2
+            if has_view_geometry:
                 footprints = tuple(
                     self._screen_footprint_pixels(views[index], targets[index])
                     for index in range(2)
                 )
-            valid_footprints = tuple(item for item in footprints if item is not None)
+            valid_footprints = tuple(
+                item for item in footprints if item is not None and item[0] > 0.0 and item[1] > 0.0
+            )
             if valid_footprints:
                 footprint_width = max(item[0] for item in valid_footprints)
                 footprint_height = max(item[1] for item in valid_footprints)
@@ -12206,6 +14201,14 @@ class OpenXrVulkanPresenter(
                     footprint_height,
                     oversample=self._screen_oversample_factor(),
                 )
+            elif has_view_geometry:
+                # Looking away is not a new sampling target. Keep the last
+                # visible extent instead of switching to the headset tier.
+                active = self._active_screen_sampling_plan
+                if active is not None and (active.source_width, active.source_height) == source_size:
+                    plan = active
+                else:
+                    plan = build_projection_screen_sampling_plan(*source_size, *source_size)
             else:
                 # Compatibility fallback for callers without view geometry.
                 plan = build_screen_sampling_plan(
@@ -12394,7 +14397,9 @@ class OpenXrVulkanPresenter(
         reads: dict[str, Future[bytes]] = {}
         if self.config.filament_glb_path:
             reads["environment"] = executor.submit(
-                Path(self.config.filament_glb_path).read_bytes
+                load_room_glb,
+                self.config.filament_glb_path,
+                cap=int(self.config.filament_room_texture_cap),
             )
         if (
             self._controller_brand is not None
@@ -12483,12 +14488,14 @@ class OpenXrVulkanPresenter(
             zip((self._grip_mat_l, self._grip_mat_r), (self._aim_mat_l, self._aim_mat_r))
         ):
             last_move = self._laser_last_move_l if hand == 0 else self._laser_last_move_r
+            # Desktop mouse/keyboard priority is an input-routing state, not
+            # controller activity. Keeping the native controller overlay alive
+            # merely because the user touched the desktop would force a second
+            # full-resolution Filament pass every frame while both hands are
+            # visually idle.
             active = (
                 grip_matrix is not None
-                and (
-                    self._physical_input_override
-                    or self._frame_now - float(last_move) <= self._LASER_HIDE_AFTER
-                )
+                and self._frame_now - float(last_move) <= self._LASER_HIDE_AFTER
             )
             if getattr(bridge, "controller_visibility_abi_available", False):
                 bridge.set_controller_visible(hand, active)
@@ -12674,6 +14681,14 @@ class OpenXrVulkanPresenter(
         self._screen_crop_hysteresis_candidate = None
         self._screen_crop_hysteresis_hits = 0
 
+    def _request_auto_crop(self) -> None:
+        self._screen_dynamic_crop = False
+        self._screen_auto_crop_pending = True
+        self._screen_crop_detector_inflight = False
+        self._screen_crop_detector_next = 0.0
+        self._reset_screen_crop_hysteresis()
+        self._refresh_crop_menu_values()
+
     def _screen_crop_source_request(self) -> tuple[tuple[float, float, float, float], bool]:
         """Return the active crop and whether the next Glow compute job scans bars."""
         now = time.monotonic()
@@ -12773,6 +14788,9 @@ class OpenXrVulkanPresenter(
             width = float(value["width"])
             height = float(value["height"])
             half_angle = float(value.get("curve_half_angle_rad", 0.0))
+            curve_custom_angle = float(
+                value.get("curve_custom_angle_rad", half_angle)
+            )
             crop_width_percent = float(value.get("crop_width_percent", 0.0))
             crop_height_percent = float(value.get("crop_height_percent", 0.0))
         except (KeyError, TypeError, ValueError):
@@ -12784,6 +14802,7 @@ class OpenXrVulkanPresenter(
             or not math.isfinite(width)
             or not math.isfinite(height)
             or not math.isfinite(half_angle)
+            or not math.isfinite(curve_custom_angle)
             or not math.isfinite(crop_width_percent)
             or not math.isfinite(crop_height_percent)
             or width <= 0.0
@@ -12796,46 +14815,81 @@ class OpenXrVulkanPresenter(
             "height": height,
             "rotation_deg": rotation,
             "curved": bool(value.get("curved", half_angle > 0.0)),
+            "curve_custom": bool(value.get("curve_custom", False)),
+            "curve_custom_enabled": bool(value.get(
+                "curve_custom_enabled", value.get("curve_custom", False)
+            )),
+            "curve_custom_angle_rad": max(
+                0.0, min(curve_custom_angle, math.pi / 2.0)
+            ),
             "curve_half_angle_rad": max(0.0, min(half_angle, math.pi / 2.0)),
             "crop_width_percent": max(0.0, min(45.0, crop_width_percent)),
             "crop_height_percent": max(0.0, min(45.0, crop_height_percent)),
+            "crop_enabled": bool(value.get("crop_enabled", True)),
             "dynamic_crop": bool(value.get("dynamic_crop", False)),
         }
         edges = value.get("crop_edges_percent")
         if isinstance(edges, (list, tuple)) and len(edges) == 4:
             left, top = crop_percent(edges[0]), crop_percent(edges[1])
             normalized["crop_edges_percent"] = (left, top, crop_percent(edges[2], left), crop_percent(edges[3], top))
+        size_scale = value.get("size_scale")
+        if type(size_scale) in (int, float) and 0.25 <= size_scale <= 2.0:
+            normalized["size_scale"] = float(size_scale)
         return normalized
 
     def _screen_state_for_environment(self) -> dict[str, Any] | None:
         states = getattr(self.config, "filament_screen_states", {})
         if not isinstance(states, dict):
             return None
-        return self._normalize_screen_state(
-            states.get(self._filament_screen_state_environment)
-        )
+        environment = self._filament_screen_state_environment
+        state = states.get(environment)
+        if state is None:
+            state = next((value for key, value in states.items() if str(key).casefold() == environment.casefold()), None)
+        return self._normalize_screen_state(state)
 
     def _apply_persisted_screen_state(self) -> None:
         state = self._filament_screen_persisted_state
         if state is None or self._filament_screen is None:
             return
         _position, default_width, default_height, default_rotation = self._filament_screen
+        profile_geometry_locked = self._environment_screen_position_locked()
+        position = _position if profile_geometry_locked else state.get("position", _position)
+        rotation = default_rotation if profile_geometry_locked else state.get("rotation_deg", default_rotation)
         self._filament_screen = (
-            tuple(state.get("position", _position)),
-            float(state.get("width", default_width)),
-            float(state.get("height", default_height)),
-            tuple(state.get("rotation_deg", default_rotation)),
+            tuple(position),
+            float(default_width if profile_geometry_locked else state.get("width", default_width)),
+            float(default_height if profile_geometry_locked else state.get("height", default_height)),
+            tuple(rotation),
         )
+        if profile_geometry_locked:
+            self._room_screen_size_scale = float(state.get("size_scale", 1.0))
+            self._restore_room_locked_screen_pose()
         if self._settings_menu_allow_curve:
             self._screen_curve_half_angle = float(
                 state.get("curve_half_angle_rad", self._screen_curve_half_angle)
+            )
+            self._screen_curve_custom = bool(
+                state.get("curve_custom", self._screen_curve_custom)
+            )
+            self._screen_curve_custom_enabled = bool(
+                state.get(
+                    "curve_custom_enabled",
+                    state.get("curve_custom", self._screen_curve_custom_enabled),
+                )
+            )
+            self._screen_curve_custom_angle = float(
+                state.get("curve_custom_angle_rad", self._screen_curve_half_angle)
             )
             self._screen_curved = bool(
                 state.get("curved", self._screen_curve_half_angle > 1e-6)
             )
         else:
             self._screen_curve_half_angle = 0.0
+            self._screen_curve_custom = False
+            self._screen_curve_custom_enabled = False
+            self._screen_curve_custom_angle = 0.0
             self._screen_curved = False
+        self._settings_menu.screen_curve_custom = self._screen_curve_custom
         self._screen_crop_width_percent = self._clamp_screen_crop_percent(
             state.get("crop_width_percent", 0.0)
         )
@@ -12843,7 +14897,11 @@ class OpenXrVulkanPresenter(
             state.get("crop_height_percent", 0.0)
         )
         self._screen_crop_edges = state.get("crop_edges_percent")
+        self._screen_crop_enabled = bool(state.get("crop_enabled", True))
+        self._screen_crop_editing = False
         self._screen_dynamic_crop = bool(state.get("dynamic_crop", False))
+        self._refresh_crop_menu_values()
+        self._settings_menu.mark_dirty()
         self._screen_auto_crop_pending = False
         self._screen_crop_detector_inflight = False
         self._screen_crop_detector_next = 0.0
@@ -12860,29 +14918,43 @@ class OpenXrVulkanPresenter(
             float(height),
             *(float(item) for item in rotation),
             bool(self._screen_curved),
+            bool(self._screen_curve_custom),
+            bool(self._screen_curve_custom_enabled),
+            float(self._screen_curve_custom_angle),
             float(self._screen_curve_half_angle),
             *self._screen_crop_sides(),
+            bool(self._screen_crop_enabled),
             bool(self._screen_dynamic_crop),
         )
 
     def _screen_state_payload(self) -> dict[str, Any] | None:
         if self._filament_screen is None:
             return None
-        position, width, height, rotation = self._filament_screen
-        return {
+        anchor = self._room_screen_anchor()
+        position, width, height, rotation = anchor or self._filament_screen
+        payload = {
             "position": [float(item) for item in position],
             "width": float(width),
             "height": float(height),
             "rotation_deg": [float(item) for item in rotation],
             "curved": bool(self._screen_curved),
+            "curve_custom": bool(self._screen_curve_custom),
+            "curve_custom_enabled": bool(self._screen_curve_custom_enabled),
+            "curve_custom_angle_rad": float(self._screen_curve_custom_angle),
             "curve_half_angle_rad": float(self._screen_curve_half_angle),
             "crop_width_percent": (self._screen_crop_sides()[0] + self._screen_crop_sides()[2]) * 0.5,
             "crop_height_percent": (self._screen_crop_sides()[1] + self._screen_crop_sides()[3]) * 0.5,
             "crop_edges_percent": list(self._screen_crop_sides()),
+            "crop_enabled": bool(self._screen_crop_enabled),
             "dynamic_crop": bool(self._screen_dynamic_crop),
         }
+        if anchor is not None:
+            payload["size_scale"] = self._room_screen_size_scale
+        return payload
 
     def _persist_screen_state_if_changed(self) -> None:
+        if not self._filament_screen_head_initialized and not self._environment_screen_position_locked():
+            return
         signature = self._screen_state_signature()
         if signature is None or signature == self._filament_screen_last_persisted_signature:
             return
@@ -12891,6 +14963,8 @@ class OpenXrVulkanPresenter(
         self._persist_screen_state()
 
     def _persist_screen_state(self, *, force: bool = False) -> None:
+        if self._crop_edit_start is not None:
+            return
         payload = self._screen_state_payload()
         if payload is None or not callable(self._on_controller_shortcut):
             return
@@ -13210,7 +15284,8 @@ class OpenXrVulkanPresenter(
                 "rotation_deg": [0.0, 0.0, 0.0],
             }
         if isinstance(screen, dict):
-            self._settings_menu_allow_curve = bool(screen.get("allow_curve", True))
+            profile_allows_curve = bool(screen.get("allow_curve", True))
+            self._settings_menu_allow_curve = profile_allows_curve
             profile_curved = bool(screen.get("curved", False))
             try:
                 profile_half_angle = float(
@@ -13225,8 +15300,11 @@ class OpenXrVulkanPresenter(
                 0.0,
                 min(profile_half_angle, math.pi / 2.0),
             )
+            self._screen_curve_custom = False
+            self._screen_curve_custom_enabled = False
+            self._screen_curve_custom_angle = 0.0
             self._screen_curved = (
-                self._settings_menu_allow_curve
+                profile_allows_curve
                 and self._screen_curve_half_angle > 1e-6
             )
             if not self._screen_curved:
@@ -13240,14 +15318,41 @@ class OpenXrVulkanPresenter(
                 and isinstance(rotation, (list, tuple))
                 and len(rotation) >= 3
             ):
+                screen_position_array = np.asarray(screen_position[:3], dtype=np.float64)
+                screen_rotation = tuple(float(value) for value in rotation[:3])
+                # The OpenXR camera and the Filament GLB are rendered in the
+                # scene-local coordinate system. A scene-space screen is already
+                # authored in that system, so applying model_position/model_rotation
+                # again shifts it away from the modelled display or turns it.
+                # World-space legacy profiles still need the inverse model transform.
+                if str(screen.get("screen_space", "world")).strip().lower() not in {
+                    "scene", "glb", "local",
+                }:
+                    model_position = profile.get("model_position", profile.get("position", [0.0, 0.0, 0.0]))
+                    model_rotation = profile.get("model_rotation_deg", [0.0, 0.0, 0.0])
+                    model_scale = profile.get("model_scale", [1.0, 1.0, 1.0])
+                    model_matrix = euler_to_mat4(*(
+                        math.radians(float(value)) for value in model_rotation[:3]
+                    )).astype(np.float64)
+                    model_matrix[:3, :3] = model_matrix[:3, :3] @ np.diag(
+                        np.asarray(model_scale[:3], dtype=np.float64)
+                    )
+                    model_matrix[:3, 3] = np.asarray(model_position[:3], dtype=np.float64)
+                    world_pose = euler_to_mat4(*(
+                        math.radians(value) for value in screen_rotation
+                    )).astype(np.float64)
+                    world_pose[:3, 3] = screen_position_array
+                    local_pose = np.linalg.inv(model_matrix) @ world_pose
+                    screen_position_array = local_pose[:3, 3]
+                    screen_rotation = self._rotation_delta_euler_degrees(local_pose[:3, :3])
                 self._filament_screen = (
-                    tuple(float(value) for value in screen_position[:3]),
+                    tuple(float(value) for value in screen_position_array),
                     float(screen.get("width", 2.4)),
                     float(screen.get(
                         "height",
                         float(screen.get("width", 2.4)) * 9.0 / 16.0,
                     )),
-                    tuple(float(value) for value in rotation[:3]),
+                    screen_rotation,
                 )
                 self._filament_screen_initial = self._filament_screen
         if self._filament_screen_profile_authored:
@@ -13378,6 +15483,8 @@ class OpenXrVulkanPresenter(
         # Controller action spaces must use the same calibrated world space.
         self._xr_space = new_space
         self._profile_space_pose_in_reference = space_pose.astype(np.float32)
+        self._restore_room_locked_screen_pose()
+        self._tool_panels_recall_pending = True
         if preserve_anchor:
             self._profile_space_calibration_pass = 2
             self._profile_space_applied = True
@@ -14283,17 +16390,317 @@ class OpenXrVulkanPresenter(
             >= self._filament_multiview_layer_readback_delay_frames
         )
 
+    def _refresh_filament_environment_animation_state(
+        self, bridge: Any, *, reset_cache: bool = True
+    ) -> None:
+        animation_count = getattr(bridge, "animation_count", None)
+        self._filament_environment_animation_count = int(
+            animation_count()
+            if callable(animation_count) and self.config.filament_glb_path
+            else 0
+        )
+        if reset_cache:
+            # A hot switch starts a fresh static-room validity window. Runtime
+            # cache failures from the previous GLB must not disable the new one.
+            self._filament_background_cache_unavailable = False
+            self._filament_background_cache_logged = False
+            self._close_filament_background_cache()
+
+    def _close_filament_background_cache(self) -> None:
+        for image in self._filament_background_cache_images:
+            try:
+                image.close()
+            except Exception:
+                pass
+        self._filament_background_cache_images.clear()
+        self._filament_background_cache_key = None
+        self._filament_background_cache_candidate_key = None
+        self._filament_background_cache_valid = False
+        self._filament_background_cache_timeline = 0
+        self._filament_background_copy_timeline = 0
+
+    def _disable_filament_background_cache(self, reason: str) -> None:
+        if not self._filament_background_cache_unavailable:
+            self._filament_background_cache_unavailable = True
+            print(
+                "[OpenXRViewer] Filament static background cache disabled: "
+                f"{reason}",
+                flush=True,
+            )
+        self._close_filament_background_cache()
+
+    def _filament_static_background_key(
+        self,
+        render_views: list[Any],
+        source_frame: VulkanStereoOutputFrame | None,
+    ) -> tuple[Any, ...] | None:
+        """Return an exact visual key for the static Filament background.
+
+        Authored rooms are expensive to rasterize every XR refresh. When the
+        head and virtual screen light are unchanged, the room image is the
+        same at the target resolution. Reusing the cached color image keeps
+        the full-resolution 3D result and only avoids redundant GPU work.
+        """
+        bridge = self.filament_bridge
+        finished_available = bool(
+            getattr(bridge, "finished_drawing_semaphore_abi_available", False)
+        )
+        if (
+            self._filament_background_cache_unavailable
+            or self._multiview_active
+            or self._filament_depth_attachments_bound
+            or not self.config.filament_glb_path
+            or self.config.filament_panorama_path
+            or self._filament_environment_animation_count > 0
+            or not self._filament_controller_overlay_after_composer
+            or not bool(getattr(bridge, "background_frame_abi_available", False))
+            or _env_flag("D2S_DISABLE_FILAMENT_BACKGROUND_CACHE", default=False)
+            or self._rocm_deferred_filament_eye_end_enabled(
+                bridge, finished_available=finished_available
+            )
+            or len(render_views) < 2
+            or not isinstance(source_frame, VulkanStereoOutputFrame)
+        ):
+            return None
+
+        def quantized(value: Any, digits: int) -> float:
+            return round(float(value), digits)
+
+        def vector(value: Any, digits: int) -> tuple[float, ...]:
+            try:
+                return tuple(quantized(component, digits) for component in value)
+            except TypeError:
+                return ()
+
+        parts: list[tuple[str, Any]] = []
+
+        def add(label: str, value: Any) -> None:
+            parts.append((label, value))
+
+        def extend(label: str, values: Any) -> None:
+            for index, value in enumerate(values):
+                add(f"{label}[{index}]", value)
+
+        add("bridge", id(bridge))
+        add("glb", str(self.config.filament_glb_path))
+        add("profile", str(self.config.filament_profile_path or ""))
+        add("lighting_preset", int(self._filament_lighting_preset_index))
+        add("exposure", quantized(self._filament_scene_exposure, 4))
+        add("skybox", quantized(self._filament_skybox_brightness, 4))
+        add("ambient_color", vector(self._filament_ambient_light_color, 4))
+        add("ambient_intensity", quantized(self._filament_ambient_light_intensity_lux, 4))
+        add("fill_color", vector(self._filament_fill_light_color, 4))
+        add("fill_intensity", quantized(self._filament_fill_light_intensity, 4))
+        add("fill_direction", vector(self._filament_fill_light_direction, 4))
+        add("controller_light", quantized(self._controller_light_intensity_candela, 4))
+        add("head_weight", quantized(self._controller_head_light_weight, 4))
+        add("head_offset", vector(self._controller_head_light_offset, 4))
+        add("head_falloff", quantized(self._controller_head_light_falloff, 4))
+        add("head_shadows", bool(self._controller_head_light_cast_shadows))
+        add("top_weight", quantized(self._controller_top_light_weight, 4))
+        add("top_color", vector(self._controller_top_light_color, 4))
+        add("top_offset", vector(self._controller_top_light_offset, 4))
+        add("top_falloff", quantized(self._controller_top_light_falloff, 4))
+        add("top_shadows", bool(self._controller_top_light_cast_shadows))
+        add(
+            "screen_intensity",
+            quantized(self._environment_screen_light_intensity_candela, 4),
+        )
+        add(
+            "screen_saturation",
+            quantized(self._environment_screen_light_saturation, 4),
+        )
+        add(
+            "screen_max_luminance",
+            quantized(self._environment_screen_light_max_luminance, 4),
+        )
+        add(
+            "screen_smoothing",
+            quantized(self._environment_screen_light_smoothing_seconds, 4),
+        )
+        add("screen_falloff", quantized(self._environment_screen_light_falloff, 4))
+        add("screen_offset", quantized(self._environment_screen_light_offset, 4))
+        add("screen_shadows", bool(self._environment_screen_light_cast_shadows))
+        add("screen_enabled", bool(self._environment_screen_light_enabled))
+        for eye_index, view in enumerate(render_views[:2]):
+            pose = view.pose
+            position = pose.position
+            orientation = pose.orientation
+            position_values = (
+                (position.x, position.y, position.z)
+                if hasattr(position, "x")
+                else tuple(position)
+            )
+            orientation_values = (
+                (orientation.x, orientation.y, orientation.z, orientation.w)
+                if hasattr(orientation, "x")
+                else tuple(orientation)
+            )
+            fov = view.fov
+            # Tracking noise below one millimetre / 0.01 degree is
+            # sub-pixel at room scale. Quantizing it lets the static-room
+            # cache hit while remaining visually identical, while any real
+            # head movement still invalidates the cache immediately.
+            extend(
+                f"eye{eye_index}.position",
+                (quantized(value, 3) for value in position_values),
+            )
+            extend(
+                f"eye{eye_index}.orientation",
+                (quantized(value, 4) for value in orientation_values),
+            )
+            extend(
+                f"eye{eye_index}.fov",
+                (
+                    quantized(getattr(fov, f"angle_{edge}"), 4)
+                    for edge in ("left", "down", "right", "up")
+                ),
+            )
+
+        effective_screen = self._effective_filament_screen()
+        if effective_screen is None:
+            return None
+        screen_pose = self._filament_screen_pose_mat4()
+        extend(
+            "screen_pose.position",
+            (quantized(value, 3) for value in screen_pose[:3, 3]),
+        )
+        extend(
+            "screen_pose.rotation",
+            (quantized(value, 4) for value in screen_pose[:3, :3].reshape(-1)),
+        )
+        add("screen_width", quantized(effective_screen[1], 3))
+        add("screen_height", quantized(effective_screen[2], 3))
+        add("screen_curved", bool(self._screen_curved))
+        add(
+            "screen_curve",
+            quantized(self._effective_screen_curve_half_angle(), 6),
+        )
+
+        # Only the applied area-light color affects Filament. Keying all 72
+        # raw edge samples made unrelated per-sample noise invalidate an
+        # otherwise identical room image.
+        add(
+            "screen_light_applied",
+            vector(self._environment_screen_light_applied_color, 2),
+        )
+        if _env_flag("D2S_DEBUG_BACKGROUND_CACHE_KEY", default=False):
+            previous = getattr(
+                self, "_filament_background_cache_last_debug_key", None
+            )
+            current = tuple(parts)
+            if previous is not None and len(previous) == len(current):
+                changed = [
+                    left[0]
+                    for left, right in zip(previous, current, strict=True)
+                    if left[1] != right[1]
+                ]
+                if changed:
+                    print(
+                        "[OpenXRViewer] Filament background cache key changed: "
+                        + ",".join(changed[:16]),
+                        flush=True,
+                    )
+            self._filament_background_cache_last_debug_key = current
+        return tuple(parts)
+
+    def _ensure_filament_background_cache(
+        self,
+        acquired_images: list[tuple[_EyeSwapchain, int]],
+    ) -> None:
+        expected = [
+            (int(eye.width), int(eye.height), int(eye.resources[index].format))
+            for eye, index in acquired_images
+        ]
+        existing = [
+            (int(image.width), int(image.height), int(image.format))
+            for image in self._filament_background_cache_images
+        ]
+        if existing == expected:
+            return
+        self._close_filament_background_cache()
+        self._filament_background_cache_images = [
+            VulkanTransientImage(
+                self.vulkan,
+                width,
+                height,
+                format=image_format,
+                label=f"filament-background-cache-eye{eye_index}",
+            )
+            for eye_index, (width, height, image_format) in enumerate(expected)
+        ]
+
+    def _copy_filament_background_cache(
+        self,
+        source_images: list[VulkanImageResource],
+        destination_images: list[VulkanImageResource],
+    ) -> int:
+        if (
+            len(self._filament_background_cache_images) != len(source_images)
+            or len(source_images) != len(destination_images)
+        ):
+            raise ValueError("Filament background cache image count mismatch")
+        timelines: list[int] = []
+        for source, destination in zip(source_images, destination_images, strict=True):
+            timelines.append(
+                int(
+                    self.vulkan.copy_image(
+                        source,
+                        destination,
+                        wait_for_timeline=self._filament_background_cache_timeline,
+                    )
+                )
+            )
+            self._filament_background_cache_timeline = timelines[-1]
+        return max(timelines, default=0)
+
     def _render_filament_for_projection_composer(
         self,
         render_views: list[Any],
         acquired_images: list[tuple[_EyeSwapchain, int]],
         animation_time: float,
         record_time: Callable[[str, float], None],
+        source_frame: VulkanStereoOutputFrame | None = None,
     ) -> list[Any]:
         """Render environment/controllers before Composer overlays the SBS image."""
         bridge = self.filament_bridge
         if bridge is None or len(acquired_images) != 2:
             return []
+        cache_key = self._filament_static_background_key(render_views, source_frame)
+        if (
+            cache_key is not None
+            and self._filament_background_cache_valid
+            and cache_key == self._filament_background_cache_key
+        ):
+            restore_started = time.perf_counter()
+            try:
+                self._ensure_filament_background_cache(acquired_images)
+                timeline = self._copy_filament_background_cache(
+                    [image.resource for image in self._filament_background_cache_images],
+                    [eye.resources[index] for eye, index in acquired_images],
+                )
+            except Exception as exc:
+                self._disable_filament_background_cache(
+                    f"restore {type(exc).__name__}: {exc}"
+                )
+            else:
+                self._filament_background_copy_timeline = int(timeline)
+                self._filament_background_frame_count += 1
+                if self._on_breakdown_inc is not None:
+                    self._on_breakdown_inc("openxr_filament_background_cache_hit", 1)
+                record_time(
+                    "openxr_filament_background_cache_restore",
+                    restore_started,
+                )
+                if not self._filament_background_cache_logged:
+                    self._filament_background_cache_logged = True
+                    print(
+                        "[OpenXRViewer] Filament static background cache active: "
+                        "full-resolution room reuse",
+                        flush=True,
+                    )
+                return []
+
         finished_available = bool(
             getattr(bridge, "finished_drawing_semaphore_abi_available", False)
         )
@@ -14359,6 +16766,55 @@ class OpenXrVulkanPresenter(
                 except Exception:
                     pass
             raise
+        self._filament_background_copy_timeline = 0
+        if cache_key is not None:
+            if cache_key == self._filament_background_cache_candidate_key:
+                capture_started = time.perf_counter()
+                try:
+                    self._ensure_filament_background_cache(acquired_images)
+                    source_images = [
+                        eye.resources[index] for eye, index in acquired_images
+                    ]
+                    vk = self.vulkan.vk
+                    for source in source_images:
+                        # Filament renders outside VulkanContext's tracked
+                        # command stream. Its swapchain image is a completed
+                        # color attachment when end_frame() returns.
+                        self.vulkan.register_image_state(
+                            source.image,
+                            ImageState(
+                                layout=vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                access_mask=vk.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                stage_mask=vk.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                queue_family_index=self.vulkan.queue_family_index,
+                            ),
+                        )
+                    timeline = self._copy_filament_background_cache(
+                        source_images,
+                        [image.resource for image in self._filament_background_cache_images],
+                    )
+                except Exception as exc:
+                    self._disable_filament_background_cache(
+                        f"capture {type(exc).__name__}: {exc}"
+                    )
+                else:
+                    self._filament_background_cache_key = cache_key
+                    self._filament_background_cache_valid = True
+                    self._filament_background_copy_timeline = int(timeline)
+                    if self._on_breakdown_inc is not None:
+                        self._on_breakdown_inc("openxr_filament_background_cache_store", 1)
+                    record_time(
+                        "openxr_filament_background_cache_capture",
+                        capture_started,
+                    )
+            else:
+                self._filament_background_cache_valid = False
+                self._filament_background_cache_key = None
+                self._filament_background_cache_candidate_key = cache_key
+        else:
+            self._filament_background_cache_valid = False
+            self._filament_background_cache_key = None
+            self._filament_background_cache_candidate_key = None
         self._filament_background_frame_count += 1
         return semaphores
 
@@ -14527,7 +16983,6 @@ class OpenXrVulkanPresenter(
             and not self.config.filament_glb_path
             and not self.config.filament_panorama_path
             and not self._multiview_active
-            and not self._passthrough_backdrop
             and not self._filament_projection_only
             and self._filament_controller_overlay_after_composer
             and getattr(self.filament_bridge, "controller_overlay_abi_available", False)
@@ -14547,6 +17002,7 @@ class OpenXrVulkanPresenter(
         clear_alpha = float(self.config.clear_color[3])
         return bool(
             self._can_skip_filament_background()
+            and not self._passthrough_backdrop
             and not self._rocm_backend
             and self._filament_glow_mode == "off"
             and not self.config.filament_panorama_path
@@ -14759,16 +17215,24 @@ class OpenXrVulkanPresenter(
             self._vulkan_projection_composer_requested
             and isinstance(composer_frame, VulkanStereoOutputFrame)
         )
+        glow_state = self._projection_glow_state()
+        # Keep Glow in the eye Projection target over its full-view green
+        # clear. Flattening it onto a finite screen-aligned Quad introduces a
+        # moving boundary and loses the original effect depth under head motion.
+        self._passthrough_glow_quad_active = False
+        glow_requires_projection = bool(
+            glow_state is not None
+            and self._filament_glow_mode in {"glow", "veil"}
+        )
+        passthrough_quad_screen = self._passthrough_backdrop
         controller_depth_overlay = self._controller_overlay_requires_projection_screen()
         # Glow has inner and outer bands. Veil extends toward the viewer.
         # Keep the original shared eye target for effects crossing the screen.
         use_screen_quad_reprojection = bool(
             self._screen_quad_reprojection_requested
-            and not controller_depth_overlay
-            and not (
-                self._filament_glow_mode in {"glow", "veil"}
-                and self._projection_glow_state() is not None
-            )
+            and not self._environment_screen_position_locked()
+            and (not controller_depth_overlay or passthrough_quad_screen)
+            and (not glow_requires_projection or passthrough_quad_screen)
             and (
                 self._can_use_screen_quad_reprojection(composer_frame)
                 or bool(self._last_screen_quad_layers)
@@ -14973,6 +17437,7 @@ class OpenXrVulkanPresenter(
             if not render_succeeded and use_vulkan_projection_composer:
                 try:
                     filament_hdr_sources: tuple[Any, ...] = ()
+                    filament_background_copy_timeline = 0
                     skip_filament_background = self._can_skip_filament_background()
                     controller_underlay = self._can_precompose_filament_controllers()
                     controller_underlay_failed = False
@@ -15024,6 +17489,14 @@ class OpenXrVulkanPresenter(
                                         acquired_images,
                                         animation_time,
                                         record_time,
+                                        source_frame=presentation_frame,
+                                    )
+                                )
+                                filament_background_copy_timeline = int(
+                                    getattr(
+                                        self,
+                                        "_filament_background_copy_timeline",
+                                        0,
                                     )
                                 )
                             filament_composer_rendered = True
@@ -15031,6 +17504,7 @@ class OpenXrVulkanPresenter(
                             filament_background_failed = True
                             filament_composer_wait_semaphores = []
                             filament_hdr_sources = ()
+                            filament_background_copy_timeline = 0
                             filament_composer_rendered = False
                             controller_underlay = False
                             deferred_finish = getattr(
@@ -15070,6 +17544,7 @@ class OpenXrVulkanPresenter(
                             filament_hdr_sources=filament_hdr_sources,
                             controller_underlay=controller_underlay,
                             skip_screen=skip_projection_screen,
+                            background_wait_timeline=filament_background_copy_timeline,
                         )
                     else:
                         composer_timeline = self._render_vulkan_projection_composer(
@@ -15078,6 +17553,7 @@ class OpenXrVulkanPresenter(
                             composition_views,
                             skip_screen=skip_projection_screen,
                             clear_glow_target=skip_filament_background and not skip_projection_screen,
+                            background_wait_timeline=filament_background_copy_timeline,
                         )
                     # The screen submission consumes the Filament completion
                     # semaphores as a single stereo pair. Do not wait them again
@@ -15151,6 +17627,11 @@ class OpenXrVulkanPresenter(
                         ] = int(composer_timeline)
                     render_succeeded = True
                 except Exception as exc:
+                    if self._vulkan_device_is_lost():
+                        self._request_fatal_device_loss(
+                            reason=f"projection: {type(exc).__name__}: {exc}"
+                        )
+                        raise
                     use_vulkan_projection_composer = False
                     # The fallback renders only the Filament environment and
                     # controllers. The SBS image stays Composer-only.
@@ -15456,36 +17937,31 @@ class OpenXrVulkanPresenter(
                 filament_queue_lock.release()
                 filament_queue_locked = False
             release_started = time.perf_counter()
-            wait_before_release = os.environ.get(
-                "D2S_OPENXR_WAIT_BEFORE_SWAPCHAIN_RELEASE", "1"
-            ).strip().lower() not in {"0", "false", "off", "no"}
-            completion_timeline = 0
-            if wait_before_release and isinstance(composer_frame, VulkanStereoOutputFrame):
-                metadata = composer_frame.metadata or {}
-                completion_timeline = max(
-                    int(metadata.get("_vulkan_projection_completion_timeline", 0)),
-                    int(metadata.get("_vulkan_consumer_release_timeline", 0)),
-                )
-            wait_for_timeline = getattr(self.vulkan, "wait_for_timeline", None)
-            if completion_timeline > 0 and callable(wait_for_timeline):
-                wait_started = time.perf_counter()
-                wait_for_timeline(completion_timeline)
-                record_time(
-                    "openxr_wait_before_swapchain_release",
-                    wait_started,
-                )
-            self._wait_for_media_swapchain_release(output_frame, record_time)
-            for eye, _image_index in waited_images:
-                with getattr(self.vulkan, "_lock", nullcontext()):
-                    xr.release_swapchain_image(eye.handle)
-            record_time("openxr_projection_release_pair", release_started)
-            if (
-                isinstance(output_frame, VulkanStereoOutputFrame)
-                and not render_succeeded
-            ):
-                self._abort_output_frame(output_frame)
-            record_time("openxr_projection_total", projection_started)
-            self._projection_busy.clear()
+            try:
+                if not self._vulkan_device_is_lost():
+                    wait_before_release = _env_flag("D2S_OPENXR_WAIT_BEFORE_SWAPCHAIN_RELEASE", default=True)
+                    completion_timeline = 0
+                    if wait_before_release and isinstance(composer_frame, VulkanStereoOutputFrame):
+                        metadata = composer_frame.metadata or {}
+                        completion_timeline = max(
+                            int(metadata.get("_vulkan_projection_completion_timeline", 0)),
+                            int(metadata.get("_vulkan_consumer_release_timeline", 0)),
+                        )
+                    wait_for_timeline = getattr(self.vulkan, "wait_for_timeline", None)
+                    if completion_timeline > 0 and callable(wait_for_timeline):
+                        wait_started = time.perf_counter()
+                        wait_for_timeline(completion_timeline)
+                        record_time("openxr_wait_before_swapchain_release", wait_started)
+                    self._wait_for_media_swapchain_release(output_frame, record_time)
+                    for eye, _image_index in waited_images:
+                        with getattr(self.vulkan, "_lock", nullcontext()):
+                            xr.release_swapchain_image(eye.handle)
+                    record_time("openxr_projection_release_pair", release_started)
+                if isinstance(output_frame, VulkanStereoOutputFrame) and not render_succeeded:
+                    self._abort_output_frame(output_frame)
+            finally:
+                record_time("openxr_projection_total", projection_started)
+                self._projection_busy.clear()
         return OpenXrCompositionBuilder(xr, self.reference_space).projection_layer(
             composition_views, self.swapchains
         )
@@ -16497,11 +18973,17 @@ class OpenXrVulkanPresenter(
         if _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS"):
             return []
         if getattr(self, "_rocm_openxr_runtime_active", False):
-            allowed = {"controller_proxy_callout", "hand_help", "screen_crop_handles"}
-            if not self._settings_menu.visible:
-                allowed.update(
-                    key for key, hit in zip(_WINDOW_CURSOR_QUAD_KEYS, self._window_cursor_hits) if hit is not None
-                )
+            allowed = {
+                "controller_proxy_callout",
+                "hand_help",
+                *_HANDLE_QUAD_KEYS,
+            }
+            for hand, key in enumerate(_WINDOW_CURSOR_QUAD_KEYS):
+                if (
+                    self._window_cursor_hits[hand] is not None
+                    or self._settings_menu_hit_for_hand(hand) is not None
+                ):
+                    allowed.add(key)
             return [spec for spec in specs if spec[0] in allowed]
         return []
 
@@ -16529,9 +19011,7 @@ class OpenXrVulkanPresenter(
             last_move = (
                 self._laser_last_move_l if hand == 0 else self._laser_last_move_r
             )
-            if self._physical_input_override or (
-                now - float(last_move) <= self._LASER_HIDE_AFTER
-            ):
+            if now - float(last_move) <= self._LASER_HIDE_AFTER:
                 return True
         guide_state = self._controller_guide_diagnostics.get(
             "native" if self._controller_guide_quad_fallback else "submit"
@@ -16550,6 +19030,7 @@ class OpenXrVulkanPresenter(
         if (
             not isinstance(frame, VulkanStereoOutputFrame)
             or not self._screen_quad_reprojection_requested
+            or self._environment_screen_position_locked()
             or self._screen_quad_reprojection_unavailable
             or self._filament_screen is None
             or self.vulkan is None
@@ -16573,9 +19054,8 @@ class OpenXrVulkanPresenter(
         A flat dark-room screen with no tracked controllers has no Projection
         content. Keeping an empty per-eye Projection swapchain alive in that
         case serializes ``xrReleaseSwapchainImage`` behind the display
-        compositor and dominates the presenter frame time. Glow is carried by
-        the dedicated Quad Glow layer in this path; any controller, panorama,
-        GLB, passthrough, curved screen or unsupported Glow request keeps the
+        compositor and dominates the presenter frame time. Any enabled Glow,
+        controller, panorama, GLB, passthrough or curved screen keeps the
         existing Projection path.
         """
         if not (
@@ -16602,7 +19082,10 @@ class OpenXrVulkanPresenter(
         if not bool(getattr(self, "_filament_controller_overlay_empty", False)):
             return False
         mode = self._normalize_filament_glow_mode(self._filament_glow_mode)
-        if mode != "off" and not self._quad_glow_active:
+        # Glow is scene content independent of the controller overlay. Keep its
+        # Projection target alive even when controllers become idle; a cached
+        # Quad-active flag does not prove that this frame submits Glow layers.
+        if mode != "off":
             return False
         return True
 
@@ -16621,12 +19104,14 @@ class OpenXrVulkanPresenter(
         self, acquired_images: list[tuple[_EyeSwapchain, int]],
         *, clear_color: tuple[float, float, float, float] | None = None,
     ) -> None:
+        if clear_color is None or self._passthrough_backdrop:
+            clear_color = self._projection_clear_color()
         for eye_index, (eye, image_index) in enumerate(acquired_images):
             array_layers = range(eye.array_size) if len(acquired_images) == 1 else (0,)
             for array_layer in array_layers:
                 self.vulkan.clear_color_image(
                     eye.resources[image_index].image,
-                    self.config.clear_color if clear_color is None else clear_color,
+                    clear_color,
                     base_array_layer=array_layer,
                 )
 
@@ -16637,13 +19122,13 @@ class OpenXrVulkanPresenter(
         width: int,
         height: int,
     ) -> list[Any]:
-        """Render Glow into a separate transparent Quad layer.
+        """Render Glow into a separate transparent composition layer.
 
         This diagnostic path is opt-in. Normal playback draws the effect in
         the Projection layer with the original per-eye geometry.
         """
         self._quad_glow_active = False
-        if self._screen_curved or len(views) < 2 or self.vulkan is None:
+        if len(views) < 2 or self.vulkan is None:
             return []
         glow_source = (frame.metadata or {}).get("glow_vulkan_image")
         glow_state = self._projection_glow_state()
@@ -16685,6 +19170,10 @@ class OpenXrVulkanPresenter(
                         push_constants = self._projection_screen_push_constants(
                             views[eye_index], sampling
                         )
+                        if glow_state[0] == 2:
+                            push_constants = self._veil_eye_alignment_push_constants(
+                                push_constants, views, eye_index
+                            )
                         draws.append(
                             {
                                 "source": glow_source,
@@ -16698,7 +19187,7 @@ class OpenXrVulkanPresenter(
                                 "push_constants": push_constants,
                                 "glow_params": glow_state[1],
                                 "glow_mode": glow_state[0],
-                                "glow_curved": False,
+                                "glow_curved": bool(self._screen_curved),
                                 "clear_color": (0.0, 0.0, 0.0, 0.0),
                                 "wait_semaphore": None,
                             }
@@ -16708,6 +19197,7 @@ class OpenXrVulkanPresenter(
                         wait_for_timeline=0,
                         clear_target=True,
                     )
+
             if int(timeline) <= 0:
                 return []
             for eye, image_index in zip(
@@ -16723,20 +19213,33 @@ class OpenXrVulkanPresenter(
                     ),
                 )
             builder = OpenXrCompositionBuilder(self.xr, self.reference_space)
-            layers = [
-                builder.quad_layer(
-                    self._glow_quad_swapchains[eye_index],
-                    position,
-                    glow_world_width,
-                    glow_world_height,
-                    rotation,
-                    eye_index,
-                    layer_flags=(
-                        self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
-                    ),
-                )
-                for eye_index in (0, 1)
-            ]
+            layers = []
+            for eye_index in (0, 1):
+                if self._screen_curved:
+                    layer = self._screen_fps_cylinder_layer(
+                        {"swapchain": self._glow_quad_swapchains[eye_index].handle},
+                        width,
+                        height,
+                        position,
+                        (glow_world_width, glow_world_height),
+                        eye_index=eye_index,
+                        exterior=True,
+                    )
+                else:
+                    layer = builder.quad_layer(
+                        self._glow_quad_swapchains[eye_index],
+                        position,
+                        glow_world_width,
+                        glow_world_height,
+                        rotation,
+                        eye_index,
+                        layer_flags=(
+                            self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
+                        ),
+                    )
+                if layer is None:
+                    return []
+                layers.append(layer)
             self._quad_glow_active = True
             if not getattr(self, "_quad_glow_logged", False):
                 self._quad_glow_logged = True
@@ -16759,11 +19262,40 @@ class OpenXrVulkanPresenter(
                 )
             return []
 
+    def _projection_clear_color(self) -> tuple[float, float, float, float]:
+        if self._passthrough_backdrop:
+            return (0.0, 0.31854677812509186, 0.033104766570885055, 1.0)
+        return self.config.clear_color
+
+    def _screen_layer_settings_struct(self) -> Any | None:
+        if not self._composition_layer_settings_supported:
+            return None
+        if not _env_flag("D2S_OPENXR_LAYER_SETTINGS", default=True):
+            return None
+        flags_cls = getattr(self.xr, "CompositionLayerSettingsFlagsFB", None)
+        struct_cls = getattr(self.xr, "CompositionLayerSettingsFB", None)
+        if flags_cls is None or struct_cls is None:
+            return None
+        # Prefer Meta's lower-cost temporal filters. When its automatic filter
+        # extension exists, the compositor can skip or adjust them using the
+        # layer's pixel density, visibility, and current GPU load.
+        layer_flags = (
+            flags_cls.NORMAL_SUPER_SAMPLING_BIT
+            | flags_cls.NORMAL_SHARPENING_BIT
+        )
+        if (
+            self._automatic_layer_filter_supported
+            and _env_flag("D2S_OPENXR_AUTO_LAYER_FILTER", default=True)
+        ):
+            layer_flags |= flags_cls.AUTO_LAYER_FILTER_BIT
+        return struct_cls(layer_flags=layer_flags)
+
     def _build_screen_quad_layers(self) -> tuple[list[Any], list[str]]:
         position, screen_width, screen_height, rotation = self._effective_filament_screen()
         crop = self._screen_crop_uv()
         builder = OpenXrCompositionBuilder(self.xr, self.reference_space)
         layers, layer_types = [], []
+        layer_settings_structs: list[Any] = []
         for eye_index, swapchain in enumerate(self._quad_swapchains):
             rect = None
             if crop != (0.0, 0.0, 1.0, 1.0):
@@ -16772,6 +19304,11 @@ class OpenXrVulkanPresenter(
                 x1 = min(swapchain.width, round((crop[0] + crop[2]) * swapchain.width))
                 y1 = min(swapchain.height, round((crop[1] + crop[3]) * swapchain.height))
                 rect = (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+            settings_struct = self._screen_layer_settings_struct()
+            next_ptr = None
+            if settings_struct is not None:
+                layer_settings_structs.append(settings_struct)
+                next_ptr = ctypes.cast(ctypes.pointer(settings_struct), ctypes.c_void_p)
             cylinder_layer = self._screen_fps_cylinder_layer(
                 {"swapchain": swapchain.handle},
                 swapchain.width,
@@ -16779,6 +19316,7 @@ class OpenXrVulkanPresenter(
                 position,
                 (screen_width, screen_height),
                 eye_index=eye_index, sub_image_rect=rect,
+                next_ptr=next_ptr,
             )
             if cylinder_layer is not None:
                 layers.append(cylinder_layer)
@@ -16792,10 +19330,13 @@ class OpenXrVulkanPresenter(
                     )
                 if rect is not None:
                     layer_flags["sub_image_rect"] = rect
+                if next_ptr is not None:
+                    layer_flags["next_ptr"] = next_ptr
                 layers.append(builder.quad_layer(
                     swapchain, position, screen_width, screen_height, rotation, eye_index, **layer_flags,
                 ))
                 layer_types.append("Quad")
+        self._last_screen_quad_layer_settings = layer_settings_structs
         return layers, layer_types
 
     def _reuse_screen_quad_layers(self) -> None:
@@ -16852,9 +19393,14 @@ class OpenXrVulkanPresenter(
             self._screen_quad_texture_extent is not None
             and self._screen_quad_sampling_mode != "full_source"
         )
+        prefer_full_source_for_compositor = bool(
+            self._composition_layer_settings_supported
+            and _env_flag("D2S_OPENXR_LAYER_SETTINGS", default=True)
+        )
         sampled_texture = bool(
             self._screen_quad_sampled_texture_requested
             and not self._screen_quad_full_source_requested
+            and not prefer_full_source_for_compositor
             and (quality_size is not None or has_sampled_extent)
             and projection_pass is not None
         )
@@ -17046,7 +19592,10 @@ class OpenXrVulkanPresenter(
         self._screen_quad_soft_edges = self._screen_edge_softening
         self._screen_quad_edge_crop = edge_crop
         screen_layers, screen_layer_types = self._build_screen_quad_layers()
-        if views is not None and self._screen_quad_glow_requested:
+        self._quad_glow_active = False
+        if views is not None and (
+            self._screen_quad_glow_requested or self._passthrough_glow_quad_active
+        ):
             glow_layers = self._render_screen_quad_glow(
                 frame, views, width, height
             )
@@ -17108,7 +19657,7 @@ class OpenXrVulkanPresenter(
         return normalize_locale(os.environ.get("DESKTOP2STEREO_LOCALE") or LANG)
 
     def _filament_screen_pose_mat4(self) -> np.ndarray:
-        position, _width, _height, rotation = self._filament_screen or (
+        position, _width, _height, rotation = self._room_screen_anchor() or self._filament_screen or (
             (0.0, 1.2, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0)
         )
         pose = euler_to_mat4(
@@ -17202,22 +19751,34 @@ class OpenXrVulkanPresenter(
         position, rotation = self._overlay_pose_from_matrix(matrix)
         return _WINDOW_CURSOR_QUAD_KEYS[hand], rgba, position, (diameter, diameter), rotation
 
-    def _window_cursor_matrix(self, hit: tuple[float, float]) -> np.ndarray | None:
+    def _window_cursor_matrix(
+        self, hit: tuple[float, float], panel_key: str | None
+    ) -> np.ndarray | None:
         u, v = hit
-        if self._keyboard_visible:
+        if panel_key is None and self._keyboard_visible:
+            # Compatibility for older synthetic states that only retained UV.
+            panel_key = "keyboard"
+        if panel_key == "keyboard":
             pose = self._keyboard_pose_mat4()
             local_x = (u - 0.5) * self._keyboard_width
             local_y = (v - 0.5) * self._keyboard_height
             pose[:3, 3] += pose[:3, :3] @ (local_x, local_y, 0.011)
             return pose
+        if panel_key not in (None, "screen"):
+            return None
         screen = self._effective_filament_screen()
         if screen is None:
             return None
-        pose = euler_to_mat4(*(math.radians(value) for value in screen[3])).astype(np.float64)
+        position, _width, _height, rotation = screen
+        pose = euler_to_mat4(*(math.radians(value) for value in rotation)).astype(np.float64)
+        pose[:3, 3] = np.asarray(position, dtype=np.float64)
         if self._screen_curved:
-            angle = (2.0 * u - 1.0) * self._effective_screen_curve_half_angle()
-            pose[:3, :3] = pose[:3, :3] @ (
-                (math.cos(angle), 0, -math.sin(angle)), (0, 1, 0), (math.sin(angle), 0, math.cos(angle)),
+            half_angle = self._effective_screen_curve_half_angle()
+            angle = (2.0 * u - 1.0) * half_angle
+            tangent = np.asarray((math.cos(angle), 0.0, math.sin(angle)), dtype=np.float64)
+            normal = np.asarray((-math.sin(angle), 0.0, math.cos(angle)), dtype=np.float64)
+            pose[:3, :3] = pose[:3, :3] @ np.column_stack(
+                (tangent, np.asarray((0.0, 1.0, 0.0)), normal)
             )
         hit_world = self._screen_uv_to_world(u, v)
         if hit_world is None:
@@ -17231,14 +19792,23 @@ class OpenXrVulkanPresenter(
             return []
         specs = []
         for hand, window_hit in enumerate(self._window_cursor_hits):
+            if self._menu_claims_hand(hand):
+                # The settings-panel cursor owns this hand. A second cursor on
+                # the screen or keyboard behind it would be both duplicate and
+                # visually detached from the ray hit.
+                continue
+            navigation_hit = self._navigation_ray_hit(hand)
+            if navigation_hit is not None:
+                matrix = self._navigation_cursor_matrix(navigation_hit[0], navigation_hit[1])
+                specs.append(self._laser_cursor_spec(hand, rgba, matrix, head))
+                continue
             if window_hit is not None:
-                matrix = self._window_cursor_matrix(window_hit)
+                panel_key = self._window_cursor_panels[hand]
+                matrix = self._window_cursor_matrix(window_hit, panel_key)
                 if matrix is not None:
-                    ring = self._tool_quad_texture_cache.get("handle_cursor")
-                    if ring is None:
-                        ring = build_cursor_rgba(64, hollow=True)
-                        self._tool_quad_texture_cache["handle_cursor"] = ring
-                    specs.append(self._laser_cursor_spec(hand, ring, matrix, head))
+                    # Same solid-white centre as the screen cursor: a hollow ring
+                    # over the handle made the hit point hard to read.
+                    specs.append(self._laser_cursor_spec(hand, rgba, matrix, head))
                     continue
             origin, direction = self._controller_interaction_ray(hand)
             if origin is None or direction is None:
@@ -17258,12 +19828,13 @@ class OpenXrVulkanPresenter(
                     hand, browser=media_browser
                 )
             if keyboard_hit != (None, None) and keyboard_hit is not None:
-                pose = self._keyboard_pose_mat4()
                 x, y = (float(keyboard_hit[0]), float(keyboard_hit[1]))
-                local = np.asarray((x, y, 0.0), dtype=np.float64)
-                matrix = pose.copy()
-                matrix[:3, 3] = (
-                    pose[:3, 3] + pose[:3, :3] @ local + pose[:3, 2] * 0.003
+                matrix = self._window_cursor_matrix(
+                    (
+                        x / max(float(self._keyboard_width), 1e-6) + 0.5,
+                        y / max(float(self._keyboard_height), 1e-6) + 0.5,
+                    ),
+                    "keyboard",
                 )
             elif media_hit is not None:
                 matrix, media_size = self._media_overlay_matrix(
@@ -17284,52 +19855,30 @@ class OpenXrVulkanPresenter(
                 hit = self._screen_ray_hit_for_hand(hand)
                 if hit is None:
                     continue
-                u, v = (float(hit[0]), float(hit[1]))
-                _position, width, height, _rotation = self._filament_screen or (
-                    (0.0, 1.2, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0)
+                matrix = self._window_cursor_matrix(
+                    (float(hit[0]), float(hit[1])), "screen"
                 )
-                matrix = screen_pose.copy()
-                if self._screen_curved:
-                    half_angle = self._effective_screen_curve_half_angle()
-                    angle = -half_angle + 2.0 * half_angle * u
-                    tangent = np.asarray(
-                        (math.cos(angle), 0.0, math.sin(angle)),
-                        dtype=np.float64,
-                    )
-                    normal = np.asarray(
-                        (-math.sin(angle), 0.0, math.cos(angle)),
-                        dtype=np.float64,
-                    )
-                    curved_basis = np.column_stack(
-                        (tangent, np.asarray((0.0, 1.0, 0.0)), normal)
-                    )
-                    matrix[:3, :3] = screen_pose[:3, :3] @ curved_basis
-                    hit_world = self._screen_uv_to_world(u, v)
-                    if hit_world is None:
-                        continue
-                    matrix[:3, 3] = (
-                        hit_world + screen_pose[:3, :3] @ normal * 0.003
-                    )
-                else:
-                    matrix[:3, 3] = (
-                        screen_pose[:3, 3]
-                        + screen_pose[:3, :3]
-                        @ np.asarray(((u - 0.5) * float(width),
-                                      (v - 0.5) * float(height), 0.0), dtype=np.float64)
-                        + screen_pose[:3, 2] * 0.003
-                    )
+            if matrix is None:
+                continue
             specs.append(self._laser_cursor_spec(hand, rgba, matrix, head))
         return specs
 
     def _screen_exterior_handle_spec(self) -> tuple | None:
-        if self._settings_menu.visible:
-            return None
+        """Return the screen handle quad spec, whenever the screen is visible.
+
+        The screen's handle bar appears while its cursor is on the panel or its
+        perimeter, and stays briefly after the cursor leaves. A matching active
+        grab keeps it visible until release.
+        """
         crop = self._screen_crop_editing
+        environment_screen = self._environment_screen_position_locked()
         grab = self._window_handle_grab
-        if not crop and (
-            self._keyboard_visible or self._controller_input_disabled
-            or (grab is None and not 0.0 < self._frame_now <= self._window_handles_until)
-        ):
+        if self._controller_input_disabled:
+            return None
+        show_bar = (grab is not None and not grab.keyboard) or (
+            0.0 < self._frame_now <= self._window_handles_until
+        )
+        if not crop and not show_bar and not environment_screen:
             return None
         screen = self._effective_filament_screen()
         if screen is None:
@@ -17343,40 +19892,131 @@ class OpenXrVulkanPresenter(
         if crop:
             drag = self._crop_drag
             highlighted = drag[1] if drag is not None else self._crop_hover
-            texture = crop_handles_rgba(margins, highlighted, drag is not None, aspect_steps=aspect_steps)
-            overlay_height = height * (1.0 + 2.0 * pad_y)
+            texture = crop_handles_rgba(margins, highlighted, drag is not None, aspect_steps=aspect_steps,
+                                       toolbar=self._crop_edit_start is not None,
+                                       hovered_action=self._crop_action_hover, lang=self._overlay_language())
+            if self._crop_edit_start is not None:
+                overlay_position -= basis[:3, 1] * (height * pad_y * (1.0 + CROP_TOOLTIP_BAND_FACTOR) * 0.5)
+            overlay_height = height * (
+                1.0 + (3.0 + CROP_TOOLTIP_BAND_FACTOR if self._crop_edit_start is not None else 2.0) * pad_y
+            )
         else:
-            texture = self._window_handle_texture(margins, aspect_steps, grab)
-            overlay_position -= basis[:3, 1] * (height * pad_y * 0.5)
-            overlay_height = height * (1.0 + 3.0 * pad_y)
+            head = self._head_position_w
+            distance = 2.0
+            if head is not None:
+                distance = max(
+                    1e-3,
+                    float(
+                        np.linalg.norm(
+                            np.asarray(position, dtype=np.float64)
+                            - np.asarray(head, dtype=np.float64)
+                        )
+                    ),
+                )
+            head = self._head_position_w
+            distance = 2.0
+            if head is not None:
+                distance = max(
+                    1e-3,
+                    float(
+                        np.linalg.norm(
+                            np.asarray(position, dtype=np.float64)
+                            - np.asarray(head, dtype=np.float64)
+                        )
+                    ),
+                )
+            texture = self._window_handle_texture(
+                margins,
+                aspect_steps,
+                None if grab is None or grab.keyboard else grab,
+                self._handle_stroke_scale(height, distance),
+                hover=self._window_handle_hover,
+                near_corners=self._window_near_corners,
+                crop_button=False,
+                show_bar=show_bar and not environment_screen,
+            )
+            bottom_pad = 2.0 * pad_y
+            overlay_position -= basis[:3, 1] * (height * (bottom_pad - pad_y) * 0.5)
+            overlay_height = height * (1.0 + pad_y + bottom_pad)
         # Mutually exclusive handle modes use the same pre-created swapchain.
         return (
-            "screen_crop_handles", texture, tuple(map(float, overlay_position)),
+            _SCREEN_HANDLE_KEY, texture, tuple(map(float, overlay_position)),
             (width * (1.0 + 2.0 * pad_x), overlay_height), rotation,
         )
 
     def _keyboard_exterior_handle_spec(self, pose: np.ndarray) -> tuple | None:
+        """Return the keyboard handle quad spec, mirroring the screen rules."""
         grab = self._window_handle_grab
         if (
-            not self._keyboard_visible or self._settings_menu.visible or self._screen_crop_editing
-            or self._controller_input_disabled
-            or self._tool_quads_dead or self._tool_quads_disabled() or self._window_handles_wait_for_release
-            or (grab is None and not 0.0 < self._frame_now <= self._window_handles_until)
-            or (grab is not None and not grab.keyboard)
+            not self._keyboard_visible or self._controller_input_disabled
+            or self._tool_quads_dead or self._tool_quads_disabled()
+            or _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
+        ):
+            return None
+        if (
+            (grab is None or not grab.keyboard)
+            and not (0.0 < self._frame_now <= self._keyboard_handles_until)
         ):
             return None
         width, height = self._keyboard_width, self._keyboard_height
         margins = self._screen_crop_handle_margins((pose[:3, 3], width, height, ()))
-        texture = self._window_handle_texture(margins, round(32.0 * width / height), grab)
-        return self._flat_window_handles_spec(pose, width, height, margins, texture)
-
-    def _window_handle_texture(self, margins, aspect_steps, grab):
-        if grab is not None:
-            return window_handles_rgba(margins, grab.handle, True, aspect_steps=aspect_steps)
-        return window_handles_rgba(
-            margins, self._window_handle_hover, aspect_steps=aspect_steps,
-            visible_corners=self._window_near_corners,
+        head = self._head_position_w
+        if head is None:
+            distance = 2.0
+        else:
+            distance = float(
+                np.linalg.norm(np.asarray(pose[:3, 3], dtype=np.float64) - np.asarray(head, dtype=np.float64))
+            )
+        texture = self._window_handle_texture(
+            margins,
+            round(32.0 * width / height),
+            None if grab is None or not grab.keyboard else grab,
+            self._handle_stroke_scale(height, distance),
+            hover=self._keyboard_handle_hover,
+            near_corners=self._keyboard_near_corners,
         )
+        return self._flat_window_handles_spec(
+            _KEYBOARD_HANDLE_KEY, pose, width, height, margins, texture,
+        )
+
+    def _window_handle_texture(
+        self, margins, aspect_steps, grab, stroke_scale: float = 1.0, *, hover: tuple[int, ...] | None = None,
+        near_corners: tuple[tuple[int, ...], ...] | None = None,
+        crop_button: bool = False,
+        show_bar: bool = True,
+        enabled_buttons: tuple[tuple[int, ...], ...] = (),
+        tooltip: str = "",
+    ):
+        highlight = self._window_handle_hover if hover is None else hover
+        corners = self._window_near_corners if near_corners is None else near_corners
+        if grab is not None:
+            return window_handles_rgba(
+                margins, grab.handle, True, aspect_steps=aspect_steps, stroke_scale=stroke_scale,
+                crop_button=crop_button, show_bar=show_bar,
+                enabled_buttons=enabled_buttons,
+            )
+        return window_handles_rgba(
+            margins, highlight, aspect_steps=aspect_steps,
+            visible_corners=corners, stroke_scale=stroke_scale, crop_button=crop_button, show_bar=show_bar,
+            enabled_buttons=enabled_buttons, tooltip=tooltip,
+        )
+
+    def _handle_stroke_scale(self, height: float, distance: float) -> float:
+        """Return the panel's uniform mark scale for its handle atlas.
+
+        Every handle is drawn at a fixed fraction of the panel height, so marks
+        would grow and shrink with the panel while it is resized, and a small
+        keyboard would show hairlines next to a wall-sized screen. Scaling by a
+        *fixed* reference angle keeps the marks at a constant visual size: the
+        atlas compensation cancels the panel's angular height exactly.
+        """
+        if height <= 1e-6 or distance <= 1e-6:
+            return 1.0
+        panel = float(height) / float(distance)
+        if not math.isfinite(panel) or panel <= 1e-9:
+            return 1.0
+        # Quantized so the atlas cache keeps hitting while a panel is resized.
+        return round(min(12.0, max(0.35, _HANDLE_MARK_REFERENCE / panel)), 2)
 
     def _settings_menu_handle_spec(self) -> tuple | None:
         if (
@@ -17393,22 +20033,34 @@ class OpenXrVulkanPresenter(
             return None
         hovered = any(hit is not None and hit[1] > 1.0 for hit in self._settings_menu_cursor_hits)
         active = MOVE_HANDLE if grabbed or hovered else ()
-        width, height = SETTINGS_MENU_WORLD_SIZE
+        width, height = self._settings_menu_world_size
         texture = window_handles_rgba(_MENU_HANDLE_MARGINS, active, grabbed, aspect_steps=round(32.0 * width / height))
         return self._flat_window_handles_spec(
-            pose, width, height, _MENU_HANDLE_MARGINS, texture,
+            _SETTINGS_MENU_HANDLE_KEY, pose, width, height, _MENU_HANDLE_MARGINS, texture,
         )
 
     def _flat_window_handles_spec(
-        self, pose: np.ndarray, width: float, height: float, margins: tuple[int, int],
+        self, key: str, pose: np.ndarray, width: float, height: float, margins: tuple[int, int],
         texture: np.ndarray,
     ) -> tuple:
         pad_x, pad_y = (step / 64.0 for step in margins)
         overlay = pose.copy()
+        if key == _SETTINGS_MENU_HANDLE_KEY and self._head_position_w is not None:
+            # Keep the handle at the menu's lower edge while aiming its face
+            # toward the viewer, independent of the menu's ray placement.
+            head_delta = np.asarray(self._head_position_w, dtype=np.float64) - overlay[:3, 3]
+            if np.linalg.norm(head_delta) > 1e-6:
+                normal = head_delta / np.linalg.norm(head_delta)
+                up = np.asarray((0.0, 1.0, 0.0), dtype=np.float64)
+                right = np.cross(up, normal)
+                right /= max(float(np.linalg.norm(right)), 1e-6)
+                up = np.cross(normal, right)
+                overlay[:3, :3] = np.column_stack((right, up, normal))
         overlay[:3, 3] += pose[:3, 2] * 0.008 - pose[:3, 1] * (height * pad_y * 0.5)
         position, quaternion = self._overlay_pose_from_matrix(overlay)
-        # Menu, keyboard and screen handles are exclusive; reuse the small swapchain.
-        return ("screen_crop_handles", texture, position, (width * (1 + 2 * pad_x), height * (1 + 3 * pad_y)), quaternion)
+        # Screen, keyboard and menu handles can be visible together, so each
+        # panel needs its own swapchain texture rather than overwriting one key.
+        return (key, texture, position, (width * (1 + 2 * pad_x), height * (1 + 3 * pad_y)), quaternion)
 
     def _render_tool_quad_layers(
         self, output_frame: VulkanStereoOutputFrame | None = None
@@ -17439,6 +20091,9 @@ class OpenXrVulkanPresenter(
         screen_handles = self._screen_exterior_handle_spec()
         if screen_handles is not None:
             specs.append(screen_handles)
+        navigation_bar = self._navigation_bar_spec()
+        if navigation_bar is not None:
+            specs.append(navigation_bar)
 
         if self._keyboard_visible:
             keyboard_width = float(self._keyboard_width)
@@ -17472,22 +20127,15 @@ class OpenXrVulkanPresenter(
                 )
             locked_indices = tuple(sorted(set(locked_indices)))
             keyboard_cache_key = (
-                bool(self._kb_show_shifted), keyboard_width, keyboard_height,
-                hover_indices, held_indices, locked_indices,
+                bool(self._kb_show_shifted), hover_indices, held_indices, locked_indices,
             )
             rgba = self._tool_quad_texture_cache.get("keyboard")
-            grab = self._window_handle_grab
-            resizing = grab is not None and grab.keyboard and grab.handle != MOVE_HANDLE
             old_key = self._tool_quad_texture_keys.get("keyboard")
-            if resizing and old_key is not None:
-                # The texture is independent of metres. Keep it resident during
-                # resize; refresh key hit rectangles once controller input resumes.
-                keyboard_cache_key = (keyboard_cache_key[0], *old_key[1:3], *keyboard_cache_key[3:])
             if rgba is None or old_key != keyboard_cache_key or not self._keyboard_keys:
                 rgba, self._keyboard_keys = build_keyboard_rgba(
                     self._kb_show_shifted,
-                    keyboard_cache_key[1],
-                    keyboard_cache_key[2],
+                    keyboard_width,
+                    keyboard_height,
                     hover_indices=hover_indices,
                     held_indices=held_indices,
                     locked_indices=locked_indices,
@@ -18141,7 +20789,6 @@ class OpenXrVulkanPresenter(
                 )
             )
 
-        menu_handle = None
         if self._settings_menu.visible and self._settings_menu_pose is not None:
             menu_now = time.perf_counter()
             menu_rgba = self._tool_quad_texture_cache.get("settings_menu")
@@ -18167,28 +20814,23 @@ class OpenXrVulkanPresenter(
             menu_position, menu_rotation = self._settings_menu_pose
             specs.append((
                 "settings_menu", menu_rgba, menu_position,
-                SETTINGS_MENU_WORLD_SIZE, menu_rotation
+                self._settings_menu_world_size, menu_rotation
             ))
-            menu_handle = self._settings_menu_handle_spec()
-            if menu_handle is not None:
-                specs.append(menu_handle)
+            menu_handle_spec = self._settings_menu_handle_spec()
+            if menu_handle_spec is not None:
+                specs.append(menu_handle_spec)
 
             specs.extend(self._laser_beam_overlay_specs(self._laser_beam_texture()))
 
-            cursor_rgba = self._tool_quad_texture_cache.get("laser_cursor")
-            if cursor_rgba is None:
-                cursor_rgba = build_cursor_rgba(64)
-                self._tool_quad_texture_cache["laser_cursor"] = cursor_rgba
-                self._tool_quad_texture_keys["laser_cursor"] = ("legacy_cursor_ring", 64)
-            specs.extend(self._settings_menu_cursor_overlay_specs(cursor_rgba, head))
-
-        if not self._settings_menu.visible:
-            cursor_rgba = self._tool_quad_texture_cache.get("laser_cursor")
-            if cursor_rgba is None:
-                cursor_rgba = build_cursor_rgba(64)
-                self._tool_quad_texture_cache["laser_cursor"] = cursor_rgba
-                self._tool_quad_texture_keys["laser_cursor"] = ("legacy_cursor_ring", 64)
-            specs.extend(self._cursor_overlay_specs(cursor_rgba, screen_pose, head))
+        cursor_rgba = self._tool_quad_texture_cache.get("laser_cursor")
+        if cursor_rgba is None:
+            cursor_rgba = build_cursor_rgba(64)
+            self._tool_quad_texture_cache["laser_cursor"] = cursor_rgba
+            self._tool_quad_texture_keys["laser_cursor"] = ("legacy_cursor_ring", 64)
+        # Menu hits own their hand; the world cursor covers the other hand and
+        # remains visible when the keyboard or settings panel is open.
+        specs.extend(self._settings_menu_cursor_overlay_specs(cursor_rgba, head))
+        specs.extend(self._cursor_overlay_specs(cursor_rgba, screen_pose, head))
 
         if self._vulkan_controller_proxy_enabled:
             controller_callouts = [
@@ -18206,13 +20848,17 @@ class OpenXrVulkanPresenter(
         layers = []
         accepted_specs = []
         foreground = []
-        foreground_order = {"screen_crop_handles": 1}
+        foreground_order = {
+            key: 1 for key in _HANDLE_QUAD_KEYS if key != _NAVIGATION_QUAD_KEY
+        }
         if screen_osd_active:
             foreground_order["screen_osd"] = 0
-        foreground_order.update(
-            (key, 2) for key, hit in zip(_WINDOW_CURSOR_QUAD_KEYS, self._window_cursor_hits)
-            if hit is not None or menu_handle is not None
-        )
+        # Navigation is UI, not scene content: it must stay above the green
+        # backdrop, screen, media, and panel handles. The settings panel and
+        # circular cursor retain their intentional overlays above it.
+        foreground_order[_NAVIGATION_QUAD_KEY] = 2
+        foreground_order["settings_menu"] = 3
+        foreground_order.update((key, 4) for key in _WINDOW_CURSOR_QUAD_KEYS)
         for spec in specs:
             try:
                 layer = self._upload_tool_quad(*spec)
@@ -18305,6 +20951,9 @@ class OpenXrVulkanPresenter(
         )
 
     def _screen_pose_in_front_of_head(self, screen_pose):
+        anchor = self._room_screen_anchor()
+        if anchor is not None:
+            return anchor
         if (
             screen_pose is None
             or self._head_position_w is None
@@ -18328,22 +20977,6 @@ class OpenXrVulkanPresenter(
         ):
             return screen_pose
 
-        frustum = view_rect(self._head_fovs)
-        if frustum is not None and self._head_model_matrix is not None:
-            pose = euler_to_mat4(*(math.radians(value) for value in _rotation)).astype(np.float64)
-            pose[:3, 3] = position
-            recalled = recall_panel(self._head_panel_view_matrix(), frustum, pose, (width, height))
-            if recalled is pose:
-                return screen_pose
-            radial = recalled[:3, 3] - head
-            dx, dy, dz = radial / np.linalg.norm(radial)
-            rotation = (
-                math.degrees(math.atan2(-float(dx), -float(dz))),
-                math.degrees(math.asin(max(-1.0, min(1.0, float(dy))))),
-                _rotation[2],
-            )
-            return tuple(map(float, recalled[:3, 3])), width, height, rotation
-
         forward_xz = forward[[0, 2]].copy()
         forward_length = float(np.linalg.norm(forward_xz))
         if not np.isfinite(forward_length) or forward_length <= 1e-4:
@@ -18351,11 +20984,23 @@ class OpenXrVulkanPresenter(
         else:
             forward_xz /= forward_length
         offset_xz = position[[0, 2]] - head[[0, 2]]
-        forward_distance = float(np.dot(offset_xz, forward_xz))
-        if np.isfinite(forward_distance) and forward_distance > 0.05:
-            return screen_pose
-
         distance = float(np.linalg.norm(offset_xz))
+        # A saved pose can be in front of the viewer yet far off the head's axis,
+        # or turned away from the face after the runtime recentres the room. Both
+        # read as "the app did not put my screen in front of me", so a pose that
+        # is no longer roughly centred and facing is replaced by a centred one.
+        if np.isfinite(distance) and 1e-4 < distance <= 50.0:
+            to_panel = offset_xz / distance
+            alignment = math.degrees(
+                math.acos(max(-1.0, min(1.0, float(np.dot(to_panel, forward_xz)))))
+            )
+            facing_yaw = math.degrees(math.atan2(-float(to_panel[0]), -float(to_panel[1])))
+            yaw_error = abs(((float(_rotation[0]) - facing_yaw + 180.0) % 360.0) - 180.0)
+            if (
+                alignment <= _SCREEN_FRONT_TOLERANCE_DEG
+                and yaw_error <= _SCREEN_FACING_TOLERANCE_DEG
+            ):
+                return screen_pose
         if not np.isfinite(distance) or distance < 0.25 or distance > 50.0:
             try:
                 distance = float(self._shortcut_screen_presets[5][2])
@@ -18372,7 +21017,7 @@ class OpenXrVulkanPresenter(
             ),
             float(width),
             float(height),
-            (yaw, 0.0, 0.0),
+            (yaw, 0.0, float(_rotation[2])),
         )
 
     def _initialize_filament_screen_from_head(self) -> None:
@@ -18384,6 +21029,11 @@ class OpenXrVulkanPresenter(
             or self._head_forward_w is None
         ):
             return
+        # A default environment may not have a Filament profile file, but its
+        # saved screen state still lives under OpenXR Screen States. Resolve it
+        # here as well so trigger-drag distance changes are restored on launch.
+        if self._filament_screen_persisted_state is None:
+            self._filament_screen_persisted_state = self._screen_state_for_environment()
         if not self._filament_screen_profile_authored:
             self._shortcut_screen_preset_index = 5
             self._apply_shortcut_screen_preset(5)
@@ -18392,21 +21042,27 @@ class OpenXrVulkanPresenter(
         elif self._filament_screen_initial is None:
             self._filament_screen_initial = self._filament_screen
 
-        if self._filament_screen_initial is not None:
-            self._filament_screen_initial = self._screen_pose_in_front_of_head(
-                self._filament_screen_initial
-            )
-        current_screen = self._filament_screen
-        front_screen = self._screen_pose_in_front_of_head(current_screen)
-        if front_screen is not current_screen:
-            self._filament_screen = front_screen
-            self._persist_screen_state(force=True)
-            print(
-                "[OpenXRViewer] Recentered initial screen in front of the headset",
-                flush=True,
-            )
+        profile_geometry_locked = self._environment_screen_position_locked()
+        if not profile_geometry_locked:
+            if self._filament_screen_initial is not None:
+                self._filament_screen_initial = self._screen_pose_in_front_of_head(
+                    self._filament_screen_initial
+                )
+            current_screen = self._filament_screen
+            front_screen = self._screen_pose_in_front_of_head(current_screen)
+            if front_screen is not current_screen:
+                self._filament_screen = front_screen
+                self._persist_screen_state(force=True)
+                print(
+                    "[OpenXRViewer] Recentered initial screen in front of the headset",
+                    flush=True,
+                )
         if self._filament_screen_last_persisted_signature is None:
             self._filament_screen_last_persisted_signature = self._screen_state_signature()
+        # Panel layout is loaded during construction, before the profile screen
+        # exists. Retry once the real screen dimensions are known so a keyboard
+        # wider than the constructor's 2.4 m fallback is not silently rejected.
+        self._load_panel_layout()
         self._filament_screen_head_initialized = True
 
     def _controller_guide_geometry(self):
@@ -18563,6 +21219,7 @@ class OpenXrVulkanPresenter(
         eye_index: int | None = None,
         exterior: bool = False,
         sub_image_rect: tuple[int, int, int, int] | None = None,
+        next_ptr: Any | None = None,
     ):
         if not self._openxr_cylinder_supported or not self._screen_curved:
             return None
@@ -18615,7 +21272,11 @@ class OpenXrVulkanPresenter(
             )
         )
         x, y, span_x, span_y = sub_image_rect or (0, 0, width, height)
+        cylinder_kwargs: dict[str, Any] = {}
+        if next_ptr is not None:
+            cylinder_kwargs["next"] = next_ptr
         return self.xr.CompositionLayerCylinderKHR(
+            **cylinder_kwargs,
             layer_flags=(
                 self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
                 | self.xr.CompositionLayerFlags.UNPREMULTIPLIED_ALPHA_BIT
@@ -18649,7 +21310,7 @@ class OpenXrVulkanPresenter(
         sub_image_rect: tuple[int, int, int, int] | None = None,
     ):
         # Keyboard poses carry a quaternion; only screen handles follow the cylinder.
-        if key == "screen_crop_handles" and self._screen_curved and len(rotation) == 3:
+        if key == _SCREEN_HANDLE_KEY and self._screen_curved and len(rotation) == 3:
             cylinder = self._screen_fps_cylinder_layer(
                 entry, width, height, position, size, exterior=True, sub_image_rect=sub_image_rect,
             )

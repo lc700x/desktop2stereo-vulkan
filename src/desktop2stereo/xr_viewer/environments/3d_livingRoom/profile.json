@@ -114,6 +114,7 @@
     }
   ],
   "screen": {
+    "screen_space": "scene",
     "width": 13.5464,
     "position": [
       0.4875,
