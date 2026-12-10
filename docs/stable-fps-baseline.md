@@ -226,3 +226,16 @@ Windows status `0xC0000409` when the harness stopped the runtime. The failure
 reproduces with tool quads disabled and does not occur in the Local Viewer run;
 it is currently treated as an OpenXR Simulator/Filament teardown issue, not a
 media decode fallback or a black-frame failure.
+
+## Media Cadence Ceiling
+
+Media playback no longer inherits the desktop `Target FPS` as a decoder cap.
+`MediaCaptureSource` still discovers the file's native cadence, and the capture
+runner requests frames up to the existing 240 FPS safety ceiling. This lets a
+120 FPS file produce more than a 60 FPS screen-capture target while preserving
+the source timeline.
+
+On macOS, AVPlayer remains the playback and audio clock. Requesting higher-rate
+video frames does not change the player rate, rebase source PTS, or resample
+audio. If the depth/stereo pipeline cannot keep up, the existing wall-clock
+selector drops stale frames instead of slowing playback.
