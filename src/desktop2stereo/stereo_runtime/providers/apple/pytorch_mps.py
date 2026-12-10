@@ -687,9 +687,21 @@ class _CoreMLMixin:
         with getattr(self, "_coreml_engine_lock", contextlib.nullcontext()):
             if key in engines:
                 return engines[key]
-            return self._coreml_engine_create_locked(key, engines)
+            return self._coreml_engine_create_locked(
+                key,
+                engines,
+                calibration_rgb=rgb,
+                model_input=model_input,
+            )
 
-    def _coreml_engine_create_locked(self, key, engines):
+    def _coreml_engine_create_locked(
+        self,
+        key,
+        engines,
+        *,
+        calibration_rgb: torch.Tensor | None = None,
+        model_input: bool = False,
+    ):
         # ``key`` is the (input_h, input_w) engine-size tuple computed by
         # _coreml_engine_for_frame; those names were previously referenced
         # here without being defined, raising NameError on EVERY frame and
@@ -758,9 +770,89 @@ class _CoreMLMixin:
         else:
             print(f"[CoreML] Using cached model {model_path.name}", flush=True)
 
+        active_model_path = model_path
+        quantization = None
+        compute_units = os.environ.get("D2S_COREML_COMPUTE_UNITS", "all").strip().lower()
+        try:
+            calibration_inputs = None
+            if (
+                calibration_rgb is not None
+                and calibration_rgb.device.type != "meta"
+            ):
+                tensor = calibration_rgb.to(self.device).float()
+                if tuple(tensor.shape[-2:]) != (input_h, input_w):
+                    tensor = torch.nn.functional.interpolate(
+                        tensor,
+                        size=(input_h, input_w),
+                        mode="bilinear",
+                        align_corners=False,
+                        antialias=False,
+                    )
+                if not model_input:
+                    from stereo_runtime.depth_provider import _normalization_tensors_for_model
+
+                    mean, std = _normalization_tensors_for_model(
+                        self.model_id,
+                        self.device,
+                        torch.float32,
+                    )
+                    tensor = (tensor - mean) / std
+                if self.device.type == "mps":
+                    torch.mps.synchronize()
+                pixel_values = tensor.detach().float().cpu().numpy()
+                temporal_probe = pixel_values.copy()
+                temporal_probe[:, :, 1:, :] += 0.01
+                calibration_inputs = [
+                    {"pixel_values": pixel_values},
+                    {"pixel_values": temporal_probe},
+                ]
+            if calibration_inputs is None:
+                from .coreml_quantization import deterministic_coreml_inputs
+
+                calibration_inputs = deterministic_coreml_inputs(
+                    "pixel_values",
+                    (1, 3, int(input_h), int(input_w)),
+                )
+            from .coreml_quantization import (
+                select_quantized_coreml_model,
+            )
+
+            quantization = select_quantized_coreml_model(
+                model_path,
+                inputs=calibration_inputs,
+                compute_unit=compute_units,
+                target_fps=max(
+                    0.0,
+                    float(os.environ.get("D2S_COREML_QUANT_TARGET_FPS", "30") or 30),
+                ),
+                force=self.recompile_coreml,
+            )
+            if quantization is not None:
+                active_model_path = Path(quantization.package_path)
+        except Exception as exc:  # noqa: BLE001 - quantized weights are optional
+            print(
+                f"[CoreML] quantization skipped: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
+
         print("[CoreML] Loading inference runtime and Metal pipelines...", flush=True)
-        engine = CoreMLEngine(model_path, self.device)
-        engine.enable_native_io(model_path, input_w, input_h)
+        engine = CoreMLEngine(active_model_path, self.device, compute_units_choice=compute_units)
+        engine.enable_native_io(
+            active_model_path,
+            input_w,
+            input_h,
+            compute_units=compute_units,
+            temporal_history_weight=(
+                quantization.temporal_history_weight
+                if quantization is not None
+                else 0.0
+            ),
+            temporal_change_threshold=(
+                quantization.temporal_change_threshold
+                if quantization is not None
+                else 0.1
+            ),
+        )
         if engine.native_io is None:
             _ = engine.model  # Finish fallback loading before announcing Ready.
         self._set_coreml_info()
@@ -768,6 +860,19 @@ class _CoreMLMixin:
             self.info,
             native_io_binding=engine.native_io is not None,
             native_io_reason=engine.native_io_reason,
+            coreml_artifact_path=str(active_model_path),
+            coreml_quantization_profile=(
+                quantization.profile if quantization is not None else None
+            ),
+            coreml_quantization_metrics=(
+                {
+                    **quantization.__dict__,
+                    "latency_ratio": quantization.latency_ratio,
+                    "speedup": quantization.speedup,
+                }
+                if quantization is not None
+                else None
+            ),
         )
         units_label = os.environ.get("D2S_COREML_COMPUTE_UNITS", "all").strip().lower()
         native_label = (
