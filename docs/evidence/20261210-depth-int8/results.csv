@@ -1,0 +1,3 @@
+model,family,long_edge,fp32_status,int8_status,fp32_fps,int8_fps,fp32_ms,int8_ms,actual_input,spearman,normalized_mae,validity_pass,performance_pass,accepted,int8_error,fp32_error,platform
+FlashDepth-S,flashdepth,512,ok,ok,50.59218148301085,64.32150460814925,19.765900000493275,15.546900000117603,"[294, 518]",0.9832866787910461,0.010143442079424858,True,True,True,,,nvidia
+FlashDepth-S,flashdepth,512,ok,ok,120.83715984104533,126.30887572854769,8.275600000160921,7.917099999758648,"[294, 518]",0.35983413457870483,0.23954389989376068,True,True,False,,,amd

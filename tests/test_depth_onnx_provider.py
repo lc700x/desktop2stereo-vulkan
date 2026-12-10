@@ -60,7 +60,9 @@ def test_normalize_depth_uses_beta_percentile_bounds():
 
     mid = normalized[0, 0, 5, 0]
     assert 0.45 < float(mid) < 0.55
-    assert float(normalized.min()) == 0.0
+    from stereo_runtime.depth_provider import MIN_DEPTH_RESPONSE
+
+    assert float(normalized.min()) == pytest.approx(MIN_DEPTH_RESPONSE, rel=1e-5)
     assert float(normalized.max()) == 1.0
 
 

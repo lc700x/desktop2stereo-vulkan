@@ -578,7 +578,9 @@ class GUIHandlerMixin:
         self.openvino_cb.visible = xpu
         self.openvino_cb.disabled = False
         self.recompile_openvino_cb.visible = self.openvino_cb.value if self.openvino_cb.visible else False
-        self.fp16_cb.visible = not (dml or mps)
+        precision_visible = not (dml or mps)
+        self.precision_label.visible = precision_visible
+        self.precision_dd.visible = precision_visible
         self.acceleration_label.visible = not (dml or other)
         is_windows_or_mac = OS_NAME in ("Windows", "Darwin")
         capture_tool_visible = (
@@ -2367,7 +2369,7 @@ class GUIHandlerMixin:
                 else t["Download Model"]
             )
             self.download_model_btn.tooltip = t["tooltip_download_model"]
-        self.fp16_cb.label = t["FP16"]
+        self.precision_label.value = t["Precision:"]
         self.depth_resolution_label.value = t["Depth Resolution:"]
         self.convergence_label.value = t["Convergence:"]
         self.dynamic_convergence_label.value = t["Dynamic Convergence:"]

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-
 from stereo_runtime.precision import (
     normalize_precision,
     precision_from_settings,

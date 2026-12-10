@@ -1,0 +1,240 @@
+{
+  "runs": {
+    "FlashDepth-S|512": {
+      "model": "FlashDepth-S",
+      "family": "flashdepth",
+      "long_edge": 512,
+      "fp32": {
+        "model": "FlashDepth-S",
+        "backend": "migraphx_rocm",
+        "precision": "fp32",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 2207.208400000127,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3204900026321411
+        },
+        "provider": {
+          "provider": "MIGraphX",
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\amd",
+          "load_mode": "local_files_only",
+          "depth_backend": "migraphx_rocm",
+          "runtime": "migraphx-fp32",
+          "onnx_path": "outputs\\depth-int8-cache\\amd\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x518.onnx",
+          "execution_provider": "MIGraphX ROCm",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": null,
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "spatial-temporal-off",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\amd\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x518.mgx",
+        "timings": {
+          "count": 1,
+          "mean_ms": 8.275600000160921,
+          "median_ms": 8.275600000160921,
+          "p90_ms": 8.275600000160921,
+          "min_ms": 8.275600000160921,
+          "max_ms": 8.275600000160921,
+          "fps": 120.83715984104533
+        },
+        "profile": {
+          "model": {
+            "count": 1,
+            "mean_ms": 1.5215999992506113,
+            "median_ms": 1.5215999992506113,
+            "p90_ms": 1.5215999992506113,
+            "min_ms": 1.5215999992506113,
+            "max_ms": 1.5215999992506113,
+            "fps": 657.2029445928631
+          },
+          "preprocess": {
+            "count": 1,
+            "mean_ms": 0.19939999947382603,
+            "median_ms": 0.19939999947382603,
+            "p90_ms": 0.19939999947382603,
+            "min_ms": 0.19939999947382603,
+            "max_ms": 0.19939999947382603,
+            "fps": 5015.045148639851
+          },
+          "postprocess": {
+            "count": 1,
+            "mean_ms": 0.4840000001422595,
+            "median_ms": 0.4840000001422595,
+            "p90_ms": 0.4840000001422595,
+            "min_ms": 0.4840000001422595,
+            "max_ms": 0.4840000001422595,
+            "fps": 2066.1157018720564
+          }
+        }
+      },
+      "int8": {
+        "model": "FlashDepth-S",
+        "backend": "migraphx_rocm",
+        "precision": "int8",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 243357.64410000047,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.98377799987793e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2320035994052887
+        },
+        "provider": {
+          "provider": "MIGraphX",
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\amd",
+          "load_mode": "local_files_only",
+          "depth_backend": "migraphx_rocm",
+          "runtime": "migraphx-int8",
+          "onnx_path": "outputs\\depth-int8-cache\\amd\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x518.onnx",
+          "execution_provider": "MIGraphX ROCm",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": null,
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "spatial-temporal-off",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\amd\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_int8_294x518.mgx",
+        "timings": {
+          "count": 1,
+          "mean_ms": 7.917099999758648,
+          "median_ms": 7.917099999758648,
+          "p90_ms": 7.917099999758648,
+          "min_ms": 7.917099999758648,
+          "max_ms": 7.917099999758648,
+          "fps": 126.30887572854769
+        },
+        "profile": {
+          "model": {
+            "count": 1,
+            "mean_ms": 1.3625000001411536,
+            "median_ms": 1.3625000001411536,
+            "p90_ms": 1.3625000001411536,
+            "min_ms": 1.3625000001411536,
+            "max_ms": 1.3625000001411536,
+            "fps": 733.9449540524045
+          },
+          "preprocess": {
+            "count": 1,
+            "mean_ms": 0.09109999973588856,
+            "median_ms": 0.09109999973588856,
+            "p90_ms": 0.09109999973588856,
+            "min_ms": 0.09109999973588856,
+            "max_ms": 0.09109999973588856,
+            "fps": 10976.948440166165
+          },
+          "postprocess": {
+            "count": 1,
+            "mean_ms": 0.3274000000601518,
+            "median_ms": 0.3274000000601518,
+            "p90_ms": 0.3274000000601518,
+            "min_ms": 0.3274000000601518,
+            "max_ms": 0.3274000000601518,
+            "fps": 3054.367745315438
+          }
+        }
+      },
+      "validation": {
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.98377799987793e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2320035994052887
+        },
+        "comparison": {
+          "spearman": 0.35983413457870483,
+          "normalized_mae": 0.23954389989376068,
+          "normalized_rmse": 0.3524210453033447,
+          "max_abs": 0.9999989867210388,
+          "quality_pass": false
+        },
+        "fp32_fps": 120.83715984104533,
+        "int8_fps": 126.30887572854769,
+        "validity_pass": true,
+        "performance_pass": true,
+        "accepted": false,
+        "reason": "INT8 failed validity, quality, or performance gate"
+      }
+    }
+  },
+  "environment": {
+    "platform": "amd",
+    "python": "F:\\desktop2stereo-vulkan\\src\\python3\\python.exe",
+    "torch": "2.11.0+rocm10.1.0a20260822",
+    "torch_cuda": null,
+    "torch_hip": "7.16.26332",
+    "cuda_available": true,
+    "gpu": "AMD Radeon RX 9060 XT",
+    "migraphx": "0.1.2"
+  }
+}

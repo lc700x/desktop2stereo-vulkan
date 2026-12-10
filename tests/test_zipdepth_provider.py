@@ -2,6 +2,7 @@ import pytest
 import torch
 from stereo_runtime.baseline_shift import ShiftParams, compute_shift_px
 from stereo_runtime.depth_provider import (
+    MIN_DEPTH_RESPONSE,
     ZipDepthProvider,
     _model_input_size_for_model,
     _postprocess_generic_depth,
@@ -87,10 +88,10 @@ def test_zipdepth_inverse_depth_maps_directly_to_linear_dibr_shift(device, monke
 
     optimized_shift = compute_shift_px(depth, width, params)
 
-    assert depth[0, 0, 12, 8].item() == pytest.approx(0.0)
+    assert depth[0, 0, 12, 8].item() == pytest.approx(MIN_DEPTH_RESPONSE, rel=1e-5)
     assert depth[0, 0, 12, 24].item() == pytest.approx(0.5)
     assert depth[0, 0, 12, 48].item() == pytest.approx(1.0)
-    assert optimized_shift[0, 0, 12, 8].item() == pytest.approx(11.52)
+    assert optimized_shift[0, 0, 12, 8].item() == pytest.approx(11.52, abs=1e-3)
     assert optimized_shift[0, 0, 12, 24].item() == pytest.approx(0.0)
     assert optimized_shift[0, 0, 12, 48].item() == pytest.approx(-11.52)
 

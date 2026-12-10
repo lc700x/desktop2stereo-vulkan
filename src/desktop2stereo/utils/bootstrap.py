@@ -48,6 +48,7 @@ def _normalize_legacy_settings(settings: dict, *, os_name: str | None = None) ->
         "Depth Strength": float(stereo.get("depth_strength", 0.15)),
         "Depth Pop": 0.0,
         "Anti-aliasing": 2,
+        "Precision": "FP16",
         "FP16": True,
         "torch.compile": False,
         "TensorRT": False,

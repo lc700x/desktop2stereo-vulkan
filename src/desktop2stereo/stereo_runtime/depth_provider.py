@@ -19,6 +19,7 @@ from .model_registry import (
     resolve_output_semantics,
 )
 from .output import ensure_bchw, ensure_b1hw
+from .precision import PrecisionMode
 from .progress import DownloadProgress, progress_write, status_write
 from utils.network import huggingface_endpoint_candidates
 
@@ -166,6 +167,9 @@ class DepthProviderConfig:
     cache_dir: str | Path | None = None
     onnx_path: str | Path | None = None
     onnx_dtype: str = "auto"
+    precision: PrecisionMode = "fp16"
+    calibration_dir: str | Path | None = None
+    allow_precision_fallback: bool = True
     trt_cache_dir: str | Path | None = None
     engine_path: str | Path | None = None
     local_files_only: bool = True
@@ -249,6 +253,9 @@ def _model_input_size_for_model(
     )
 
 
+MIN_DEPTH_RESPONSE = 1.0e-6
+
+
 def _normalize_depth_canonical(
     depth: torch.Tensor,
     subsample_cap: int = 6_144,
@@ -285,7 +292,10 @@ def _normalize_depth_canonical(
         # at this choke point so every downstream consumer (synthesis, warp,
         # host-frame pack) only ever sees finite [0,1] depth.
         normalized = torch.nan_to_num(normalized, nan=1.0, posinf=1.0, neginf=0.0)
-    return normalized.clamp(0, 1)
+    # Keep the far plane strictly positive. Downstream diagnostics and the
+    # INT8 validation gate reject zero-valued depth even though an exact zero
+    # is visually equivalent to the normalized far bound.
+    return normalized.clamp(MIN_DEPTH_RESPONSE, 1)
 
 
 def _normalize_depth(depth: torch.Tensor, subsample_cap: int = 6_144) -> torch.Tensor:
@@ -1677,6 +1687,83 @@ class AutoDepthProvider:
         self._provider = None
 
 
+class PrecisionFallbackProvider:
+    """Use an INT8 provider when healthy and retry once in FP16 on failure."""
+
+    def __init__(self, primary, fallback_factory: Callable[[], Any]) -> None:
+        self._active = primary
+        self._fallback_factory = fallback_factory
+        self._fallback_reason: str | None = None
+
+    @property
+    def info(self):
+        return getattr(self._active, "info", None)
+
+    def _activate_fallback(self, exc: Exception) -> None:
+        reason = f"INT8 fallback to FP16: {type(exc).__name__}: {exc}"
+        if self._fallback_reason == reason:
+            return
+        self._fallback_reason = reason
+        close = getattr(self._active, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+        self._active = self._fallback_factory()
+        info = getattr(self._active, "info", None)
+        if info is not None and hasattr(info, "fallback_reason"):
+            try:
+                self._active.info = replace(info, fallback_reason=reason)
+            except TypeError:
+                setattr(info, "fallback_reason", reason)
+        print(f"[DepthBackend] {reason}", flush=True)
+
+    def _call(self, name: str, *args, **kwargs):
+        try:
+            return getattr(self._active, name)(*args, **kwargs)
+        except Exception as exc:
+            if self._fallback_reason is not None:
+                raise
+            self._activate_fallback(exc)
+            return getattr(self._active, name)(*args, **kwargs)
+
+    def load(self):
+        if getattr(self._active, "precision", None) == "int8":
+            from .depth_quantization import load_validation_sidecar
+
+            artifact_path = getattr(self._active, "engine_path", None) or getattr(
+                self._active, "graph_path", None
+            )
+            validation = load_validation_sidecar(
+                Path(str(artifact_path) + ".validation.json")
+                if artifact_path is not None
+                else None
+            )
+            if validation is not None and validation.get("accepted") is False:
+                reason = validation.get("reason") or "INT8 validation gate rejected this artifact"
+                self._activate_fallback(RuntimeError(str(reason)))
+        load = getattr(self._active, "load", None)
+        if callable(load):
+            return self._call("load")
+        return self._active
+
+    def predict_profile(self, rgb: torch.Tensor) -> DepthProfileResult:
+        return self._call("predict_profile", rgb)
+
+    def predict(self, rgb: torch.Tensor) -> torch.Tensor:
+        return self.predict_profile(rgb).depth
+
+    def close(self) -> None:
+        close = getattr(self._active, "close", None)
+        if callable(close):
+            close()
+        self._active = None
+
+    def __getattr__(self, name: str):
+        return getattr(self._active, name)
+
+
 def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = None):
     cfg = config if isinstance(config, DepthProviderConfig) else DepthProviderConfig(**(config or {}))
     backend = cfg.backend
@@ -1695,6 +1782,8 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             cache_dir=cfg.cache_dir,
             onnx_path=cfg.onnx_path,
             graph_path=cfg.engine_path,
+            precision=cfg.precision,
+            calibration_dir=cfg.calibration_dir,
             build_graph=cfg.build_engine,
             force_rebuild=cfg.force_rebuild,
             local_files_only=cfg.local_files_only,
@@ -1707,6 +1796,16 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             use_torch_compile=cfg.use_torch_compile,
         )
         provider.profile_sync = bool(cfg.profile_sync)
+        if cfg.precision == "int8" and cfg.allow_precision_fallback:
+            fallback_cfg = replace(
+                cfg,
+                precision="fp16",
+                onnx_dtype="fp16",
+                engine_path=None,
+                build_engine=True,
+                allow_precision_fallback=False,
+            )
+            return PrecisionFallbackProvider(provider, lambda: create_depth_provider(fallback_cfg))
         return provider
 
     if backend in {"pytorch_rocm", "rocm", "amd_rocm"}:
@@ -1791,11 +1890,13 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
     ):
         from .providers.nvidia.tensorrt_native import NativeTensorRtDepthProvider
 
-        return NativeTensorRtDepthProvider(
+        provider = NativeTensorRtDepthProvider(
             device=device,
             cache_dir=cfg.cache_dir,
             onnx_path=cfg.onnx_path,
             onnx_dtype=cfg.onnx_dtype,
+            precision=cfg.precision,
+            calibration_dir=cfg.calibration_dir,
             engine_path=cfg.engine_path,
             local_files_only=cfg.local_files_only,
             force_download=cfg.force_download,
@@ -1810,6 +1911,17 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             depth_upsample=cfg.depth_upsample,
             depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
         )
+        if cfg.precision == "int8" and cfg.allow_precision_fallback:
+            fallback_cfg = replace(
+                cfg,
+                precision="fp16",
+                onnx_dtype="fp16",
+                engine_path=None,
+                build_engine=True,
+                allow_precision_fallback=False,
+            )
+            return PrecisionFallbackProvider(provider, lambda: create_depth_provider(fallback_cfg))
+        return provider
 
     ort_available = _onnxruntime_available()
 

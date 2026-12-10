@@ -1,0 +1,244 @@
+{
+  "runs": {
+    "FlashDepth-S|512": {
+      "model": "FlashDepth-S",
+      "family": "flashdepth",
+      "long_edge": 512,
+      "fp32": {
+        "model": "FlashDepth-S",
+        "backend": "tensorrt_native",
+        "precision": "fp32",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 615.443900000173,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3206462264060974
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp32-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x518.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "spatial-temporal-off",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x518.trt",
+        "timings": {
+          "count": 1,
+          "mean_ms": 19.765900000493275,
+          "median_ms": 19.765900000493275,
+          "p90_ms": 19.765900000493275,
+          "min_ms": 19.765900000493275,
+          "max_ms": 19.765900000493275,
+          "fps": 50.59218148301085
+        },
+        "profile": {
+          "model": {
+            "count": 1,
+            "mean_ms": 18.08600000003935,
+            "median_ms": 18.08600000003935,
+            "p90_ms": 18.08600000003935,
+            "min_ms": 18.08600000003935,
+            "max_ms": 18.08600000003935,
+            "fps": 55.2913856020029
+          },
+          "preprocess": {
+            "count": 1,
+            "mean_ms": 0.28420000035112025,
+            "median_ms": 0.28420000035112025,
+            "p90_ms": 0.28420000035112025,
+            "min_ms": 0.28420000035112025,
+            "max_ms": 0.28420000035112025,
+            "fps": 3518.648834498702
+          },
+          "postprocess": {
+            "count": 1,
+            "mean_ms": 1.0228000001006876,
+            "median_ms": 1.0228000001006876,
+            "p90_ms": 1.0228000001006876,
+            "min_ms": 1.0228000001006876,
+            "max_ms": 1.0228000001006876,
+            "fps": 977.708251761397
+          }
+        }
+      },
+      "int8": {
+        "model": "FlashDepth-S",
+        "backend": "tensorrt_native",
+        "precision": "int8",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 341986.0217999994,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.32443535327911377
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-int8-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x518.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "spatial-temporal-off",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_int8_294x518.trt",
+        "timings": {
+          "count": 1,
+          "mean_ms": 15.546900000117603,
+          "median_ms": 15.546900000117603,
+          "p90_ms": 15.546900000117603,
+          "min_ms": 15.546900000117603,
+          "max_ms": 15.546900000117603,
+          "fps": 64.32150460814925
+        },
+        "profile": {
+          "model": {
+            "count": 1,
+            "mean_ms": 14.296100000137812,
+            "median_ms": 14.296100000137812,
+            "p90_ms": 14.296100000137812,
+            "min_ms": 14.296100000137812,
+            "max_ms": 14.296100000137812,
+            "fps": 69.9491469694784
+          },
+          "preprocess": {
+            "count": 1,
+            "mean_ms": 0.15280000025086338,
+            "median_ms": 0.15280000025086338,
+            "p90_ms": 0.15280000025086338,
+            "min_ms": 0.15280000025086338,
+            "max_ms": 0.15280000025086338,
+            "fps": 6544.50260705644
+          },
+          "postprocess": {
+            "count": 1,
+            "mean_ms": 0.7387000005110167,
+            "median_ms": 0.7387000005110167,
+            "p90_ms": 0.7387000005110167,
+            "min_ms": 0.7387000005110167,
+            "max_ms": 0.7387000005110167,
+            "fps": 1353.7295239044558
+          }
+        }
+      },
+      "validation": {
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.32443535327911377
+        },
+        "comparison": {
+          "spearman": 0.9832866787910461,
+          "normalized_mae": 0.010143442079424858,
+          "normalized_rmse": 0.025212498381733894,
+          "max_abs": 0.48212355375289917,
+          "quality_pass": true
+        },
+        "fp32_fps": 50.59218148301085,
+        "int8_fps": 64.32150460814925,
+        "validity_pass": true,
+        "performance_pass": true,
+        "accepted": true,
+        "reason": null
+      }
+    }
+  },
+  "environment": {
+    "platform": "nvidia",
+    "python": "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\python.exe",
+    "torch": "2.11.0+cu128",
+    "torch_cuda": "12.8",
+    "torch_hip": null,
+    "cuda_available": true,
+    "gpu": "NVIDIA GeForce RTX 2070",
+    "tensorrt": "10.14.1.48.post1"
+  }
+}
