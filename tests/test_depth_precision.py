@@ -6,6 +6,7 @@ from stereo_runtime.precision import (
     precision_from_settings,
     precision_setting,
 )
+from utils.runtime_exports import RuntimeExports
 
 
 @pytest.mark.parametrize(
@@ -33,3 +34,7 @@ def test_precision_migrates_legacy_fp16_flag():
 
 def test_precision_round_trips_display_value():
     assert precision_setting("int8") == "INT8"
+
+
+def test_runtime_exports_publishes_precision():
+    assert "precision" in RuntimeExports.__dataclass_fields__

@@ -610,6 +610,18 @@ class GUIHandlerMixin:
         if xpu:
             self.update_openvino_visibility_based_on_model(current_model)
 
+    def on_precision_change(self, e):
+        precision = str(self.precision_dd.value or "").upper()
+        if precision == "INT8" and "CUDA" in (self.device_dd.value or ""):
+            active_cb = self.migraphx_cb if devices_module.IS_ROCM else self.tensorrt_cb
+            if active_cb.visible and not active_cb.disabled:
+                active_cb.value = True
+                if devices_module.IS_ROCM:
+                    self._on_migraphx_toggle(None)
+                else:
+                    self._on_trt_toggle(None)
+        self.on_stereo_hot_param_change(e)
+
     def _on_trt_toggle(self, e):
         if e is not None:
             self._config["TensorRT"] = bool(self.tensorrt_cb.value)

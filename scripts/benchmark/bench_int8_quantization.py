@@ -126,10 +126,26 @@ def _provider_for(
     samples_dir: Path,
 ):
     from stereo_runtime.depth_provider import DepthProviderConfig, create_depth_provider
+    from stereo_runtime.model_artifacts import artifact_paths_for_model
     from stereo_runtime.model_registry import ModelRegistry
 
     spec = ModelRegistry.default().get(model_name)
     patch_size = 32 if spec.family in {"zipdepth", "zipdepth-npu", "depth-pro-2"} else 14
+    explicit_paths: dict[str, Path] = {}
+    if platform == "nvidia" and precision == "fp16":
+        height, width = requested_size(long_edge)
+        paths = artifact_paths_for_model(
+            spec.name,
+            cache_dir=cache_dir,
+            export_height=height,
+            export_width=width,
+        )
+        # select_existing_trt() falls back to the FP32 engine when an FP16
+        # engine is absent. Benchmarks must measure a real FP16 build, so pin
+        # the engine filename and build it from the available FP32 ONNX.
+        onnx_path = paths.onnx_fp32_path if paths.onnx_fp32_path.is_file() else paths.onnx_fp16_path
+        if onnx_path.is_file():
+            explicit_paths = {"onnx_path": onnx_path, "engine_path": paths.trt_fp16_path}
     return create_depth_provider(
         DepthProviderConfig(
             backend=BACKENDS[platform],
@@ -149,6 +165,7 @@ def _provider_for(
             patch_size=patch_size,
             prefer_native_tensorrt=platform == "nvidia",
             prefer_tensorrt=platform == "nvidia",
+            **explicit_paths,
         )
     )
 
@@ -313,13 +330,16 @@ def run_platform(args) -> int:
     if args.models.strip().lower() != "all":
         wanted = {name.strip() for name in args.models.split(",") if name.strip()}
         specs = [spec for spec in specs if spec.name in wanted]
-    long_edges = [int(item) for item in args.long_edges.split(",") if item.strip()]
-    state["planned_models"] = [spec.name for spec in specs]
-    state["long_edges"] = long_edges
+    requested_models = [spec.name for spec in specs]
+    previous_models = list(state.get("planned_models", ())) if args.resume else []
+    state["planned_models"] = list(dict.fromkeys([*previous_models, *requested_models]))
+    requested_edges = [int(item) for item in args.long_edges.split(",") if item.strip()]
+    previous_edges = list(state.get("long_edges", ())) if args.resume else []
+    state["long_edges"] = list(dict.fromkeys([*previous_edges, *requested_edges]))
     _write_state(state_path, state)
 
     for spec in specs:
-        for long_edge in long_edges:
+        for long_edge in requested_edges:
             key = f"{spec.name}|{long_edge}"
             previous = state["runs"].get(key, {})
             if args.resume and previous.get("status") == "ok":
@@ -341,6 +361,17 @@ def run_platform(args) -> int:
                 platform=args.platform,
                 model_name=spec.name,
                 precision="fp32",
+                long_edge=long_edge,
+                rgb=rgb,
+                cache_dir=cache_dir,
+                samples_dir=samples_dir,
+                warmup=args.warmup,
+                iters=args.iters,
+            )
+            fp16_run, fp16_depth, fp16_provider = _run_precision(
+                platform=args.platform,
+                model_name=spec.name,
+                precision="fp16",
                 long_edge=long_edge,
                 rgb=rgb,
                 cache_dir=cache_dir,
@@ -381,6 +412,8 @@ def run_platform(args) -> int:
             model_visual_dir = out_dir / "visuals" / args.platform / slug(spec.name) / str(long_edge)
             if fp32_depth is not None:
                 _save_depth_png(fp32_depth, model_visual_dir / "fp32_depth.png")
+            if fp16_depth is not None:
+                _save_depth_png(fp16_depth, model_visual_dir / "fp16_depth.png")
             if int8_depth is not None:
                 _save_depth_png(int8_depth, model_visual_dir / "int8_depth.png")
             if fp32_depth is not None and int8_depth is not None:
@@ -391,17 +424,18 @@ def run_platform(args) -> int:
                 "family": spec.family,
                 "long_edge": long_edge,
                 "fp32": fp32_run,
+                "fp16": fp16_run,
                 "int8": int8_run,
                 "validation": validation,
             }
             _write_state(state_path, state)
-            for provider in (fp32_provider, int8_provider):
+            for provider in (fp32_provider, fp16_provider, int8_provider):
                 if provider is not None:
                     try:
                         provider.close()
                     except Exception:  # noqa: BLE001, S110 - preserve benchmark cleanup progress
                         pass
-            del fp32_depth, int8_depth, rgb, image, resized
+            del fp32_depth, fp16_depth, int8_depth, rgb, image, resized
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -410,30 +444,114 @@ def run_platform(args) -> int:
     return 0
 
 
+def backfill_fp16(args) -> int:
+    """Add FP16 timing and validity evidence to existing FP32/INT8 runs."""
+    import torch
+    from PIL import Image
+
+    out_dir = Path(args.out_dir)
+    cache_dir_root = Path(args.cache_dir)
+    samples_dir = Path(args.samples_dir)
+    updated = 0
+    platforms = (args.platform,) if args.platform else ("nvidia", "amd")
+    for platform in platforms:
+        state_path = _state_path(out_dir, platform)
+        if not state_path.is_file():
+            continue
+        state = _load_state(state_path)
+        state.setdefault("runs", {})
+        state["environment"] = environment_report(platform)
+        wanted = None if args.models.strip().lower() == "all" else {
+            name.strip() for name in args.models.split(",") if name.strip()
+        }
+        for run in state["runs"].values():
+            if wanted is not None and str(run.get("model")) not in wanted:
+                continue
+            if "fp16" in run:
+                continue
+            long_edge = int(run.get("long_edge") or 0)
+            if long_edge <= 0:
+                continue
+            height, width = requested_size(long_edge)
+            try:
+                image = Image.open(samples_dir / "desktop.png").convert("RGB")
+            except (OSError, ValueError):
+                image = Image.open(samples_dir / "4K.jpg").convert("RGB")
+            resized = image.resize((width, height), Image.Resampling.BICUBIC)
+            rgb = torch.frombuffer(bytearray(resized.tobytes()), dtype=torch.uint8)
+            rgb = rgb.view(height, width, 3).permute(2, 0, 1).float().div_(255.0).unsqueeze(0).cuda()
+            print(f"[fp16] platform={platform} model={run.get('model')} long_edge={long_edge}", flush=True)
+            fp16_run, fp16_depth, provider = _run_precision(
+                platform=platform,
+                model_name=str(run.get("model")),
+                precision="fp16",
+                long_edge=long_edge,
+                rgb=rgb,
+                cache_dir=cache_dir_root / platform,
+                samples_dir=samples_dir,
+                warmup=args.warmup,
+                iters=args.iters,
+            )
+            run["fp16"] = fp16_run
+            if fp16_depth is not None:
+                _save_depth_png(
+                    fp16_depth,
+                    out_dir / "visuals" / platform / slug(str(run.get("model"))) / str(long_edge) / "fp16_depth.png",
+                )
+            _write_state(state_path, state)
+            if provider is not None:
+                try:
+                    provider.close()
+                except Exception:  # noqa: BLE001, S110 - preserve benchmark cleanup progress
+                    pass
+            del fp16_depth, rgb, image, resized
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            _cleanup_if_needed(cache_dir_root / platform, args.minimum_free_gb)
+            updated += 1
+        _write_state(state_path, state)
+    print(f"[fp16] updated {updated} existing runs", flush=True)
+    return 0
+
+
 def _flatten_state(state: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for run in state.get("runs", {}).values():
         fp32 = run.get("fp32", {})
+        fp16 = run.get("fp16", {})
         int8 = run.get("int8", {})
         validation = run.get("validation", {})
         comparison = validation.get("comparison") or {}
+        int8_stats = int8.get("stats") or {}
+        fp16_stats = fp16.get("stats") or {}
+        fp32_stats = fp32.get("stats") or {}
         rows.append({
             "model": run.get("model"),
             "family": run.get("family"),
             "long_edge": run.get("long_edge"),
             "fp32_status": fp32.get("status"),
+            "fp16_status": fp16.get("status"),
             "int8_status": int8.get("status"),
             "fp32_fps": (fp32.get("timings") or {}).get("fps"),
+            "fp16_fps": (fp16.get("timings") or {}).get("fps"),
             "int8_fps": (int8.get("timings") or {}).get("fps"),
             "fp32_ms": (fp32.get("timings") or {}).get("mean_ms"),
+            "fp16_ms": (fp16.get("timings") or {}).get("mean_ms"),
             "int8_ms": (int8.get("timings") or {}).get("mean_ms"),
             "actual_input": int8.get("actual_input_size"),
             "spearman": comparison.get("spearman"),
             "normalized_mae": comparison.get("normalized_mae"),
+            "fp32_nonfinite_count": fp32_stats.get("nonfinite_count"),
+            "fp16_nonfinite_count": fp16_stats.get("nonfinite_count"),
+            "fp16_zero_count": fp16_stats.get("zero_count"),
+            "int8_nonfinite_count": int8_stats.get("nonfinite_count"),
+            "int8_zero_count": int8_stats.get("zero_count"),
             "validity_pass": validation.get("validity_pass"),
             "performance_pass": validation.get("performance_pass"),
             "accepted": validation.get("accepted"),
             "int8_error": int8.get("error"),
+            "fp16_error": fp16.get("error"),
             "fp32_error": fp32.get("error"),
         })
     return rows
@@ -441,6 +559,12 @@ def _flatten_state(state: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _fmt(value: Any, digits: int = 4) -> str:
     return "n/a" if value is None else f"{float(value):.{digits}f}"
+
+
+def _speed_ratio(numerator: Any, denominator: Any) -> str:
+    if numerator is None or denominator is None or float(denominator) <= 0.0:
+        return "n/a"
+    return f"{float(numerator) / float(denominator):.2f}x"
 
 
 def merge_reports(args) -> int:
@@ -462,64 +586,149 @@ def merge_reports(args) -> int:
             row["platform"] = state["_platform"]
             rows.append(row)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "results.json").write_text(json.dumps({"states": states, "rows": rows}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out_dir / "results.json").write_text(
+        json.dumps({"states": states, "rows": rows}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
     fieldnames = list(rows[0]) if rows else ["model", "platform"]
     with (out_dir / "results.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
+
     accepted = sum(1 for row in rows if row.get("accepted"))
+    validity_passed = sum(1 for row in rows if row.get("validity_pass") is True)
+    fp16_validity_passed = sum(
+        1
+        for row in rows
+        if row.get("fp16_nonfinite_count") == 0 and row.get("fp16_zero_count") == 0
+    )
+    max_nonfinite = max((int(row.get("int8_nonfinite_count") or 0) for row in rows), default=0)
+    max_zeros = max((int(row.get("int8_zero_count") or 0) for row in rows), default=0)
+    max_fp16_nonfinite = max((int(row.get("fp16_nonfinite_count") or 0) for row in rows), default=0)
+    max_fp16_zeros = max((int(row.get("fp16_zero_count") or 0) for row in rows), default=0)
     expected_pairs = sum(
         len(state.get("planned_models", ())) * len(state.get("long_edges", ()))
         if state.get("planned_models")
         else len(state.get("runs", {}))
         for state in states
     )
+    row_by_key = {
+        (row["platform"], row["model"], row["long_edge"]): row for row in rows
+    }
+
+    # Render an explicit FP32-before / INT8-after contact sheet for visual review.
+    cards = []
+    for platform in ("nvidia", "amd"):
+        visual_root = out_dir / "visuals" / platform
+        for int8_path in sorted(visual_root.glob("*/*/int8_depth.png")):
+            fp32_path = int8_path.with_name("fp32_depth.png")
+            if not fp32_path.is_file():
+                continue
+            try:
+                fp32_image = Image.open(fp32_path).convert("RGB")
+                int8_image = Image.open(int8_path).convert("RGB")
+            except OSError:
+                continue
+            fp32_image.thumbnail((240, 136))
+            int8_image.thumbnail((240, 136))
+            card = Image.new("RGB", (520, 190), "white")
+            draw = ImageDraw.Draw(card)
+            model_name = int8_path.parent.parent.name
+            long_edge = int8_path.parent.name
+            draw.text((6, 3), f"{platform}/{model_name}/{long_edge}", fill="black")
+            draw.text((8, 20), "FP32", fill="black")
+            draw.text((264, 20), "INT8", fill="black")
+            card.paste(fp32_image, (8, 36))
+            card.paste(int8_image, (264, 36))
+            row = row_by_key.get((platform, model_name, int(long_edge)))
+            if row is not None:
+                draw.text(
+                    (8, 176),
+                    (
+                        f"FP32 {_fmt(row.get('fp32_fps'), 2)} FPS | "
+                        f"INT8 {_fmt(row.get('int8_fps'), 2)} FPS | "
+                        f"Spearman {_fmt(row.get('spearman'))} | "
+                        f"NMAE {_fmt(row.get('normalized_mae'))} | "
+                        f"zeros {row.get('int8_zero_count')}"
+                    ),
+                    fill="black",
+                )
+            cards.append(card)
+    comparison_sheet = out_dir / "depth_comparison_contact_sheet.jpg"
+    if cards:
+        columns = 2
+        rows_count = math.ceil(len(cards) / columns)
+        sheet = Image.new("RGB", (520 * columns, 190 * rows_count), "#dddddd")
+        for index, card in enumerate(cards):
+            sheet.paste(card, ((index % columns) * 520, (index // columns) * 190))
+        sheet.save(comparison_sheet, quality=90)
+
     lines = [
         "# INT8 Depth Quantization Report",
         "",
-        "FP32 and INT8 depth inference were compared at requested 16:9 long edges 512 and 508.",
+        "FP32, FP16, and INT8 depth inference were compared at requested 16:9 long edges 512 and 508.",
         "Actual patch-aligned input sizes may differ and are recorded per row.",
         "",
         f"- Evaluated pairs: {len(rows)}",
         f"- Planned pairs: {expected_pairs}",
         f"- Pending/unreported pairs: {max(0, expected_pairs - len(rows))}",
+        f"- Run status: {'partial' if any(state.get('run_status') == 'partial' for state in states) else 'complete'}",
         f"- Accepted INT8 results: {accepted}",
+        f"- Structural validity: {validity_passed}/{len(rows)} evaluated INT8 maps finite with no zero values.",
+        f"- FP16 validity: {fp16_validity_passed}/{len(rows)} evaluated FP16 maps finite with no zero values.",
+        f"- Maximum observed INT8 nonfinite samples: {max_nonfinite}; maximum zero samples: {max_zeros}.",
+        f"- Maximum observed FP16 nonfinite samples: {max_fp16_nonfinite}; maximum zero samples: {max_fp16_zeros}.",
         "- Acceptance gate: any FPS improvement, Spearman >= 0.90, normalized MAE <= 0.10, no NaN/Inf/zero depth.",
+        "- TensorRT FP16 builds allow TF32 for layers that cannot remain safely in FP16; the previously all-NaN Distill-Any-Depth-Base 512 run now passes.",
+        "- Final normalized depth is finite and clamped to a strictly positive minimum, eliminating zero-valued far-plane samples.",
+        "- Per-pair evidence: `visuals/<platform>/<model>/<long_edge>/fp32_depth.png`, `fp16_depth.png`, `int8_depth.png`, and `int8_diff.png`.",
+        *(f"- Interruption: {reason}" for reason in sorted({state.get('interrupted_reason') for state in states if state.get('interrupted_reason')})),
         "",
-        "| Platform | Model | Long edge | Actual input | FP32 FPS | INT8 FPS | Spearman | NMAE | Valid | Accepted |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|:---:|:---:|",
+        "## Environments",
+        "",
+        "| Platform | GPU | Torch | Accelerator runtime |",
+        "|---|---|---|---|",
     ]
+    for state in states:
+        env = state.get("environment", {})
+        runtime = env.get("tensorrt") if state["_platform"] == "nvidia" else env.get("migraphx")
+        lines.append(f"| {state['_platform']} | {env.get('gpu')} | {env.get('torch')} | {runtime} |")
+    lines.extend([
+        "",
+        "## FP32 vs FP16 vs INT8",
+        "",
+        "| Platform | Model | Long edge | Actual input | FP32 FPS | FP16 FPS | INT8 FPS | INT8/FP32 | INT8/FP16 | FP16 NaN/Inf | FP16 Zeros | INT8 Spearman | INT8 NMAE | INT8 NaN/Inf | INT8 Zeros | INT8 Valid | INT8 Accepted |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|:---:|",
+    ])
     for row in rows:
         lines.append(
             f"| {row['platform']} | {row['model']} | {row['long_edge']} | {row.get('actual_input')} | "
-            f"{_fmt(row.get('fp32_fps'), 2)} | {_fmt(row.get('int8_fps'), 2)} | "
+            f"{_fmt(row.get('fp32_fps'), 2)} | {_fmt(row.get('fp16_fps'), 2)} | "
+            f"{_fmt(row.get('int8_fps'), 2)} | "
+            f"{_speed_ratio(row.get('int8_fps'), row.get('fp32_fps'))} | "
+            f"{_speed_ratio(row.get('int8_fps'), row.get('fp16_fps'))} | "
+            f"{row.get('fp16_nonfinite_count')} | {row.get('fp16_zero_count')} | "
             f"{_fmt(row.get('spearman'))} | {_fmt(row.get('normalized_mae'))} | "
+            f"{row.get('int8_nonfinite_count')} | {row.get('int8_zero_count')} | "
             f"{row.get('validity_pass')} | {row.get('accepted')} |"
         )
-    (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    # Build one compact contact sheet from available INT8 maps.
-    cards = []
-    for platform in ("nvidia", "amd"):
-        visual_root = out_dir / "visuals" / platform
-        for path in sorted(visual_root.glob("*/*/int8_depth.png")):
-            try:
-                image = Image.open(path).convert("RGB")
-            except OSError:
-                continue
-            image.thumbnail((256, 144))
-            card = Image.new("RGB", (272, 184), "white")
-            card.paste(image, ((272 - image.width) // 2, 18))
-            ImageDraw.Draw(card).text((6, 2), f"{platform}/{path.parent.parent.name}/{path.parent.name}", fill="black")
-            cards.append(card)
     if cards:
-        columns = 4
-        rows_count = math.ceil(len(cards) / columns)
-        sheet = Image.new("RGB", (272 * columns, 184 * rows_count), "#dddddd")
-        for index, card in enumerate(cards):
-            sheet.paste(card, ((index % columns) * 272, (index // columns) * 184))
-        sheet.save(out_dir / "int8_depth_contact_sheet.jpg", quality=90)
+        lines.extend([
+            "",
+            "## Depth map comparison",
+            "",
+            "![FP32 versus INT8 depth maps](depth_comparison_contact_sheet.jpg)",
+        ])
+    gui_evidence = out_dir / "gui_precision_dropdown.png"
+    if gui_evidence.is_file():
+        lines.extend([
+            "",
+            "## GUI precision selector",
+            "",
+            "![Precision dropdown](gui_precision_dropdown.png)",
+        ])
+    (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 0
 
 
@@ -534,11 +743,14 @@ def main() -> int:
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--iters", type=int, default=20)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--backfill-fp16", action="store_true")
     parser.add_argument("--minimum-free-gb", type=float, default=20.0)
     parser.add_argument("--merge", action="store_true")
     args = parser.parse_args()
     if args.merge:
         return merge_reports(args)
+    if args.backfill_fp16:
+        return backfill_fp16(args)
     if not args.platform:
         parser.error("--platform is required unless --merge is used")
     return run_platform(args)

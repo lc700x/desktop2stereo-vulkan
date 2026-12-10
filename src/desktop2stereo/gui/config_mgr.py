@@ -1,23 +1,33 @@
 """GUI Config Mixin — config read/write, stereo preset data, hot-param save."""
-import os
 import asyncio
-from utils import OS_NAME, DEFAULT_PORT, read_yaml
+import os
+
+from stereo_runtime.precision import precision_from_settings, precision_setting
+from streaming.stream_calibration import automatic_peak_bitrate_mbps
+from utils import DEFAULT_PORT, OS_NAME, read_yaml
 from utils.display_info import display_identity_record, resolve_display_capture_index
 from utils.run_mode import normalize_run_mode, target_fps_setting_key
 from utils.xr_headset_presets import display_to_xr_headset, xr_headset_to_display
-from streaming.stream_calibration import automatic_peak_bitrate_mbps
-from stereo_runtime.precision import precision_from_settings, precision_setting
-from .config import (
-    DEFAULTS, DEFAULT_FAMILIES, DEFAULT_MODEL_LIST, FAMILY_TO_SIZES,
-    environment_display_label, parse_model_name, save_gui_yaml as save_yaml, GUI_MODEL_CATALOG,
-)
-from .paths import BASE_DIR, DIAG_LOG
-from .localization import UI_MESSAGES
+
 from .capture_sources import (
     get_monitor_index_for_point,
     get_primary_monitor_index,
     monitor_resolution_tier,
 )
+from .config import (
+    DEFAULT_FAMILIES,
+    DEFAULT_MODEL_LIST,
+    DEFAULTS,
+    FAMILY_TO_SIZES,
+    GUI_MODEL_CATALOG,
+    environment_display_label,
+    parse_model_name,
+)
+from .config import (
+    save_gui_yaml as save_yaml,
+)
+from .localization import UI_MESSAGES
+from .paths import BASE_DIR, DIAG_LOG
 
 
 class GUIConfigMixin:
@@ -237,9 +247,7 @@ class GUIConfigMixin:
         self.advanced_stereo_cb.value = False
         self._sync_advanced_stereo_visibility()
         self._sync_device_advanced_visibility(cfg.get("Run Mode", DEFAULTS.get("Run Mode", "Local Viewer")))
-        self.precision_dd.value = precision_setting(
-            precision_from_settings({**DEFAULTS, **cfg})
-        )
+        self.precision_dd.value = precision_setting(precision_from_settings(cfg))
         self.showfps_cb.value = cfg.get("Show FPS", DEFAULTS["Show FPS"])
         self.display_fit_dd.options = self._display_fit_options()
         self.display_fit_dd.value = self._display_fit_to_display(

@@ -744,6 +744,9 @@ def build_native_tensorrt_engine(
     config = builder.create_builder_config()
     if precision == "fp16":
         config.set_flag(trt.BuilderFlag.FP16)
+        # Allow TF32 for layers that cannot remain safely in FP16. This keeps
+        # the requested FP16 fast path while avoiding all-NaN attention tails.
+        config.set_flag(trt.BuilderFlag.TF32)
     elif precision == "int8":
         config.set_flag(trt.BuilderFlag.INT8)
         # Keep non-INT8 layers on a fast, lower-precision path while INT8 is

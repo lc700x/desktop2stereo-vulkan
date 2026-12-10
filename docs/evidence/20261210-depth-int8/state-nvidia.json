@@ -228,6 +228,1762 @@
         "performance_pass": true,
         "accepted": true,
         "reason": null
+      },
+      "fp16": {
+        "model": "FlashDepth-S",
+        "backend": "tensorrt_native",
+        "precision": "fp16",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 109459.12249999856,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3207615911960602
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp16-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x518.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "spatial-temporal-off",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp16_294x518.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 15.830730000016047,
+          "median_ms": 16.191749999961758,
+          "p90_ms": 17.094299999371287,
+          "min_ms": 13.398200000665383,
+          "max_ms": 19.84009999978298,
+          "fps": 63.16828093202186
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 1.4778300002035394,
+            "median_ms": 1.3941000006525428,
+            "p90_ms": 1.6765000000305008,
+            "min_ms": 1.2240999985806411,
+            "max_ms": 2.00330000006943,
+            "fps": 676.667816908759
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.1514150002549286,
+            "median_ms": 0.13505000060831662,
+            "p90_ms": 0.20080000103916973,
+            "min_ms": 0.09259999933419749,
+            "max_ms": 0.2803999996103812,
+            "fps": 6604.365474466587
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.5281500001729,
+            "median_ms": 0.4748500005007372,
+            "p90_ms": 0.6723000005877111,
+            "min_ms": 0.39850000030128285,
+            "max_ms": 0.6979999998293351,
+            "fps": 1893.4014951673403
+          }
+        }
+      }
+    },
+    "Distill-Any-Depth-Small|512": {
+      "model": "Distill-Any-Depth-Small",
+      "family": "distill-any-depth",
+      "long_edge": 512,
+      "fp32": {
+        "model": "Distill-Any-Depth-Small",
+        "backend": "tensorrt_native",
+        "precision": "fp32",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 539.0934000006382,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3031589090824127
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Small",
+          "model_id": "xingyang1/Distill-Any-Depth-Small-hf",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp32-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp32_294x518.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp32_294x518.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 15.985535000027085,
+          "median_ms": 16.353999999864754,
+          "p90_ms": 16.626600000563485,
+          "min_ms": 14.707199999975273,
+          "max_ms": 17.582400000719645,
+          "fps": 62.556555035430826
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 1.4478100000360428,
+            "median_ms": 1.439999999547581,
+            "p90_ms": 1.6063000002759509,
+            "min_ms": 1.2275000008230563,
+            "max_ms": 1.7048000008799136,
+            "fps": 690.6983650997751
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.20980500007681258,
+            "median_ms": 0.21695000032195821,
+            "p90_ms": 0.2389999999650172,
+            "min_ms": 0.12729999980365392,
+            "max_ms": 0.29399999948509503,
+            "fps": 4766.330638611501
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.48784500004330766,
+            "median_ms": 0.48604999983581365,
+            "p90_ms": 0.5602999999609892,
+            "min_ms": 0.3671000004032976,
+            "max_ms": 0.6293000005825888,
+            "fps": 2049.831401185267
+          }
+        }
+      },
+      "int8": {
+        "model": "Distill-Any-Depth-Small",
+        "backend": "tensorrt_native",
+        "precision": "int8",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 400791.84559999977,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3050570487976074
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Small",
+          "model_id": "xingyang1/Distill-Any-Depth-Small-hf",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-int8-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp32_294x518.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_int8_294x518.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 14.343975000019782,
+          "median_ms": 14.032850000148755,
+          "p90_ms": 15.18229999965115,
+          "min_ms": 13.471299999764597,
+          "max_ms": 15.328800000133924,
+          "fps": 69.71568201970659
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 2.154800000062096,
+            "median_ms": 2.1450500003084016,
+            "p90_ms": 2.3804000002201064,
+            "min_ms": 1.8810000001394656,
+            "max_ms": 2.6496000009501586,
+            "fps": 464.0801930439867
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.421295000023747,
+            "median_ms": 0.41795000061028986,
+            "p90_ms": 0.45509999927162426,
+            "min_ms": 0.35479999951348873,
+            "max_ms": 0.5839000004925765,
+            "fps": 2373.633676980817
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.8930949999921722,
+            "median_ms": 0.8651999996800441,
+            "p90_ms": 1.1619999995673425,
+            "min_ms": 0.7378999998763902,
+            "max_ms": 1.262700000552286,
+            "fps": 1119.7017114738799
+          }
+        }
+      },
+      "validation": {
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3050570487976074
+        },
+        "comparison": {
+          "spearman": 0.9975069165229797,
+          "normalized_mae": 0.004983668215572834,
+          "normalized_rmse": 0.010718459263443947,
+          "max_abs": 0.4811902940273285,
+          "quality_pass": true
+        },
+        "fp32_fps": 62.556555035430826,
+        "int8_fps": 69.71568201970659,
+        "validity_pass": true,
+        "performance_pass": true,
+        "accepted": true,
+        "reason": null
+      },
+      "fp16": {
+        "model": "Distill-Any-Depth-Small",
+        "backend": "tensorrt_native",
+        "precision": "fp16",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 101564.092300001,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.30310454964637756
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Small",
+          "model_id": "xingyang1/Distill-Any-Depth-Small-hf",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp16-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp32_294x518.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp16_294x518.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 4.606435000187048,
+          "median_ms": 4.612700000507175,
+          "p90_ms": 4.731600000013714,
+          "min_ms": 4.318100000091363,
+          "max_ms": 4.813200001080986,
+          "fps": 217.08761763910576
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 0.8259650002401031,
+            "median_ms": 0.8393500002057408,
+            "p90_ms": 0.9166999989247415,
+            "min_ms": 0.6701999991491903,
+            "max_ms": 0.9527000001980923,
+            "fps": 1210.7050537363036
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.10273999996570637,
+            "median_ms": 0.0990999997156905,
+            "p90_ms": 0.11309999899822287,
+            "min_ms": 0.0855999987834366,
+            "max_ms": 0.1489000005676644,
+            "fps": 9733.307381095878
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.34734500004560687,
+            "median_ms": 0.35214999934396474,
+            "p90_ms": 0.3738999985216651,
+            "min_ms": 0.2984000002470566,
+            "max_ms": 0.4317999992053956,
+            "fps": 2878.981991589626
+          }
+        }
+      }
+    },
+    "Distill-Any-Depth-Small|508": {
+      "model": "Distill-Any-Depth-Small",
+      "family": "distill-any-depth",
+      "long_edge": 508,
+      "fp32": {
+        "model": "Distill-Any-Depth-Small",
+        "backend": "tensorrt_native",
+        "precision": "fp32",
+        "requested_long_edge": 508,
+        "requested_height_width": [
+          288,
+          508
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 34197.6138,
+        "actual_input_size": [
+          294,
+          504
+        ],
+        "output_shape": [
+          1,
+          1,
+          288,
+          508
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999997701015673e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3090513348579407
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Small",
+          "model_id": "xingyang1/Distill-Any-Depth-Small-hf",
+          "depth_resolution": 508,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp32-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp32_294x504.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp32_294x504.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 14.171565000060582,
+          "median_ms": 14.207249999799387,
+          "p90_ms": 14.779499999349355,
+          "min_ms": 13.214999999945576,
+          "max_ms": 15.896300000349584,
+          "fps": 70.56383680953552
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 1.6815699996186595,
+            "median_ms": 1.675399999385263,
+            "p90_ms": 1.8971999998029787,
+            "min_ms": 1.4236999986678711,
+            "max_ms": 1.941499998793006,
+            "fps": 594.6823505573818
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.19793500000560016,
+            "median_ms": 0.1812999998946907,
+            "p90_ms": 0.26199999956588726,
+            "min_ms": 0.1436000002286164,
+            "max_ms": 0.33830000029411167,
+            "fps": 5052.163588914073
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.5592949999481789,
+            "median_ms": 0.5391499998950167,
+            "p90_ms": 0.6321000000752974,
+            "min_ms": 0.4738000006909715,
+            "max_ms": 0.7917000002635177,
+            "fps": 1787.9652063627502
+          }
+        }
+      },
+      "int8": {
+        "model": "Distill-Any-Depth-Small",
+        "backend": "tensorrt_native",
+        "precision": "int8",
+        "requested_long_edge": 508,
+        "requested_height_width": [
+          288,
+          508
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 392904.03799999965,
+        "actual_input_size": [
+          294,
+          504
+        ],
+        "output_shape": [
+          1,
+          1,
+          288,
+          508
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3095548450946808
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Small",
+          "model_id": "xingyang1/Distill-Any-Depth-Small-hf",
+          "depth_resolution": 508,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-int8-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp32_294x504.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_int8_294x504.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 13.651105000008101,
+          "median_ms": 11.421700000028068,
+          "p90_ms": 18.734799999947427,
+          "min_ms": 11.139800000819378,
+          "max_ms": 18.829599999662605,
+          "fps": 73.25414316272614
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 1.257350000059887,
+            "median_ms": 1.2613500002771616,
+            "p90_ms": 1.3581000002886867,
+            "min_ms": 1.1471999996501836,
+            "max_ms": 1.4189000003170804,
+            "fps": 795.3234977948626
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.15435000004799804,
+            "median_ms": 0.1487500003349851,
+            "p90_ms": 0.19320000046718633,
+            "min_ms": 0.11759999961213907,
+            "max_ms": 0.20700000004580943,
+            "fps": 6478.781986971371
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.42793999982677633,
+            "median_ms": 0.4217999994580168,
+            "p90_ms": 0.47679999988758937,
+            "min_ms": 0.3750000005311449,
+            "max_ms": 0.4821999991690973,
+            "fps": 2336.776184523029
+          }
+        }
+      },
+      "validation": {
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3095548450946808
+        },
+        "comparison": {
+          "spearman": 0.9973806738853455,
+          "normalized_mae": 0.004622498527169228,
+          "normalized_rmse": 0.01046755164861679,
+          "max_abs": 0.44461894035339355,
+          "quality_pass": true
+        },
+        "fp32_fps": 70.56383680953552,
+        "int8_fps": 73.25414316272614,
+        "validity_pass": true,
+        "performance_pass": true,
+        "accepted": true,
+        "reason": null
+      },
+      "fp16": {
+        "model": "Distill-Any-Depth-Small",
+        "backend": "tensorrt_native",
+        "precision": "fp16",
+        "requested_long_edge": 508,
+        "requested_height_width": [
+          288,
+          508
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 104759.0909999999,
+        "actual_input_size": [
+          294,
+          504
+        ],
+        "output_shape": [
+          1,
+          1,
+          288,
+          508
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999997701015673e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3090737760066986
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Small",
+          "model_id": "xingyang1/Distill-Any-Depth-Small-hf",
+          "depth_resolution": 508,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp16-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp32_294x504.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp16_294x504.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 11.64447500004826,
+          "median_ms": 11.623049998888746,
+          "p90_ms": 11.745899999368703,
+          "min_ms": 11.518499999510823,
+          "max_ms": 11.863699999594246,
+          "fps": 85.87763724821046
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 0.9219700004905462,
+            "median_ms": 0.9094500001083361,
+            "p90_ms": 0.9785000002011657,
+            "min_ms": 0.8737000007386087,
+            "max_ms": 1.0330000022804597,
+            "fps": 1084.6339896828931
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.07888499994805898,
+            "median_ms": 0.07480000022042077,
+            "p90_ms": 0.09079999836103525,
+            "min_ms": 0.0714999987394549,
+            "max_ms": 0.0915000000532018,
+            "fps": 12676.68125319693
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.2786999999443651,
+            "median_ms": 0.27215000045544,
+            "p90_ms": 0.2977999993163394,
+            "min_ms": 0.2621000003273366,
+            "max_ms": 0.31630000012228265,
+            "fps": 3588.087550052468
+          }
+        }
+      }
+    },
+    "Distill-Any-Depth-Base|512": {
+      "model": "Distill-Any-Depth-Base",
+      "family": "distill-any-depth",
+      "long_edge": 512,
+      "fp32": {
+        "model": "Distill-Any-Depth-Base",
+        "backend": "tensorrt_native",
+        "precision": "fp32",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 39689.62569999985,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.304523229598999
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Base",
+          "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp32-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp32_294x518.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp32_294x518.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 45.73221499986175,
+          "median_ms": 45.55995000009716,
+          "p90_ms": 46.33019999982935,
+          "min_ms": 45.11099999945145,
+          "max_ms": 46.9957000004797,
+          "fps": 21.866423920272023
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 2.559905000134677,
+            "median_ms": 2.1981000004416273,
+            "p90_ms": 3.139500000543194,
+            "min_ms": 1.9581000005928217,
+            "max_ms": 6.877200000417361,
+            "fps": 390.63949636700966
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.6171800000174699,
+            "median_ms": 0.47595000023648026,
+            "p90_ms": 0.8254000003944384,
+            "min_ms": 0.3978000004281057,
+            "max_ms": 2.0979999999326537,
+            "fps": 1620.2728539027416
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 1.138325000056284,
+            "median_ms": 0.9290499997405277,
+            "p90_ms": 1.920800000334566,
+            "min_ms": 0.7920999996713363,
+            "max_ms": 2.442699999846809,
+            "fps": 878.4837370263813
+          }
+        }
+      },
+      "int8": {
+        "model": "Distill-Any-Depth-Base",
+        "backend": "tensorrt_native",
+        "precision": "int8",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 325858.0488000007,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.30669695138931274
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Base",
+          "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-int8-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp32_294x518.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_int8_294x518.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 10.277795000047263,
+          "median_ms": 10.533499999837659,
+          "p90_ms": 10.826800000359071,
+          "min_ms": 9.183899999698042,
+          "max_ms": 13.829999999870779,
+          "fps": 97.29713425840868
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 1.1787750001531094,
+            "median_ms": 1.1465500001577311,
+            "p90_ms": 1.3584999996965053,
+            "min_ms": 0.9598000006008078,
+            "max_ms": 1.566399999319401,
+            "fps": 848.3383172107581
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.1741799999763316,
+            "median_ms": 0.1745499998833111,
+            "p90_ms": 0.20279999989725184,
+            "min_ms": 0.12629999946511816,
+            "max_ms": 0.25180000011459924,
+            "fps": 5741.187278309132
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.4716000000371423,
+            "median_ms": 0.4610000000866421,
+            "p90_ms": 0.5626000001939246,
+            "min_ms": 0.36949999957869295,
+            "max_ms": 0.5941999997958192,
+            "fps": 2120.44105157176
+          }
+        }
+      },
+      "validation": {
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.30669695138931274
+        },
+        "comparison": {
+          "spearman": 0.9991515278816223,
+          "normalized_mae": 0.004964623134583235,
+          "normalized_rmse": 0.007500008214265108,
+          "max_abs": 0.21861201524734497,
+          "quality_pass": true
+        },
+        "fp32_fps": 21.866423920272023,
+        "int8_fps": 97.29713425840868,
+        "validity_pass": true,
+        "performance_pass": true,
+        "accepted": true,
+        "reason": null
+      },
+      "fp16": {
+        "model": "Distill-Any-Depth-Base",
+        "backend": "tensorrt_native",
+        "precision": "fp16",
+        "requested_long_edge": 512,
+        "requested_height_width": [
+          291,
+          512
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 130873.87950000084,
+        "actual_input_size": [
+          294,
+          518
+        ],
+        "output_shape": [
+          1,
+          1,
+          291,
+          512
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.30467304587364197
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Base",
+          "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+          "depth_resolution": 512,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp16-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp32_294x518.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp16_294x518.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 10.484024999823305,
+          "median_ms": 10.409299999082577,
+          "p90_ms": 10.838899999725982,
+          "min_ms": 10.29230000131065,
+          "max_ms": 10.853199999473873,
+          "fps": 95.3832139866944
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 0.7786900000610331,
+            "median_ms": 0.7661500003450783,
+            "p90_ms": 0.8401000013691373,
+            "min_ms": 0.72580000050948,
+            "max_ms": 0.8545999990019482,
+            "fps": 1284.2080929787473
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.11959499988734024,
+            "median_ms": 0.1141499997174833,
+            "p90_ms": 0.15969999913068023,
+            "min_ms": 0.09760000102687627,
+            "max_ms": 0.18460000137565657,
+            "fps": 8361.553584531215
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.323029999708524,
+            "median_ms": 0.32374999864259735,
+            "p90_ms": 0.3500000002532033,
+            "min_ms": 0.29689999973925296,
+            "max_ms": 0.36109999928157777,
+            "fps": 3095.6877098174123
+          }
+        }
+      }
+    },
+    "Distill-Any-Depth-Base|508": {
+      "model": "Distill-Any-Depth-Base",
+      "family": "distill-any-depth",
+      "long_edge": 508,
+      "fp32": {
+        "model": "Distill-Any-Depth-Base",
+        "backend": "tensorrt_native",
+        "precision": "fp32",
+        "requested_long_edge": 508,
+        "requested_height_width": [
+          288,
+          508
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 1010.5441000005158,
+        "actual_input_size": [
+          294,
+          504
+        ],
+        "output_shape": [
+          1,
+          1,
+          288,
+          508
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999997701015673e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3076508641242981
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Base",
+          "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+          "depth_resolution": 508,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp32-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp32_294x504.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp32_294x504.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 38.33011000015176,
+          "median_ms": 38.1686499999887,
+          "p90_ms": 39.490500000283646,
+          "min_ms": 36.14319999996951,
+          "max_ms": 39.67800000009447,
+          "fps": 26.089150278881032
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 1.7778049998923962,
+            "median_ms": 1.7550499997014413,
+            "p90_ms": 1.9345999990036944,
+            "min_ms": 1.3423999998849467,
+            "max_ms": 2.628299999742012,
+            "fps": 562.4913868846843
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.3578200000902143,
+            "median_ms": 0.3558999997039791,
+            "p90_ms": 0.3956000000471249,
+            "min_ms": 0.31240000043908367,
+            "max_ms": 0.41590000000724103,
+            "fps": 2794.7012457321503
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.7149399998979789,
+            "median_ms": 0.7214499996734958,
+            "p90_ms": 0.7565000005342881,
+            "min_ms": 0.5900999994992162,
+            "max_ms": 0.9258999998564832,
+            "fps": 1398.718773802975
+          }
+        }
+      },
+      "int8": {
+        "model": "Distill-Any-Depth-Base",
+        "backend": "tensorrt_native",
+        "precision": "int8",
+        "requested_long_edge": 508,
+        "requested_height_width": [
+          288,
+          508
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 323249.6398000003,
+        "actual_input_size": [
+          294,
+          504
+        ],
+        "output_shape": [
+          1,
+          1,
+          288,
+          508
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.31243816018104553
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Base",
+          "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+          "depth_resolution": 508,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-int8-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp32_294x504.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_int8_294x504.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 8.023075000073732,
+          "median_ms": 8.015850000447244,
+          "p90_ms": 8.100100000774546,
+          "min_ms": 7.874700000684243,
+          "max_ms": 8.232199999838485,
+          "fps": 124.64049008526158
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 0.9467650000260619,
+            "median_ms": 0.9384999998474086,
+            "p90_ms": 1.0118999998667277,
+            "min_ms": 0.8782999993854901,
+            "max_ms": 1.184099999591126,
+            "fps": 1056.2283142833467
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.13911500018366496,
+            "median_ms": 0.13550000039685983,
+            "p90_ms": 0.16260000029433286,
+            "min_ms": 0.11929999982385198,
+            "max_ms": 0.1864000005298294,
+            "fps": 7188.297442258287
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.37763000004815694,
+            "median_ms": 0.3726499999174848,
+            "p90_ms": 0.40050000006885966,
+            "min_ms": 0.3412000005482696,
+            "max_ms": 0.4596999997374951,
+            "fps": 2648.094695528628
+          }
+        }
+      },
+      "validation": {
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.31243816018104553
+        },
+        "comparison": {
+          "spearman": 0.9992257952690125,
+          "normalized_mae": 0.006030445918440819,
+          "normalized_rmse": 0.009703210555016994,
+          "max_abs": 0.2137719988822937,
+          "quality_pass": true
+        },
+        "fp32_fps": 26.089150278881032,
+        "int8_fps": 124.64049008526158,
+        "validity_pass": true,
+        "performance_pass": true,
+        "accepted": true,
+        "reason": null
+      },
+      "fp16": {
+        "model": "Distill-Any-Depth-Base",
+        "backend": "tensorrt_native",
+        "precision": "fp16",
+        "requested_long_edge": 508,
+        "requested_height_width": [
+          288,
+          508
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 104484.07569999836,
+        "actual_input_size": [
+          294,
+          504
+        ],
+        "output_shape": [
+          1,
+          1,
+          288,
+          508
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999997701015673e-07,
+          "max_value": 1.0,
+          "mean_value": 0.307892382144928
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "Distill-Any-Depth-Base",
+          "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+          "depth_resolution": 508,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp16-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp32_294x504.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "full-fidelity",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp16_294x504.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 8.95294499996453,
+          "median_ms": 8.842149999509274,
+          "p90_ms": 9.359200001199497,
+          "min_ms": 8.71740000002319,
+          "max_ms": 9.47950000045239,
+          "fps": 111.69509027520687
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 0.629310000113037,
+            "median_ms": 0.6188500001371722,
+            "p90_ms": 0.6596999992325436,
+            "min_ms": 0.5780000010418007,
+            "max_ms": 0.72580000050948,
+            "fps": 1589.0419663129135
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.07851500013202894,
+            "median_ms": 0.07275000007211929,
+            "p90_ms": 0.0932000002649147,
+            "min_ms": 0.07080000068526715,
+            "max_ms": 0.09990000035031699,
+            "fps": 12736.419770979099
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.2655699998285854,
+            "median_ms": 0.2643999996507773,
+            "p90_ms": 0.2702000001590932,
+            "min_ms": 0.25909999931172933,
+            "max_ms": 0.28980000024603214,
+            "fps": 3765.4855617933467
+          }
+        }
+      }
+    },
+    "FlashDepth-S|508": {
+      "model": "FlashDepth-S",
+      "family": "flashdepth",
+      "long_edge": 508,
+      "fp32": {
+        "model": "FlashDepth-S",
+        "backend": "tensorrt_native",
+        "precision": "fp32",
+        "requested_long_edge": 508,
+        "requested_height_width": [
+          288,
+          508
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 23905.00229999998,
+        "actual_input_size": [
+          294,
+          504
+        ],
+        "output_shape": [
+          1,
+          1,
+          288,
+          508
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.3260473310947418
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "depth_resolution": 508,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp32-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x504.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "spatial-temporal-off",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x504.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 13.696309999932055,
+          "median_ms": 13.672849999693426,
+          "p90_ms": 13.859200000297278,
+          "min_ms": 13.354899999285408,
+          "max_ms": 14.47959999950399,
+          "fps": 73.01236610480932
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 0.9859049998340197,
+            "median_ms": 0.972250000359054,
+            "p90_ms": 1.0394999999334686,
+            "min_ms": 0.9287999992011464,
+            "max_ms": 1.087099999494967,
+            "fps": 1014.2965094693234
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.09580499995536229,
+            "median_ms": 0.0982500000645814,
+            "p90_ms": 0.1126000006479444,
+            "min_ms": 0.07610000011482043,
+            "max_ms": 0.120499999866297,
+            "fps": 10437.868592097724
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.3355049999754556,
+            "median_ms": 0.33489999987068586,
+            "p90_ms": 0.3735999998752959,
+            "min_ms": 0.30930000048101647,
+            "max_ms": 0.3797999997914303,
+            "fps": 2980.5815116709337
+          }
+        }
+      },
+      "int8": {
+        "model": "FlashDepth-S",
+        "backend": "tensorrt_native",
+        "precision": "int8",
+        "requested_long_edge": 508,
+        "requested_height_width": [
+          288,
+          508
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 311842.89910000004,
+        "actual_input_size": [
+          294,
+          504
+        ],
+        "output_shape": [
+          1,
+          1,
+          288,
+          508
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.331340491771698
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "depth_resolution": 508,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-int8-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x504.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "spatial-temporal-off",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_int8_294x504.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 8.109020000074452,
+          "median_ms": 8.105500000510801,
+          "p90_ms": 8.137300000271352,
+          "min_ms": 8.037399999921035,
+          "max_ms": 8.32170000012411,
+          "fps": 123.31946400314942
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 0.6649400001606409,
+            "median_ms": 0.6542000000990811,
+            "p90_ms": 0.7108000008884119,
+            "min_ms": 0.6332000002657878,
+            "max_ms": 0.724600000467035,
+            "fps": 1503.8950879153201
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.07652499998584972,
+            "median_ms": 0.07569999979750719,
+            "p90_ms": 0.08130000060191378,
+            "min_ms": 0.07060000007186318,
+            "max_ms": 0.08290000005217735,
+            "fps": 13067.624961580013
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.2925949998825672,
+            "median_ms": 0.2847999999175954,
+            "p90_ms": 0.2936999999292311,
+            "min_ms": 0.27260000024398323,
+            "max_ms": 0.44129999969300115,
+            "fps": 3417.693400096889
+          }
+        }
+      },
+      "validation": {
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.331340491771698
+        },
+        "comparison": {
+          "spearman": 0.9887485504150391,
+          "normalized_mae": 0.007998918183147907,
+          "normalized_rmse": 0.018732665106654167,
+          "max_abs": 0.4229692220687866,
+          "quality_pass": true
+        },
+        "fp32_fps": 73.01236610480932,
+        "int8_fps": 123.31946400314942,
+        "validity_pass": true,
+        "performance_pass": true,
+        "accepted": true,
+        "reason": null
+      },
+      "fp16": {
+        "model": "FlashDepth-S",
+        "backend": "tensorrt_native",
+        "precision": "fp16",
+        "requested_long_edge": 508,
+        "requested_height_width": [
+          288,
+          508
+        ],
+        "status": "ok",
+        "error": null,
+        "setup_ms": 101694.19199999902,
+        "actual_input_size": [
+          294,
+          504
+        ],
+        "output_shape": [
+          1,
+          1,
+          288,
+          508
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.99999883788405e-07,
+          "max_value": 1.0,
+          "mean_value": 0.32629311084747314
+        },
+        "provider": {
+          "provider": "tensorrt.Runtime",
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "depth_resolution": 508,
+          "cache_dir": "outputs\\depth-int8-cache\\nvidia",
+          "load_mode": "local_onnx_native_tensorrt",
+          "depth_backend": "tensorrt_native",
+          "runtime": "tensorrt-native-fp16-async",
+          "onnx_path": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp32_294x504.onnx",
+          "execution_provider": "TensorRT native",
+          "fallback_reason": null,
+          "io_binding": false,
+          "dlpack": false,
+          "native_io_binding": false,
+          "native_output_backing": false,
+          "native_io_reason": null,
+          "output_device": "cuda",
+          "trt_lib_dirs": [
+            "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+          ],
+          "raw_output_semantics": "relative_inverse_depth",
+          "dibr_output_semantics": "relative_inverse_depth",
+          "model_profile": "spatial-temporal-off",
+          "zero_copy_output": true,
+          "host_readback_bytes": 0,
+          "coreml_compute_units": null,
+          "coreml_compute_plan": null,
+          "coreml_artifact_path": null,
+          "temporal_history_weight": 0.0
+        },
+        "artifact": "outputs\\depth-int8-cache\\nvidia\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp16_294x504.trt",
+        "timings": {
+          "count": 20,
+          "mean_ms": 4.233464999833814,
+          "median_ms": 4.246950000379002,
+          "p90_ms": 4.331000000092899,
+          "min_ms": 3.9956999989954056,
+          "max_ms": 4.407700000228942,
+          "fps": 236.2131256640259
+        },
+        "profile": {
+          "model": {
+            "count": 20,
+            "mean_ms": 0.8388950001972262,
+            "median_ms": 0.8165999988705153,
+            "p90_ms": 0.9270000009564683,
+            "min_ms": 0.7542999992438126,
+            "max_ms": 0.9597000007488532,
+            "fps": 1192.0442960858006
+          },
+          "preprocess": {
+            "count": 20,
+            "mean_ms": 0.08205500007534283,
+            "median_ms": 0.08214999979827553,
+            "p90_ms": 0.08960000013757963,
+            "min_ms": 0.06630000098084565,
+            "max_ms": 0.09640000098443124,
+            "fps": 12186.947767738722
+          },
+          "postprocess": {
+            "count": 20,
+            "mean_ms": 0.37587500000881846,
+            "median_ms": 0.3616499998315703,
+            "p90_ms": 0.37540000084845815,
+            "min_ms": 0.32050000118033495,
+            "max_ms": 0.6456999999500113,
+            "fps": 2660.4589291028637
+          }
+        }
       }
     }
   },
@@ -240,5 +1996,76 @@
     "cuda_available": true,
     "gpu": "NVIDIA GeForce RTX 2070",
     "tensorrt": "10.14.1.48.post1"
-  }
+  },
+  "planned_models": [
+    "Distill-Any-Depth-Small",
+    "Distill-Any-Depth-Base",
+    "Distill-Any-Depth-Large",
+    "Depth-Anything-V2-Small",
+    "Depth-Anything-V2-Base",
+    "Depth-Anything-V2-Large",
+    "InfiniDepth-Small",
+    "InfiniDepth-SmallPlus",
+    "InfiniDepth-Base",
+    "InfiniDepth-Large",
+    "ZipDepth-Base",
+    "ZipDepth-Small",
+    "Video-Depth-Anything-Small",
+    "Video-Depth-Anything-Base",
+    "Video-Depth-Anything-Large",
+    "DA3-SMALL",
+    "DA3-BASE",
+    "DA3-LARGE",
+    "DA3-GIANT",
+    "DA3METRIC-LARGE",
+    "DA3NESTED-GIANT-LARGE",
+    "DA3MONO-LARGE",
+    "Depth-Anything-V2-Metric-Outdoor-Small",
+    "Depth-Anything-V2-Metric-Outdoor-Base",
+    "Depth-Anything-V2-Metric-Outdoor-Large",
+    "Depth-Anything-V2-Metric-Indoor-Small",
+    "Depth-Anything-V2-Metric-Indoor-Base",
+    "Depth-Anything-V2-Metric-Indoor-Large",
+    "Metric-Video-Depth-Anything-Small",
+    "Metric-Video-Depth-Anything-Base",
+    "Metric-Video-Depth-Anything-Large",
+    "depth-anything-small",
+    "depth-anything-base",
+    "depth-anything-large",
+    "depth-anything-indoor-large",
+    "depth-anything-outdoor-large",
+    "dpt-dinov2-small-kitti",
+    "dpt-dinov2-base-kitti",
+    "dpt-dinov2-large-kitti",
+    "dpt-dinov2-giant-kitti",
+    "dpt-dinov2-small-nyu",
+    "dpt-dinov2-base-nyu",
+    "dpt-dinov2-large-nyu",
+    "dpt-dinov2-giant-nyu",
+    "depth-ai",
+    "dpt-hybrid-midas",
+    "dpt-beit-base-384",
+    "dpt-beit-large-512",
+    "dpt-large",
+    "dpt-large-redesign",
+    "zoedepth-nyu-kitti",
+    "zoedepth-nyu",
+    "zoedepth-kitti",
+    "DepthPro-Large",
+    "DepthPro2-S",
+    "DepthPro2-B",
+    "DepthPro2-L",
+    "DepthPro2-H",
+    "MoGe3-L",
+    "MoGe3-G",
+    "FlashDepth-S",
+    "FlashDepth-L",
+    "FlashDepth-Full"
+  ],
+  "long_edges": [
+    512,
+    508
+  ],
+  "run_status": "partial",
+  "interrupted_reason": "Stopped after representative accelerated-model runs; remaining model builds exceeded the local validation window."
 }

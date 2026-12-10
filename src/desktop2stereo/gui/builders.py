@@ -475,7 +475,7 @@ class GUIBuilderMixin:
             options=["FP32", "FP16", "INT8"],
             value="FP16",
             width=S(110),
-            on_select=self.on_stereo_hot_param_change,
+            on_select=self.on_precision_change,
             tooltip=precision_tooltip,
         )
         parallel_inference_tooltip = (
