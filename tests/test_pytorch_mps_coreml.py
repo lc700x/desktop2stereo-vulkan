@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-
 from stereo_runtime.depth_provider import (
     DepthProviderConfig,
     DepthProviderInfo,
@@ -205,7 +204,7 @@ def test_coreml_engine_keeps_preprocessed_model_input_shape():
     provider._coreml_engine_lock = threading.Lock()
     created = []
 
-    def create(key, engines):
+    def create(key, engines, **_kwargs):
         created.append(key)
         engine = object()
         engines[key] = engine
