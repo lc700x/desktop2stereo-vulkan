@@ -747,6 +747,14 @@ def build_native_tensorrt_engine(
         # Allow TF32 for layers that cannot remain safely in FP16. This keeps
         # the requested FP16 fast path while avoiding all-NaN attention tails.
         config.set_flag(trt.BuilderFlag.TF32)
+    elif precision == "fp8":
+        if not hasattr(trt.BuilderFlag, "FP8"):
+            raise RuntimeError(
+                "This TensorRT build does not expose BuilderFlag.FP8"
+            )
+        config.set_flag(trt.BuilderFlag.FP8)
+        # FP8-capable layers use FP8; unsupported layers retain a safe FP16 path.
+        config.set_flag(trt.BuilderFlag.FP16)
     elif precision == "int8":
         config.set_flag(trt.BuilderFlag.INT8)
         # Keep non-INT8 layers on a fast, lower-precision path while INT8 is
@@ -967,7 +975,7 @@ class DistillAnyDepthBaseNativeTensorRt:
             return
         if self._artifact_input_size == input_size and self.engine_path.exists():
             return
-        if self.precision == "int8":
+        if self.precision in {"fp8", "int8"}:
             cfg = DepthProviderConfig(
                 model_id=self.model_id,
                 model_name=self.model_name,
@@ -976,7 +984,7 @@ class DistillAnyDepthBaseNativeTensorRt:
                 local_files_only=self.local_files_only,
                 force_download=self.force_download,
                 onnx_dtype="fp32",
-                precision="int8",
+                precision=self.precision,
                 build_engine=False,
                 force_rebuild=False,
             )
@@ -987,7 +995,7 @@ class DistillAnyDepthBaseNativeTensorRt:
                 )
             self._set_artifact_paths(
                 artifacts.paths.onnx_path_for_dtype("fp32"),
-                artifacts.paths.trt_int8_path,
+                artifacts.paths.trt_path_for_precision(self.precision),
                 input_size,
             )
             return

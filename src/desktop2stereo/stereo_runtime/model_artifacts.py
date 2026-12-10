@@ -56,9 +56,11 @@ class ModelArtifactPaths:
     onnx_fp16_path: Path
     onnx_fp32_path: Path
     trt_fp16_path: Path
+    trt_fp8_path: Path
     trt_int8_path: Path
     migraphx_fp16_path: Path
     migraphx_fp32_path: Path
+    migraphx_fp8_path: Path
     migraphx_int8_path: Path
     export_height: int
     export_width: int
@@ -78,6 +80,8 @@ class ModelArtifactPaths:
         raise ValueError(f"unknown TensorRT dtype: {dtype_name!r}")
 
     def trt_path_for_precision(self, precision: PrecisionMode) -> Path:
+        if precision == "fp8":
+            return self.trt_fp8_path
         if precision == "int8":
             return self.trt_int8_path
         return self.trt_path_for_dtype(precision)
@@ -85,6 +89,8 @@ class ModelArtifactPaths:
     def migraphx_path_for_precision(self, precision: PrecisionMode) -> Path:
         if precision == "fp32":
             return self.migraphx_fp32_path
+        if precision == "fp8":
+            return self.migraphx_fp8_path
         if precision == "int8":
             return self.migraphx_int8_path
         return self.migraphx_fp16_path
@@ -103,9 +109,11 @@ class ModelArtifactPaths:
         report["onnx_fp16_path"] = str(self.onnx_fp16_path)
         report["onnx_fp32_path"] = str(self.onnx_fp32_path)
         report["trt_fp16_path"] = str(self.trt_fp16_path)
+        report["trt_fp8_path"] = str(self.trt_fp8_path)
         report["trt_int8_path"] = str(self.trt_int8_path)
         report["migraphx_fp16_path"] = str(self.migraphx_fp16_path)
         report["migraphx_fp32_path"] = str(self.migraphx_fp32_path)
+        report["migraphx_fp8_path"] = str(self.migraphx_fp8_path)
         report["migraphx_int8_path"] = str(self.migraphx_int8_path)
         return report
 
@@ -181,10 +189,12 @@ def artifact_paths_for_model(
         onnx_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.onnx",
         onnx_fp32_path=root / f"{artifact_prefix}model_fp32_{export_height}x{export_width}.onnx",
         trt_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.trt",
+        trt_fp8_path=root / f"{artifact_prefix}model_fp8_{export_height}x{export_width}.trt",
         trt_int8_path=root / f"{artifact_prefix}model_int8_{export_height}x{export_width}.trt",
         migraphx_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.mgx",
         migraphx_fp32_path=root / f"{artifact_prefix}model_fp32_{export_height}x{export_width}.mgx",
-        migraphx_int8_path=root / f"{artifact_prefix}model_int8_{export_height}x{export_width}.mgx",
+        migraphx_fp8_path=root / f"{artifact_prefix}model_fp8_fp32cal_{export_height}x{export_width}.mgx",
+        migraphx_int8_path=root / f"{artifact_prefix}model_int8_qlinear_fp32cal_{export_height}x{export_width}.mgx",
         export_height=int(export_height),
         export_width=int(export_width),
     )

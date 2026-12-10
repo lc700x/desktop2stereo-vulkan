@@ -121,12 +121,14 @@ def validation_report(
     stats: DepthImageStats,
     comparison: DepthQualityComparison | None,
     fp32_fps: float | None,
-    int8_fps: float | None,
+    quantized_fps: float | None = None,
+    int8_fps: float | None = None,
 ) -> dict[str, Any]:
+    target_fps = quantized_fps if quantized_fps is not None else int8_fps
     performance_pass = bool(
         fp32_fps is not None
-        and int8_fps is not None
-        and int8_fps > fp32_fps
+        and target_fps is not None
+        and target_fps > fp32_fps
     )
     validity_pass = stats.finite and stats.zero_count == 0 and stats.nonfinite_count == 0
     accepted = bool(validity_pass and (comparison is None or comparison.quality_pass) and performance_pass)
@@ -134,7 +136,8 @@ def validation_report(
         "stats": asdict(stats),
         "comparison": asdict(comparison) if comparison is not None else None,
         "fp32_fps": fp32_fps,
-        "int8_fps": int8_fps,
+        "quantized_fps": target_fps,
+        "int8_fps": target_fps,
         "validity_pass": validity_pass,
         "performance_pass": performance_pass,
         "accepted": accepted,

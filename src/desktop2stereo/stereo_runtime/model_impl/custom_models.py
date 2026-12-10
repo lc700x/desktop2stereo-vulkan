@@ -208,6 +208,7 @@ def predict_moge_3_depth(
     *,
     target_resolution: int = 518,
     apply_mask: bool = True,
+    force_fp32: bool = False,
 ) -> torch.Tensor:
     """Run the stateless MoGe-3 path and return metric Z depth ``[B,H,W]``."""
     rgb = rgb.to(dtype=model.dtype, device=model.device).clamp_(0.0, 1.0)
@@ -215,7 +216,7 @@ def predict_moge_3_depth(
     with torch.inference_mode(), torch.autocast(
         device_type=model.device.type,
         dtype=torch.float16,
-        enabled=model.device.type in {"cuda", "mps"} and model.dtype != torch.float16,
+        enabled=not force_fp32 and model.device.type in {"cuda", "mps"} and model.dtype != torch.float16,
     ):
         output = model.forward(
             rgb,
@@ -316,6 +317,8 @@ def load_flashdepth(
 def predict_flashdepth(
     model: Any,
     rgb: torch.Tensor,
+    *,
+    force_fp32: bool = False,
 ) -> torch.Tensor:
     """Run the stateless FlashDepth compatibility path.
 
@@ -331,7 +334,7 @@ def predict_flashdepth(
     with torch.inference_mode(), torch.autocast(
         device_type=rgb.device.type,
         dtype=torch.float16,
-        enabled=rgb.device.type in {"cuda", "mps"} and rgb.dtype != torch.float16,
+        enabled=not force_fp32 and rgb.device.type in {"cuda", "mps"} and rgb.dtype != torch.float16,
     ):
         features = model.get_dpt_features(
             rgb,
