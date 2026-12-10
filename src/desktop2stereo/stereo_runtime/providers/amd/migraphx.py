@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from stereo_runtime.depth_provider import (
 )
 from stereo_runtime.depth_upsample import DepthUpsampleMode, _upsample_depth_canonical
 from stereo_runtime.output import ensure_bchw
+from stereo_runtime.precision import PrecisionMode
 from stereo_runtime.progress import activity_progress
 
 from .pytorch_rocm import create_pytorch_rocm_provider, is_rocm_torch_available
@@ -46,7 +48,9 @@ def build_migraphx_graph(
     onnx_path: str | Path,
     graph_path: str | Path,
     *,
-    fp16: bool = True,
+    precision: PrecisionMode | None = None,
+    calibration_data: Sequence[torch.Tensor] | None = None,
+    fp16: bool | None = None,
     fp8: bool = True,
     force_fp32: bool = False,
     force: bool = False,
@@ -54,6 +58,10 @@ def build_migraphx_graph(
 ) -> Path:
     onnx_path = Path(onnx_path)
     graph_path = Path(graph_path)
+    if precision is None:
+        precision = "fp32" if force_fp32 else "fp16" if (fp16 is not False) else "fp32"
+    if precision == "int8" and not calibration_data:
+        raise ValueError("INT8 MIGraphX builds require calibration data")
     if graph_path.exists() and not force and not stabilize_attention:
         return graph_path
     if not onnx_path.exists():
@@ -83,17 +91,32 @@ def build_migraphx_graph(
         return graph_path
     with activity_progress(f"Parsing ONNX for MIGraphX: {onnx_path.name}"):
         prog = mx.parse_onnx(str(onnx_path))
-    if fp16 and not force_fp32:
+    target = mx.get_target("gpu")
+    if precision in {"fp16", "int8"}:
         with activity_progress(f"Optimizing MIGraphX graph: {graph_path.name}"):
-            if fp8 and hasattr(mx, "autocast_fp8"):
+            if precision == "fp16" and fp8 and hasattr(mx, "autocast_fp8"):
                 try:
                     mx.autocast_fp8(prog)
                 except Exception:
                     mx.quantize_fp16(prog)
             else:
                 mx.quantize_fp16(prog)
+    if precision == "int8":
+        with activity_progress(f"Calibrating MIGraphX INT8 graph: {graph_path.name}"):
+            parameter_names = tuple(prog.get_parameter_shapes().keys())
+            if len(parameter_names) != 1:
+                raise RuntimeError(
+                    "MIGraphX INT8 calibration expects one model input; "
+                    f"found {parameter_names}"
+                )
+            input_name = parameter_names[0]
+            calibration = [
+                {input_name: mx.argument(sample.detach().cpu().numpy())}
+                for sample in calibration_data or ()
+            ]
+            mx.quantize_int8(prog, target, calibration=calibration)
     with activity_progress(f"Building MIGraphX graph: {graph_path.name}"):
-        prog.compile(mx.get_target("gpu"), offload_copy=False)
+        prog.compile(target, offload_copy=False)
     with activity_progress(f"Saving MIGraphX graph: {graph_path.name}"):
         mx.save(prog, str(graph_path))
     return graph_path
@@ -200,6 +223,8 @@ class MIGraphXDepthProvider:
         cache_dir: str | Path | None = None,
         onnx_path: str | Path | None = None,
         graph_path: str | Path | None = None,
+        precision: PrecisionMode = "fp16",
+        calibration_dir: str | Path | None = None,
         build_graph: bool = False,
         force_rebuild: bool = False,
         depth_upsample: DepthUpsampleMode = "bilinear",
@@ -220,6 +245,8 @@ class MIGraphXDepthProvider:
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
         self.onnx_path = Path(onnx_path) if onnx_path is not None else None
         self.graph_path = Path(graph_path) if graph_path is not None else None
+        self.precision = precision
+        self.calibration_dir = Path(calibration_dir) if calibration_dir is not None else None
         self.build_graph = bool(build_graph)
         self.force_rebuild = bool(force_rebuild)
         self.depth_upsample = depth_upsample
@@ -266,7 +293,7 @@ class MIGraphXDepthProvider:
             cache_dir=str(self.cache_dir or ""),
             load_mode="local_files_only",
             depth_backend="migraphx_rocm",
-            runtime="migraphx",
+            runtime=f"migraphx-{self.precision}",
             onnx_path=str(self.onnx_path) if self.onnx_path else None,
             execution_provider="MIGraphX ROCm",
             output_device=str(self.device),
@@ -391,10 +418,26 @@ class MIGraphXDepthProvider:
             if self.graph_path.exists() and self.graph_path.stat().st_mtime_ns < self.onnx_path.stat().st_mtime_ns:
                 cache_invalidated = True
         if self.onnx_path is not None and (self.build_graph or self.force_rebuild or cache_invalidated):
+            calibration_data = None
+            if self.precision == "int8":
+                from stereo_runtime.calibration_data import prepare_sample_inputs, split_bundled_samples
+
+                calibration_paths, _validation_paths = split_bundled_samples(self.calibration_dir)
+                fixed_size = self._zipdepth_encoder_input_size() if _is_zipdepth_model(self.model_id) else (
+                    self.preprocessor.fixed_input_size or self.preprocessor.input_size(294, 518)
+                )
+                calibration_data = prepare_sample_inputs(
+                    self.preprocessor,
+                    calibration_paths,
+                    height=fixed_size[0],
+                    width=fixed_size[1],
+                    device=self.device,
+                )
             build_migraphx_graph(
                 self.onnx_path,
                 self.graph_path,
-                fp16=True,
+                precision=self.precision,
+                calibration_data=calibration_data,
                 force=self.force_rebuild or cache_invalidated,
                 stabilize_attention=self.model_family == "depth-pro-2",
             )
@@ -572,6 +615,8 @@ def create_migraphx_rocm_provider(
     cache_dir: str | Path | None = None,
     onnx_path: str | Path | None = None,
     graph_path: str | Path | None = None,
+    precision: PrecisionMode = "fp16",
+    calibration_dir: str | Path | None = None,
     build_graph: bool = False,
     force_rebuild: bool = False,
     local_files_only: bool = True,
@@ -663,23 +708,31 @@ def create_migraphx_rocm_provider(
             local_files_only=local_files_only,
             force_download=force_download,
             download_if_missing=not local_files_only,
-            onnx_dtype="fp16",
+            onnx_dtype="fp16" if precision == "fp16" else "fp32",
             export_onnx_if_missing=True,
-            artifact_backend="migraphx",
+            artifact_backend="migraphx" if precision == "fp16" else "onnx",
             export_height=export_height,
             export_width=export_width,
-            build_migraphx_if_missing=(build_graph or force_rebuild) and not _is_zipdepth_model(model_id),
-            force_rebuild_migraphx=force_rebuild and not _is_zipdepth_model(model_id),
+            build_migraphx_if_missing=(
+                precision == "fp16"
+                and (build_graph or force_rebuild)
+                and not _is_zipdepth_model(model_id)
+            ),
+            force_rebuild_migraphx=(
+                precision == "fp16" and force_rebuild and not _is_zipdepth_model(model_id)
+            ),
         )
         if onnx_path is None or not Path(onnx_path).is_file():
             onnx_path = artifacts.selected_onnx_path
-        graph_path = graph_path or artifacts.selected_migraphx_path or artifacts.paths.migraphx_fp16_path
+        graph_path = graph_path or artifacts.paths.migraphx_path_for_precision(precision)
 
     return MIGraphXDepthProvider(
         device=device,
         cache_dir=cache_dir,
         onnx_path=onnx_path,
         graph_path=graph_path,
+        precision=precision,
+        calibration_dir=calibration_dir,
         build_graph=build_graph,
         force_rebuild=force_rebuild,
         depth_upsample=depth_upsample,

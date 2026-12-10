@@ -1,22 +1,33 @@
 """GUI Config Mixin — config read/write, stereo preset data, hot-param save."""
-import os
 import asyncio
-from utils import OS_NAME, DEFAULT_PORT, read_yaml
+import os
+
+from stereo_runtime.precision import precision_from_settings, precision_setting
+from streaming.stream_calibration import automatic_peak_bitrate_mbps
+from utils import DEFAULT_PORT, OS_NAME, read_yaml
 from utils.display_info import display_identity_record, resolve_display_capture_index
 from utils.run_mode import normalize_run_mode, target_fps_setting_key
 from utils.xr_headset_presets import display_to_xr_headset, xr_headset_to_display
-from streaming.stream_calibration import automatic_peak_bitrate_mbps
-from .config import (
-    DEFAULTS, DEFAULT_FAMILIES, DEFAULT_MODEL_LIST, FAMILY_TO_SIZES,
-    environment_display_label, parse_model_name, save_gui_yaml as save_yaml, GUI_MODEL_CATALOG,
-)
-from .paths import BASE_DIR, DIAG_LOG
-from .localization import UI_MESSAGES
+
 from .capture_sources import (
     get_monitor_index_for_point,
     get_primary_monitor_index,
     monitor_resolution_tier,
 )
+from .config import (
+    DEFAULT_FAMILIES,
+    DEFAULT_MODEL_LIST,
+    DEFAULTS,
+    FAMILY_TO_SIZES,
+    GUI_MODEL_CATALOG,
+    environment_display_label,
+    parse_model_name,
+)
+from .config import (
+    save_gui_yaml as save_yaml,
+)
+from .localization import UI_MESSAGES
+from .paths import BASE_DIR, DIAG_LOG
 
 
 class GUIConfigMixin:
@@ -236,7 +247,7 @@ class GUIConfigMixin:
         self.advanced_stereo_cb.value = False
         self._sync_advanced_stereo_visibility()
         self._sync_device_advanced_visibility(cfg.get("Run Mode", DEFAULTS.get("Run Mode", "Local Viewer")))
-        self.fp16_cb.value = bool(cfg.get("FP16", DEFAULTS["FP16"]))
+        self.precision_dd.value = precision_setting(precision_from_settings(cfg))
         self.showfps_cb.value = cfg.get("Show FPS", DEFAULTS["Show FPS"])
         self.display_fit_dd.options = self._display_fit_options()
         self.display_fit_dd.value = self._display_fit_to_display(
@@ -399,7 +410,10 @@ class GUIConfigMixin:
         depth_pop = self._clamp_depth_pop(self._parse_float(self.depth_pop_dd.value, DEFAULTS["Depth Pop"]))
         dynamic_convergence_strength = self._parse_float(self.dynamic_convergence_strength_dd.value, DEFAULTS["Dynamic Convergence Strength"])
         accelerator_values, recompile_values = self._platform_accelerator_values()
-        fp16_value = False if "MPS" in (self.device_dd.value or "") else bool(self.fp16_cb.value)
+        precision_value = str(self.precision_dd.value or DEFAULTS["Precision"]).upper()
+        if precision_value not in {"FP32", "FP16", "INT8"}:
+            precision_value = DEFAULTS["Precision"]
+        fp16_value = precision_value == "FP16"
 
         stereo_preset = self._display_to_preset(self.stereo_preset_dd.value)
         preset_values = self._stereo_preset_gui_values(stereo_preset) or {}
@@ -495,6 +509,7 @@ class GUIConfigMixin:
             "Background Pop": self._parse_float(self.background_pop_dd.value, DEFAULTS["Background Pop"]),
             "Depth Separation Preset": self._display_to_depth_separation(self.depth_separation_dd.value),
             "Depth Resolution": self._parse_int(self.depth_res_dd.value, DEFAULTS["Depth Resolution"]),
+            "Precision": precision_value,
             "FP16": fp16_value,
             "Computing Device": self.device_label_to_index.get(self.device_dd.value, DEFAULTS["Computing Device"]),
             "Language": self.locale,

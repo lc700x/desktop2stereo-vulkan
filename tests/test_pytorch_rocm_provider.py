@@ -6,7 +6,11 @@ from types import SimpleNamespace
 import pytest
 import stereo_runtime.providers.amd.migraphx as migraphx_provider
 import torch
-from stereo_runtime.depth_provider import DepthProviderConfig, create_depth_provider
+from stereo_runtime.depth_provider import (
+    MIN_DEPTH_RESPONSE,
+    DepthProviderConfig,
+    create_depth_provider,
+)
 from stereo_runtime.providers.amd import (
     GenericTorchRocmDepthProvider,
     MIGraphXDepthProvider,
@@ -54,8 +58,8 @@ def test_migraphx_profile_does_not_synchronize_normal_inference(monkeypatch, tmp
     else:
         assert result.cuda_timing_events == {}
     assert torch.isfinite(result.depth).all()
-    assert result.depth.min() == 0
-    assert result.depth.max() == 1
+    assert float(result.depth.min().item()) == pytest.approx(MIN_DEPTH_RESPONSE, rel=1e-5)
+    assert float(result.depth.max().item()) == 1
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="explicit profiling requires CUDA/ROCm")

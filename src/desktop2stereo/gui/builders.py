@@ -464,7 +464,20 @@ class GUIBuilderMixin:
             ),
             style=_main_menu_action_style("secondary"),
         )
-        self.fp16_cb = ft.Checkbox(scale=SCALE, visual_density=ft.VisualDensity.COMPACT, label="FP16")
+        precision_tooltip = (
+            "Depth inference precision. INT8 requires TensorRT on NVIDIA or MIGraphX on AMD; "
+            "it automatically falls back to FP16 when unavailable or rejected by validation."
+        )
+        self.precision_label = ft.Text(
+            "Precision:", size=FONT_SIZE, width=S(90), tooltip=precision_tooltip
+        )
+        self.precision_dd = CompactDropdown(
+            options=["FP32", "FP16", "INT8"],
+            value="FP16",
+            width=S(110),
+            on_select=self.on_precision_change,
+            tooltip=precision_tooltip,
+        )
         parallel_inference_tooltip = (
             "Pipelines depth inference with SBS synthesis. Two workers are recommended; "
             "three workers use more VRAM and may not improve throughput."
@@ -612,8 +625,8 @@ class GUIBuilderMixin:
             label="Cross Eyed", value=False, on_change=self.on_stereo_hot_param_change)
         stereo_row4 = ft.Row([
             self.parallel_inference_label, self.parallel_inference_dd,
-            ft.Container(width=S(40)), self.cross_eyed_cb,
-            ft.Container(width=S(20)), self.fp16_cb,
+            ft.Container(width=S(40)), self.precision_label, self.precision_dd,
+            ft.Container(width=S(25)), self.cross_eyed_cb,
         ], spacing=1)
 
         self.color_brightness_label = ft.Text("Color Brightness:", size=FONT_SIZE, width=S(130))

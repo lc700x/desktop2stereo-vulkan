@@ -2,15 +2,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from streaming.config import resolve_streaming_config
 from stereo_runtime.depth_settings import resolve_depth_settings
 from stereo_runtime.model_capabilities import model_name_mapping
 from stereo_runtime.render_size import RenderSizeConfig
+from streaming.config import resolve_streaming_config
 from viewer.settings import resolve_viewer_settings
+
+from utils.display_info import enumerate_displays
 
 from .capture_tool import resolve_capture_tool
 from .run_mode import resolve_run_mode
-from utils.display_info import enumerate_displays
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class RuntimeExports:
     cache_path: str
     depth_resolution: int
     device_id: int
+    precision: str
     fp16: bool
     monitor_index: int
     display_mode: str
@@ -110,6 +112,7 @@ def resolve_runtime_exports(settings: dict, *, os_name: str) -> RuntimeExports:
         cache_path=depth_settings.cache_path,
         depth_resolution=depth_settings.depth_resolution,
         device_id=depth_settings.device_id,
+        precision=depth_settings.precision,
         fp16=depth_settings.fp16,
         monitor_index=viewer_settings.monitor_index,
         display_mode=viewer_settings.display_mode,

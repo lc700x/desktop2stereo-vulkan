@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .model_capabilities import model_name_mapping
+from .precision import PrecisionMode, precision_from_settings
 
 
 @dataclass(frozen=True)
@@ -13,6 +14,7 @@ class DepthSettings:
     cache_path: str
     depth_resolution: int
     device_id: int
+    precision: PrecisionMode
     fp16: bool
     foreground_scale: float
     aa_strength: float
@@ -34,7 +36,8 @@ def resolve_depth_settings(settings: dict, *, cache_path: str = "./models", os_n
     # the user's FP16 selection intact on macOS so the cached Core ML artifact
     # and the native ANE path use the requested precision. MPS-only fallback
     # providers may still choose their own safe dtype at runtime.
-    fp16 = bool(settings["FP16"])
+    precision = precision_from_settings(settings)
+    fp16 = precision == "fp16"
     return DepthSettings(
         model=model,
         model_id=mapping[model],
@@ -42,6 +45,7 @@ def resolve_depth_settings(settings: dict, *, cache_path: str = "./models", os_n
         cache_path=cache_path,
         depth_resolution=settings["Depth Resolution"],
         device_id=settings["Computing Device"],
+        precision=precision,
         fp16=fp16,
         foreground_scale=settings["Depth Pop"] / 10,
         aa_strength=settings["Anti-aliasing"] * 2,
