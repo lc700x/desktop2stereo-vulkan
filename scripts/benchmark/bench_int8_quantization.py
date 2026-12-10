@@ -314,6 +314,9 @@ def run_platform(args) -> int:
         wanted = {name.strip() for name in args.models.split(",") if name.strip()}
         specs = [spec for spec in specs if spec.name in wanted]
     long_edges = [int(item) for item in args.long_edges.split(",") if item.strip()]
+    state["planned_models"] = [spec.name for spec in specs]
+    state["long_edges"] = long_edges
+    _write_state(state_path, state)
 
     for spec in specs:
         for long_edge in long_edges:
@@ -466,6 +469,12 @@ def merge_reports(args) -> int:
         writer.writeheader()
         writer.writerows(rows)
     accepted = sum(1 for row in rows if row.get("accepted"))
+    expected_pairs = sum(
+        len(state.get("planned_models", ())) * len(state.get("long_edges", ()))
+        if state.get("planned_models")
+        else len(state.get("runs", {}))
+        for state in states
+    )
     lines = [
         "# INT8 Depth Quantization Report",
         "",
@@ -473,6 +482,8 @@ def merge_reports(args) -> int:
         "Actual patch-aligned input sizes may differ and are recorded per row.",
         "",
         f"- Evaluated pairs: {len(rows)}",
+        f"- Planned pairs: {expected_pairs}",
+        f"- Pending/unreported pairs: {max(0, expected_pairs - len(rows))}",
         f"- Accepted INT8 results: {accepted}",
         "- Acceptance gate: any FPS improvement, Spearman >= 0.90, normalized MAE <= 0.10, no NaN/Inf/zero depth.",
         "",
