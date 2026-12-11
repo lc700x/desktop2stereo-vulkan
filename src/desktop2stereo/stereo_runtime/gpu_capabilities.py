@@ -106,9 +106,9 @@ def _hardware_precisions(vendor: str, architecture: str) -> tuple[PrecisionMode,
             return ("fp32", "fp16", "int8", "fp8", "nvfp4", "mxfp4", "int4")
     if vendor == "amd":
         if architecture in {"rdna2", "rdna3"}:
-            return ("fp32", "fp16", "int8")
+            return ("fp32", "fp16", "int8", "mxfp4", "int4")
         if architecture == "rdna4":
-            return ("fp32", "fp16", "int8", "fp8")
+            return ("fp32", "fp16", "int8", "fp8", "mxfp4", "int4")
     return ("fp32", "fp16")
 
 
@@ -282,11 +282,29 @@ def precision_capabilities(
             capabilities["fp8"] = PrecisionCapability("fp8", True, "MIGraphX FP8 is available.", "runtime")
         elif "fp8" in profile.hardware_precisions:
             capabilities["fp8"] = PrecisionCapability("fp8", False, "MIGraphX does not expose quantize_fp8.", "runtime")
-        for mode in ("nvfp4", "mxfp4", "int4"):
+        capabilities["nvfp4"] = PrecisionCapability(
+            "nvfp4",
+            False,
+            "NVFP4 is an NVIDIA TensorRT format and is not available through MIGraphX.",
+            "architecture",
+        )
+        for mode in ("mxfp4", "int4"):
+            if mode not in profile.hardware_precisions:
+                capabilities[mode] = PrecisionCapability(
+                    mode,
+                    False,
+                    f"{mode.upper()} is not supported by this AMD architecture.",
+                    "architecture",
+                )
+                continue
+            if quantization_probe is None:
+                from .migraphx_lowbit_quantization import quantization_available as quantization_probe
+
+            lowbit_available, lowbit_reason = quantization_probe(mode)
             capabilities[mode] = PrecisionCapability(
                 mode,
-                False,
-                "MIGraphX 0.1.2 has no native FP4/INT4 quantization API.",
+                lowbit_available,
+                lowbit_reason,
                 "runtime",
             )
     return tuple(capabilities[mode] for mode in PRECISION_DISPLAY_ORDER)

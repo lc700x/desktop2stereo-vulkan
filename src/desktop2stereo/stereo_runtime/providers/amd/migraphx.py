@@ -94,6 +94,7 @@ def build_migraphx_graph(
         return graph_path
 
     quantization_source = onnx_path
+    temporary_quantized_source: Path | None = None
     if precision == "int8":
         # MIGraphX's built-in INT8 pass quantizes every Conv and MatMul input
         # in one block. On transformer-style depth models the compounded
@@ -103,51 +104,72 @@ def build_migraphx_graph(
         from stereo_runtime.migraphx_quantization import quantize_onnx_int8_for_migraphx
 
         quantization_source = graph_path.with_name(f"{graph_path.stem}_int8.onnx")
-        quantize_onnx_int8_for_migraphx(
-            onnx_path,
-            quantization_source,
-            calibration_data=calibration_data or (),
-        )
+        temporary_quantized_source = quantization_source
+        try:
+            quantize_onnx_int8_for_migraphx(
+                onnx_path,
+                quantization_source,
+                calibration_data=calibration_data or (),
+            )
+        except Exception:  # noqa: BLE001 - preserve the original quantization failure
+            quantization_source.unlink(missing_ok=True)
+            raise
+    elif precision in {"int4", "mxfp4"}:
+        from stereo_runtime.migraphx_lowbit_quantization import prepare_lowbit_onnx
 
-    with activity_progress(f"Parsing ONNX for MIGraphX: {quantization_source.name}"):
-        prog = mx.parse_onnx(str(quantization_source))
-    target = mx.get_target("gpu")
-    if precision == "fp16":
-        with activity_progress(f"Optimizing MIGraphX graph: {graph_path.name}"):
-            # Explicit Precision=FP16 must remain true FP16. The historical
-            # two-argument call site retains its automatic FP8 opportunism.
-            if not explicit_precision and fp8 and hasattr(mx, "autocast_fp8"):
-                try:
-                    mx.autocast_fp8(prog)
-                except Exception:
+        quantization_source = graph_path.with_name(f"{graph_path.stem}_{precision}.onnx")
+        temporary_quantized_source = quantization_source
+        try:
+            prepare_lowbit_onnx(precision, onnx_path, quantization_source)
+        except Exception:  # noqa: BLE001 - preserve the original quantization failure
+            quantization_source.unlink(missing_ok=True)
+            raise
+
+    try:
+        with activity_progress(f"Parsing ONNX for MIGraphX: {quantization_source.name}"):
+            prog = mx.parse_onnx(str(quantization_source))
+        target = mx.get_target("gpu")
+        if precision == "fp16":
+            with activity_progress(f"Optimizing MIGraphX graph: {graph_path.name}"):
+                # Explicit Precision=FP16 must remain true FP16. The historical
+                # two-argument call site retains its automatic FP8 opportunism.
+                if not explicit_precision and fp8 and hasattr(mx, "autocast_fp8"):
+                    try:
+                        mx.autocast_fp8(prog)
+                    except Exception:
+                        mx.quantize_fp16(prog)
+                else:
                     mx.quantize_fp16(prog)
-            else:
-                mx.quantize_fp16(prog)
-    if precision == "fp8":
-        quantization_name = precision.upper()
-        with activity_progress(f"Calibrating MIGraphX {quantization_name} graph: {graph_path.name}"):
-            parameter_names = tuple(prog.get_parameter_shapes().keys())
-            if len(parameter_names) != 1:
-                raise RuntimeError(
-                    f"MIGraphX {quantization_name} calibration expects one model input; "
-                    f"found {parameter_names}"
-                )
-            input_name = parameter_names[0]
-            calibration = [
-                {input_name: mx.argument(sample.detach().cpu().numpy())}
-                for sample in calibration_data or ()
-            ]
-            if not hasattr(mx, "quantize_fp8"):
-                raise RuntimeError("This MIGraphX build does not expose quantize_fp8")
-            mx.quantize_fp8(prog, target, calibration=calibration)
-            # Keep the program boundary in float so the zero-copy engine
-            # receives and returns the same float32 buffers as other modes.
-            if hasattr(mx, "autocast_fp8"):
-                mx.autocast_fp8(prog)
-    with activity_progress(f"Building MIGraphX graph: {graph_path.name}"):
-        prog.compile(target, offload_copy=False)
-    with activity_progress(f"Saving MIGraphX graph: {graph_path.name}"):
-        mx.save(prog, str(graph_path))
+        if precision == "fp8":
+            quantization_name = precision.upper()
+            with activity_progress(f"Calibrating MIGraphX {quantization_name} graph: {graph_path.name}"):
+                parameter_names = tuple(prog.get_parameter_shapes().keys())
+                if len(parameter_names) != 1:
+                    raise RuntimeError(
+                        f"MIGraphX {quantization_name} calibration expects one model input; "
+                        f"found {parameter_names}"
+                    )
+                input_name = parameter_names[0]
+                calibration = [
+                    {input_name: mx.argument(sample.detach().cpu().numpy())}
+                    for sample in calibration_data or ()
+                ]
+                if not hasattr(mx, "quantize_fp8"):
+                    raise RuntimeError("This MIGraphX build does not expose quantize_fp8")
+                mx.quantize_fp8(prog, target, calibration=calibration)
+                # Keep the program boundary in float so the zero-copy engine
+                # receives and returns the same float32 buffers as other modes.
+                if hasattr(mx, "autocast_fp8"):
+                    mx.autocast_fp8(prog)
+        with activity_progress(f"Building MIGraphX graph: {graph_path.name}"):
+            prog.compile(target, offload_copy=False)
+        with activity_progress(f"Saving MIGraphX graph: {graph_path.name}"):
+            mx.save(prog, str(graph_path))
+    finally:
+        if temporary_quantized_source is not None:
+            keep = os.environ.get("D2S_KEEP_QUANTIZED_ONNX", "0").strip().lower()
+            if keep not in {"1", "true", "yes", "on"}:
+                temporary_quantized_source.unlink(missing_ok=True)
     return graph_path
 
 
@@ -451,14 +473,15 @@ class MIGraphXDepthProvider:
             if self.graph_path.exists() and self.graph_path.stat().st_mtime_ns < self.onnx_path.stat().st_mtime_ns:
                 cache_invalidated = True
         if self.onnx_path is not None and (self.build_graph or self.force_rebuild or cache_invalidated):
-            if self.precision in {"int8", "fp8"}:
+            requires_float32_source = self.precision in {"int8", "fp8", "int4", "mxfp4"}
+            if requires_float32_source:
                 from stereo_runtime.migraphx_quantization import onnx_input_hw, onnx_source_is_float32
 
                 if not onnx_source_is_float32(self.onnx_path):
                     # Some custom exporters emit FP16 autocast nodes even when
                     # the artifact is requested as FP32. Re-export with the
-                    # forced-FP32 wrapper before calibrating so AMD INT8/FP8
-                    # ranges are derived from the real float graph.
+                    # forced-FP32 wrapper before quantizing so low-bit ranges
+                    # are derived from the real float graph.
                     from stereo_runtime.onnx_export import export_depth_model_onnx
 
                     fixed_size = self._zipdepth_encoder_input_size() if _is_zipdepth_model(self.model_id) else onnx_input_hw(self.onnx_path)

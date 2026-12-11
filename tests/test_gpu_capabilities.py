@@ -51,6 +51,11 @@ def _quant_probe_with_nvfp4(mode):
     return available, f"{mode} probe"
 
 
+def _amd_quant_probe(mode):
+    available = mode in {"int4", "mxfp4"}
+    return available, f"{mode} MIGraphX probe"
+
+
 def test_nvidia_precision_matrix_matches_architecture_capabilities():
     turing = _profile("nvidia", "turing", ("fp32", "fp16", "int8", "int4"), "sm_75")
     ada = _profile("nvidia", "ada", ("fp32", "fp16", "int8", "fp8", "int4"), "sm_89")
@@ -100,22 +105,29 @@ def test_nvidia_precision_matrix_matches_architecture_capabilities():
     ]
 
 
-def test_amd_precision_matrix_hides_fp8_on_rdna2_and_fp4_everywhere():
-    rdna2 = _profile("amd", "rdna2", ("fp32", "fp16", "int8"), "gfx1030")
-    rdna4 = _profile("amd", "rdna4", ("fp32", "fp16", "int8", "fp8"), "gfx1200")
+def test_amd_precision_matrix_uses_runtime_lowbit_probes():
+    rdna2 = _profile("amd", "rdna2", ("fp32", "fp16", "int8", "mxfp4", "int4"), "gfx1030")
+    rdna4 = _profile(
+        "amd",
+        "rdna4",
+        ("fp32", "fp16", "int8", "fp8", "mxfp4", "int4"),
+        "gfx1200",
+    )
 
     assert precision_settings(
         rdna2,
         backend=BACKEND_MIGRAPHX,
         model_name="Depth-Anything-V2-Small",
         mx_module=FakeMIGraphX,
-    ) == ("FP32", "FP16", "INT8")
+        quantization_probe=_amd_quant_probe,
+    ) == ("FP32", "FP16", "INT8", "MXFP4", "INT4")
     assert precision_settings(
         rdna4,
         backend=BACKEND_MIGRAPHX,
         model_name="Depth-Anything-V2-Small",
         mx_module=FakeMIGraphX,
-    ) == ("FP32", "FP16", "INT8", "FP8")
+        quantization_probe=_amd_quant_probe,
+    ) == ("FP32", "FP16", "INT8", "FP8", "MXFP4", "INT4")
 
 
 def test_model_backend_block_removes_quantized_modes():

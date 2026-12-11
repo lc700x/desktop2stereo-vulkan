@@ -245,10 +245,14 @@ def _find_artifacts(spec: Any, args: argparse.Namespace, platform: str, long_edg
             paths.trt_fp16_path,
             paths.trt_fp8_path,
             paths.trt_int8_path,
+            paths.trt_nvfp4_path,
+            paths.trt_mxfp4_path,
             paths.trt_int4_path,
             paths.migraphx_fp16_path,
             paths.migraphx_fp8_path,
             paths.migraphx_int8_path,
+            paths.migraphx_mxfp4_path,
+            paths.migraphx_int4_path,
         )
         if any(path.is_file() for path in candidates):
             return root, paths
@@ -616,13 +620,18 @@ def _write_state(path: Path, state: dict[str, Any]) -> None:
     path.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def _supported_precisions(platform: str, spec: Any, args: argparse.Namespace) -> list[str]:
+def _precision_availability(
+    platform: str,
+    spec: Any,
+    args: argparse.Namespace,
+) -> tuple[list[str], dict[str, str]]:
     from stereo_runtime.gpu_capabilities import detect_gpu_profile, precision_capabilities
 
     profile = detect_gpu_profile("cuda", device_index=0)
     caps = precision_capabilities(profile, backend=BACKENDS[platform], model_name=spec.name)
     available = [cap.mode for cap in caps if cap.available]
-    return [mode for mode in PRECISION_ORDER if mode in available]
+    reasons = {cap.mode: cap.reason for cap in caps if not cap.available}
+    return [mode for mode in PRECISION_ORDER if mode in available], reasons
 
 
 def run_platform(args: argparse.Namespace) -> int:
@@ -671,10 +680,23 @@ def run_platform(args: argparse.Namespace) -> int:
             }
             _write_state(state_path, state)
             continue
-        modes = _supported_precisions(args.platform, spec, args)
+        available_modes, unavailable_reasons = _precision_availability(args.platform, spec, args)
         requested_modes = [item.strip() for item in args.precisions.split(",") if item.strip()]
+        modes = available_modes
+        requested_unavailable: list[str] = []
         if requested_modes:
             modes = [mode for mode in modes if mode in requested_modes]
+            requested_unavailable = [
+                mode
+                for mode in requested_modes
+                if mode in PRECISION_ORDER and mode not in available_modes
+            ]
+            for mode in requested_unavailable:
+                print(
+                    f"  {mode}: unavailable - "
+                    f"{unavailable_reasons.get(mode, 'runtime capability gate rejected the mode')}",
+                    flush=True,
+                )
             if any(mode in QUANTIZED for mode in requested_modes):
                 modes = ["fp16", *modes]
         if "fp32" not in modes and "fp16" in modes and not requested_modes:
@@ -687,6 +709,16 @@ def run_platform(args: argparse.Namespace) -> int:
             for mode in PRECISION_ORDER
             if mode in set(modes).union(existing_modes, existing_runs)
         ]
+        runs = dict(existing_runs)
+        for mode in requested_unavailable:
+            runs[mode] = {
+                "model": spec.name,
+                "precision": mode,
+                "status": "unsupported",
+                "error": unavailable_reasons.get(mode, f"{mode.upper()} is unavailable on this GPU"),
+                "quality_gate_pass": False,
+                "precision_label_pass": False,
+            }
         state["runs"][key] = {
             "model": spec.name,
             "family": spec.family,
@@ -694,7 +726,7 @@ def run_platform(args: argparse.Namespace) -> int:
             "long_edge": long_edge,
             "status": "planned",
             "supported_precisions": combined_modes,
-            "runs": dict(existing_runs),
+            "runs": runs,
         }
         sample_paths, _ = _sample_inputs(Path(args.samples_dir), long_edge, spec.family in TEMPORAL_FAMILIES, args.temporal_frames)
         reference: list[Any] = []
@@ -951,6 +983,7 @@ def merge_reports(args: argparse.Namespace) -> int:
     ]
     fallback_rows = [row for row in rows if row.get("error") and "fallback" in str(row["error"]).casefold()]
     quality_failed_rows = [row for row in rows if row.get("status") == "quality_failed"]
+    unsupported_rows = [row for row in rows if row.get("status") == "unsupported"]
     complete = all(
         entry.get("status") == "ok"
         for state in states
@@ -975,6 +1008,7 @@ def merge_reports(args: argparse.Namespace) -> int:
         f"- Evaluated rows: {len(rows)} (quantized rows: {len(quantized_rows)})",
         f"- Rows with NaN/Inf/zero failures: {len(invalid_rows)}",
         f"- Rows with explicit fallback errors: {len(fallback_rows)}",
+        f"- Unsupported requested rows: {len(unsupported_rows)}",
         f"- Rows with quality-gate failures: {len(quality_failed_rows)}",
         "- Quality gate: Spearman >= 0.90 and normalized MAE <= 0.10 against FP16.",
         "- Benchmark protocol: "
@@ -1025,7 +1059,12 @@ def merge_reports(args: argparse.Namespace) -> int:
     for state in states:
         platform = state["_platform"]
         for item in state.get("runs", {}).values():
-            modes = item.get("supported_precisions") or []
+            runs = item.get("runs", {})
+            modes = [
+                mode
+                for mode in item.get("supported_precisions") or []
+                if (runs.get(mode) or {}).get("status") != "unsupported"
+            ]
             if item.get("status") == "unavailable" or not modes:
                 continue
             lines.append(
@@ -1053,10 +1092,11 @@ def merge_reports(args: argparse.Namespace) -> int:
             f"{_fmt(row.get('spearman'))} | {_fmt(row.get('normalized_mae'))} | {_fmt(row.get('normalized_rmse'))} | "
             f"{_fmt(row.get('boundary_f1'))} | {row.get('nonfinite_count')} | {row.get('zero_count')} |"
         )
-    if invalid_rows or fallback_rows or quality_failed_rows:
+    if invalid_rows or fallback_rows or quality_failed_rows or unsupported_rows:
         lines.extend(["", "## Fail-closed findings", ""])
         reported = invalid_rows + [row for row in fallback_rows if row not in invalid_rows]
         reported += [row for row in quality_failed_rows if row not in reported]
+        reported += [row for row in unsupported_rows if row not in reported]
         for row in reported:
             detail = row.get("error") or "quality gate rejected the quantized output"
             lines.append(f"- `{row['platform']}/{row['model']}/{row['precision']}`: {detail}")
@@ -1078,6 +1118,14 @@ def merge_reports(args: argparse.Namespace) -> int:
             "- Raw resumable state: `state-<platform>.json`.",
             "- Machine-readable results: `results.json` and `results.csv`.",
             "- NVIDIA INT8 uses symmetric Conv-only Q/DQ quantization; attention and normalization remain floating point.",
+            (
+                "- AMD INT4 and MXFP4 are weight-only MIGraphX storage formats. Activations and attention remain "
+                "floating point; they are not reported as native INT4/FP4 tensor-core compute."
+            ),
+            (
+                "- AMD MXFP4 is exposed only when a GPU runtime probe proves that quantization is active and "
+                "numerically distinct from the FP32 graph."
+            ),
             "- Unsupported or unavailable models are represented explicitly and are not reported as passing.",
         ]
     )
