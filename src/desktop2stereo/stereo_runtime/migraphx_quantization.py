@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -143,26 +144,161 @@ def quantize_onnx_int8_for_migraphx(
     receives integer convolution kernels.
     """
 
+    return _quantize_onnx_int8(
+        source_onnx,
+        output_onnx,
+        calibration_data=calibration_data,
+        qdq=False,
+        require_float32=True,
+    )
+
+
+def quantize_onnx_int8_qdq(
+    source_onnx: str | Path,
+    output_onnx: str | Path,
+    *,
+    calibration_data: Sequence[torch.Tensor],
+) -> Path:
+    """Create a TensorRT-compatible INT8 Q/DQ graph with conservative scope.
+
+    TensorRT's builder calibrated every eligible transformer layer in the INT8
+    experiment, which degraded depth ranking even when the tensors remained
+    finite. This path uses the same conservative convolution-only selection as
+    the validated AMD path, but emits Q/DQ operators that TensorRT can fuse.
+    """
+
+    return _quantize_onnx_int8(
+        source_onnx,
+        output_onnx,
+        calibration_data=calibration_data,
+        qdq=True,
+        require_float32=False,
+    )
+
+
+def _tensorrt_int8_nodes(model: Any) -> list[str] | None:
+    """Keep DA3's sensitive depth-head refiner in floating point."""
+
+    convs = [node for node in model.graph.node if node.op_type == "Conv"]
+    is_da3 = any("/backbone/patch_embed/proj/Conv" in node.name for node in convs)
+    if not is_da3:
+        return None
+    selected = [
+        node.name
+        for node in convs
+        if "refinenet" not in node.name.casefold()
+        and "output_conv" not in node.name.casefold()
+    ]
+    return selected or None
+
+
+def _restore_qdq_conv_biases(model: Any) -> None:
+    """Restore Conv biases to float initializers after ORT Q/DQ quantization.
+
+    ONNX Runtime emits an INT32 DequantizeLinear pair for Conv bias tensors in
+    QDQ mode. TensorRT's ONNX parser expects Conv bias inputs to be floating
+    point and rejects the INT32 dequantize node. Reconstructing the tiny bias
+    tensor as float is exact for inference and keeps the rest of the Q/DQ graph
+    intact.
+    """
+
+    from onnx import numpy_helper
+
+    initializers = {item.name: item for item in model.graph.initializer}
+    producers = {
+        output: node
+        for node in model.graph.node
+        for output in node.output
+    }
+    consumed: dict[str, int] = {}
+    for consumer in model.graph.node:
+        for input_name in consumer.input:
+            consumed[input_name] = consumed.get(input_name, 0) + 1
+    float_bias_cache: dict[str, str] = {}
+    removed_nodes: set[int] = set()
+    new_initializers = []
+
+    for node in model.graph.node:
+        if node.op_type != "Conv" or len(node.input) < 3:
+            continue
+        dequant = producers.get(node.input[2])
+        if dequant is None or dequant.op_type != "DequantizeLinear" or not dequant.input:
+            continue
+        quantized_name = dequant.input[0]
+        scale_name = dequant.input[1] if len(dequant.input) > 1 else ""
+        zero_name = dequant.input[2] if len(dequant.input) > 2 else ""
+        if quantized_name not in initializers or scale_name not in initializers:
+            continue
+
+        cached_name = float_bias_cache.get(quantized_name)
+        if cached_name is None:
+            quantized = numpy_helper.to_array(initializers[quantized_name])
+            scale = numpy_helper.to_array(initializers[scale_name])
+            zero_point = (
+                numpy_helper.to_array(initializers[zero_name])
+                if zero_name in initializers
+                else 0
+            )
+            restored = ((quantized.astype(np.float64) - zero_point) * scale).astype(
+                np.float32,
+                copy=False,
+            )
+            cached_name = _unique_tensor_name(model, f"{node.input[2]}__float_bias")
+            float_bias_cache[quantized_name] = cached_name
+            new_initializers.append(numpy_helper.from_array(restored, name=cached_name))
+        node.input[2] = cached_name
+        if consumed.get(dequant.output[0], 0) == 1:
+            removed_nodes.add(id(dequant))
+
+    if new_initializers:
+        model.graph.initializer.extend(new_initializers)
+    if removed_nodes:
+        for index in reversed(range(len(model.graph.node))):
+            if id(model.graph.node[index]) in removed_nodes:
+                del model.graph.node[index]
+
+
+def _unique_tensor_name(model: Any, base: str) -> str:
+    names = {
+        item.name
+        for item in (*model.graph.initializer, *model.graph.input, *model.graph.output)
+    }
+    names.update(output for node in model.graph.node for output in node.output)
+    if base not in names:
+        return base
+    index = 1
+    while f"{base}_{index}" in names:
+        index += 1
+    return f"{base}_{index}"
+
+
+def _quantize_onnx_int8(
+    source_onnx: str | Path,
+    output_onnx: str | Path,
+    *,
+    calibration_data: Sequence[torch.Tensor],
+    qdq: bool,
+    require_float32: bool,
+) -> Path:
     if not calibration_data:
-        raise ValueError("INT8 MIGraphX quantization requires calibration data")
+        raise ValueError("INT8 quantization requires calibration data")
 
     source = Path(source_onnx)
     target = Path(output_onnx)
     if not source.is_file():
         raise FileNotFoundError(f"ONNX file not found: {source}")
-    if not onnx_source_is_float32(source):
+    if require_float32 and not onnx_source_is_float32(source):
         raise QuantizationUnavailableError(
-            f"INT8 MIGraphX source is not a genuinely float32 ONNX graph: {source}"
+            f"INT8 source is not a genuinely float32 ONNX graph: {source}"
         )
 
     import onnx
 
     model = onnx.load(str(source), load_external_data=False)
-    # ONNX 1.22 emits IR v13 metadata by default, while the current CPU ONNX
-    # Runtime quantization calibrator accepts up to IR v11.  The graph uses no
-    # IR v12+ features in these exports, so lowering the wrapper metadata is
-    # safe and keeps the build dependency compatible with onnx==1.22.0.
-    model.ir_version = min(int(model.ir_version), 11)
+    # ONNX 1.22 emits IR v13 metadata by default, while some ONNX Runtime
+    # quantization calibrators accept only IR v10-v11. These exports use no
+    # newer graph features, so lowering the wrapper metadata is safe.
+    model.ir_version = min(int(model.ir_version), 10)
     selected_ops = [
         op_type
         for op_type in QUANTIZABLE_CONV_OPS
@@ -170,7 +306,7 @@ def quantize_onnx_int8_for_migraphx(
     ]
     if not selected_ops:
         raise QuantizationUnavailableError(
-            "INT8 MIGraphX requires at least one Conv node"
+            "INT8 quantization requires at least one Conv node"
         )
 
     input_name = _single_onnx_input_name(model)
@@ -181,20 +317,37 @@ def quantize_onnx_int8_for_migraphx(
     temporary = target.with_suffix(target.suffix + ".tmp")
     if temporary.exists():
         temporary.unlink()
-    with activity_progress(f"Quantizing MIGraphX INT8 QLinear graph: {target.name}"):
+    format_name = "Q/DQ" if qdq else "QLinear"
+    nodes_to_quantize = _tensorrt_int8_nodes(model) if qdq else None
+    extra_options = {"MinimumRealRange": 1.0e-5}
+    if qdq:
+        # TensorRT's Q/DQ importer requires symmetric activations and weights.
+        extra_options.update(
+            {
+                "ActivationSymmetric": True,
+                "WeightSymmetric": True,
+                "CalibTensorRangeSymmetric": True,
+            }
+        )
+    with activity_progress(f"Quantizing INT8 {format_name} graph: {target.name}"):
         quantize_static(
             model,
             str(temporary),
             reader,
-            quant_format=QuantFormat.QOperator,
+            quant_format=QuantFormat.QDQ if qdq else QuantFormat.QOperator,
             per_channel=False,
             activation_type=QuantType.QInt8,
             weight_type=QuantType.QInt8,
             calibrate_method=CalibrationMethod.MinMax,
             op_types_to_quantize=selected_ops,
+            nodes_to_quantize=nodes_to_quantize,
             # Keep very small activation ranges representable on the depth
             # head's near-zero response instead of collapsing them to zero.
-            extra_options={"MinimumRealRange": 1.0e-5},
+            extra_options=extra_options,
         )
+    if qdq:
+        quantized_model = onnx.load(str(temporary), load_external_data=False)
+        _restore_qdq_conv_biases(quantized_model)
+        onnx.save(quantized_model, str(temporary))
     temporary.replace(target)
     return target

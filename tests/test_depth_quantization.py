@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import pytest
 import torch
 from stereo_runtime.depth_provider import (
     MIN_DEPTH_RESPONSE,
     DepthProfileResult,
+    DepthProviderConfig,
+    DepthProviderInfo,
+    GpuOnlyProvider,
     PrecisionFallbackProvider,
     _normalize_depth_canonical,
 )
@@ -16,8 +20,10 @@ from stereo_runtime.depth_quantization import (
 from stereo_runtime.migraphx_quantization import (
     onnx_source_is_float32,
     quantize_onnx_int8_for_migraphx,
+    quantize_onnx_int8_qdq,
 )
 from stereo_runtime.model_artifacts import artifact_paths_for_model
+from stereo_runtime.onnx_fp4_quantization import quantization_available
 from stereo_runtime.providers.nvidia.tensorrt_native import _resolve_build_precision
 
 
@@ -172,15 +178,119 @@ def test_migraphx_int8_quantization_uses_qlinear_conv_and_preserves_float_interf
     assert quantized.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT
 
 
+def test_tensorrt_int8_quantization_uses_conservative_qdq_conv_graph(tmp_path):
+    import pytest
+
+    onnx = pytest.importorskip("onnx")
+
+    from onnx import TensorProto, helper
+
+    weight = helper.make_tensor(
+        "weight",
+        TensorProto.FLOAT,
+        [1, 3, 3, 3],
+        torch.randn(1, 3, 3, 3).flatten().tolist(),
+    )
+    bias = helper.make_tensor("bias", TensorProto.FLOAT, [1], [0.0])
+    conv = helper.make_node("Conv", ["input", "weight", "bias"], ["output"], pads=[1, 1, 1, 1])
+    graph = helper.make_graph(
+        [conv],
+        "tiny_conv",
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3, 8, 8])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 1, 8, 8])],
+        initializer=[weight, bias],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    source = tmp_path / "tiny_fp32.onnx"
+    target = tmp_path / "tiny_int8_qdq.onnx"
+    onnx.save(model, source)
+
+    quantize_onnx_int8_qdq(
+        source,
+        target,
+        calibration_data=[torch.randn(1, 3, 8, 8) for _ in range(2)],
+    )
+
+    quantized = onnx.load(str(target))
+    op_types = {node.op_type for node in quantized.graph.node}
+    initializers = {item.name: item for item in quantized.graph.initializer}
+    conv = next(node for node in quantized.graph.node if node.op_type == "Conv")
+    assert "QuantizeLinear" in op_types
+    assert "DequantizeLinear" in op_types
+    assert "QLinearConv" not in op_types
+    assert conv.input[2] in initializers
+    assert initializers[conv.input[2]].data_type == TensorProto.FLOAT
+    assert quantized.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT
+
+
 def test_int8_artifact_paths_are_distinct():
     paths = artifact_paths_for_model("Distill-Any-Depth-Base", cache_dir="models", export_height=288, export_width=512)
 
     assert paths.trt_int8_path.name == "model_int8_294x518.trt"
     assert paths.trt_fp8_path.name == "model_fp8_294x518.trt"
+    assert paths.trt_nvfp4_path.name == "model_nvfp4_294x518.trt"
+    assert paths.trt_mxfp4_path.name == "model_mxfp4_294x518.trt"
+    assert paths.trt_int4_path.name == "model_int4_294x518.trt"
     assert paths.migraphx_fp32_path.name == "model_fp32_294x518.mgx"
     assert paths.migraphx_fp8_path.name == "model_fp8_fp32cal_294x518.mgx"
     assert paths.migraphx_int8_path.name == "model_int8_qlinear_fp32cal_294x518.mgx"
     assert paths.trt_path_for_precision("fp8") == paths.trt_fp8_path
     assert paths.trt_path_for_precision("int8") == paths.trt_int8_path
+    assert paths.trt_path_for_precision("nvfp4") == paths.trt_nvfp4_path
+    assert paths.trt_path_for_precision("mxfp4") == paths.trt_mxfp4_path
+    assert paths.trt_path_for_precision("int4") == paths.trt_int4_path
     assert paths.migraphx_path_for_precision("fp32") == paths.migraphx_fp32_path
     assert paths.migraphx_path_for_precision("fp8") == paths.migraphx_fp8_path
+
+
+def test_gpu_only_provider_rejects_cpu_depth_output():
+    reference = torch.linspace(0.01, 1.0, 64).reshape(1, 1, 8, 8)
+
+    class FakeProvider:
+        info = DepthProviderInfo(
+            provider="fake",
+            model_name="fake",
+            model_id="fake",
+            depth_resolution=8,
+            cache_dir=".",
+            runtime="migraphx-int8",
+            output_device="cuda",
+        )
+
+        def predict_profile(self, _rgb):
+            return DepthProfileResult(
+                depth=reference,
+                preprocess_ms=0.0,
+                model_ms=0.0,
+                postprocess_ms=0.0,
+            )
+
+    provider = GpuOnlyProvider(
+        FakeProvider(),
+        DepthProviderConfig(device="cuda", gpu_only=True, precision="int8"),
+    )
+    with pytest.raises(RuntimeError, match="CPU depth result"):
+        provider.predict_profile(torch.ones(1, 3, 2, 2))
+    assert provider.info.gpu_only is True
+    assert provider.info.cpu_fallback_rejected is True
+
+
+def test_fp4_quantizer_capabilities_are_explicit():
+    int4_available, int4_reason = quantization_available("int4")
+    nvfp4_available, nvfp4_reason = quantization_available("nvfp4")
+    mxfp4_available, mxfp4_reason = quantization_available("mxfp4")
+    assert isinstance(int4_available, bool)
+    assert "INT4" in int4_reason
+    assert isinstance(nvfp4_available, bool)
+    assert "NVFP4" in nvfp4_reason
+    assert isinstance(mxfp4_available, bool)
+    assert "MXFP4" in mxfp4_reason
+
+
+def test_gpu_only_factory_rejects_cpu_device_before_backend_selection():
+    from stereo_runtime.depth_provider import create_depth_provider
+
+    with pytest.raises(RuntimeError, match="CPU fallback is disabled"):
+        create_depth_provider(
+            DepthProviderConfig(backend="pytorch", device="cpu", gpu_only=True)
+        )

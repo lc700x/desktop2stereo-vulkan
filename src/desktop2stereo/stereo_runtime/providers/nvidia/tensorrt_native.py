@@ -715,6 +715,14 @@ def build_native_tensorrt_engine(
         raise FileNotFoundError(f"ONNX file not found: {onnx_path}")
     if precision == "int8" and not calibration_data:
         raise ValueError("INT8 TensorRT builds require calibration data")
+    if precision == "int4" and not calibration_data:
+        raise ValueError("INT4 TensorRT builds require calibration data")
+    if precision in {"nvfp4", "mxfp4"}:
+        from stereo_runtime.onnx_fp4_quantization import quantization_available
+
+        available, reason = quantization_available(precision)
+        if not available:
+            raise RuntimeError(reason)
 
     print(
         "[TensorRT] building native engine:"
@@ -735,8 +743,42 @@ def build_native_tensorrt_engine(
     network = builder.create_network(1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH))
     parser = trt.OnnxParser(network, logger)
 
-    with activity_progress(f"Parsing ONNX for TensorRT: {onnx_path.name}"):
-        parsed = _parse_tensorrt_onnx(parser, onnx_path)
+    quantization_source = onnx_path
+    if precision == "int8":
+        from stereo_runtime.migraphx_quantization import (
+            onnx_source_is_float32,
+            quantize_onnx_int8_qdq,
+        )
+
+        try:
+            use_qdq = onnx_source_is_float32(onnx_path)
+        except Exception:  # noqa: BLE001 - fall back to TensorRT calibration
+            use_qdq = False
+        if use_qdq:
+            quantization_source = engine_path.with_name(
+                f"{engine_path.stem}_int8_qdq.onnx"
+            )
+            quantize_onnx_int8_qdq(
+                onnx_path,
+                quantization_source,
+                calibration_data=calibration_data or (),
+            )
+    elif precision in {"nvfp4", "mxfp4", "int4"}:
+        from stereo_runtime.onnx_fp4_quantization import prepare_quantized_onnx
+
+        precision_tag = "int4" if precision == "int4" else precision
+        quantization_source = engine_path.with_name(
+            f"{engine_path.stem}_{precision_tag}_qdq.onnx"
+        )
+        prepare_quantized_onnx(
+            precision,
+            onnx_path,
+            quantization_source,
+            calibration_data=calibration_data or (),
+        )
+
+    with activity_progress(f"Parsing ONNX for TensorRT: {quantization_source.name}"):
+        parsed = _parse_tensorrt_onnx(parser, quantization_source)
     if not parsed:
         errors = [str(parser.get_error(index)) for index in range(parser.num_errors)]
         raise RuntimeError("TensorRT ONNX parse failed: " + "; ".join(errors))
@@ -762,6 +804,16 @@ def build_native_tensorrt_engine(
         config.set_flag(trt.BuilderFlag.FP16)
         if hasattr(trt.QuantizationFlag, "CALIBRATE_BEFORE_FUSION"):
             config.set_quantization_flag(trt.QuantizationFlag.CALIBRATE_BEFORE_FUSION)
+    elif precision in {"nvfp4", "mxfp4"}:
+        if not hasattr(trt.BuilderFlag, "FP4"):
+            raise RuntimeError("This TensorRT build does not expose BuilderFlag.FP4")
+        config.set_flag(trt.BuilderFlag.FP4)
+        config.set_flag(trt.BuilderFlag.FP16)
+    elif precision == "int4":
+        if not hasattr(trt.BuilderFlag, "INT4"):
+            raise RuntimeError("This TensorRT build does not expose BuilderFlag.INT4")
+        config.set_flag(trt.BuilderFlag.INT4)
+        config.set_flag(trt.BuilderFlag.FP16)
     else:
         config.set_flag(trt.BuilderFlag.TF32)
     if hasattr(trt.BuilderFlag, "SPARSE_WEIGHTS"):
@@ -975,7 +1027,7 @@ class DistillAnyDepthBaseNativeTensorRt:
             return
         if self._artifact_input_size == input_size and self.engine_path.exists():
             return
-        if self.precision in {"fp8", "int8"}:
+        if self.precision in {"fp8", "int8", "int4", "nvfp4", "mxfp4"}:
             cfg = DepthProviderConfig(
                 model_id=self.model_id,
                 model_name=self.model_name,
@@ -1043,7 +1095,7 @@ class DistillAnyDepthBaseNativeTensorRt:
         if self.build_engine or self.force_rebuild or not self.engine_path.exists():
             calibration_data = None
             calibration_cache_path = None
-            if self.precision == "int8":
+            if self.precision in {"int8", "int4"}:
                 from ...calibration_data import prepare_sample_inputs, split_bundled_samples
 
                 calibration_paths, _validation_paths = split_bundled_samples(self.calibration_dir)

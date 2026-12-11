@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+from stereo_runtime.gpu_capabilities import (
+    BACKEND_MIGRAPHX,
+    BACKEND_TENSORRT,
+    GpuComputeProfile,
+    precision_capabilities,
+    precision_settings,
+)
+
+
+class FakeBuilderFlag:
+    INT8 = object()
+    FP8 = object()
+    FP4 = object()
+    INT4 = object()
+
+
+class FakeTensorRT:
+    BuilderFlag = FakeBuilderFlag
+
+
+class FakeMIGraphX:
+    @staticmethod
+    def quantize_int8():
+        return None
+
+    @staticmethod
+    def quantize_fp8():
+        return None
+
+
+def _profile(vendor, architecture, modes, token):
+    return GpuComputeProfile(
+        vendor=vendor,
+        architecture=architecture,
+        arch_token=token,
+        device_name=f"{vendor}-{architecture}",
+        device_index=0,
+        runtime="cuda" if vendor == "nvidia" else "rocm",
+        hardware_precisions=tuple(modes),
+    )
+
+
+def _quant_probe(mode):
+    return (mode == "int4", "INT4 probe" if mode == "int4" else f"{mode} unavailable")
+
+
+def _quant_probe_with_nvfp4(mode):
+    available = mode in {"nvfp4", "int4"}
+    return available, f"{mode} probe"
+
+
+def test_nvidia_precision_matrix_matches_architecture_capabilities():
+    turing = _profile("nvidia", "turing", ("fp32", "fp16", "int8", "int4"), "sm_75")
+    ada = _profile("nvidia", "ada", ("fp32", "fp16", "int8", "fp8", "int4"), "sm_89")
+    blackwell = _profile(
+        "nvidia",
+        "blackwell",
+        ("fp32", "fp16", "int8", "fp8", "nvfp4", "mxfp4", "int4"),
+        "sm_120",
+    )
+
+    assert precision_settings(
+        turing,
+        backend=BACKEND_TENSORRT,
+        model_name="Depth-Anything-V2-Small",
+        trt_module=FakeTensorRT,
+        quantization_probe=_quant_probe,
+    ) == ("FP32", "FP16", "INT8", "INT4")
+    assert precision_settings(
+        ada,
+        backend=BACKEND_TENSORRT,
+        model_name="Depth-Anything-V2-Small",
+        trt_module=FakeTensorRT,
+        quantization_probe=_quant_probe,
+    ) == ("FP32", "FP16", "INT8", "FP8", "INT4")
+    assert precision_settings(
+        blackwell,
+        backend=BACKEND_TENSORRT,
+        model_name="Depth-Anything-V2-Small",
+        trt_module=FakeTensorRT,
+        quantization_probe=_quant_probe,
+    ) == ("FP32", "FP16", "INT8", "FP8", "INT4")
+
+    nvfp4_capabilities = precision_capabilities(
+        blackwell,
+        backend=BACKEND_TENSORRT,
+        model_name="Depth-Anything-V2-Small",
+        trt_module=FakeTensorRT,
+        quantization_probe=_quant_probe_with_nvfp4,
+    )
+    assert [cap.setting for cap in nvfp4_capabilities if cap.available] == [
+        "FP32",
+        "FP16",
+        "INT8",
+        "FP8",
+        "NVFP4",
+        "INT4",
+    ]
+
+
+def test_amd_precision_matrix_hides_fp8_on_rdna2_and_fp4_everywhere():
+    rdna2 = _profile("amd", "rdna2", ("fp32", "fp16", "int8"), "gfx1030")
+    rdna4 = _profile("amd", "rdna4", ("fp32", "fp16", "int8", "fp8"), "gfx1200")
+
+    assert precision_settings(
+        rdna2,
+        backend=BACKEND_MIGRAPHX,
+        model_name="Depth-Anything-V2-Small",
+        mx_module=FakeMIGraphX,
+    ) == ("FP32", "FP16", "INT8")
+    assert precision_settings(
+        rdna4,
+        backend=BACKEND_MIGRAPHX,
+        model_name="Depth-Anything-V2-Small",
+        mx_module=FakeMIGraphX,
+    ) == ("FP32", "FP16", "INT8", "FP8")
+
+
+def test_model_backend_block_removes_quantized_modes():
+    profile = _profile("nvidia", "ada", ("fp32", "fp16", "int8", "fp8", "int4"), "sm_89")
+    capabilities = precision_capabilities(
+        profile,
+        backend=BACKEND_TENSORRT,
+        model_name="Video-Depth-Anything-Small",
+        trt_module=FakeTensorRT,
+        quantization_probe=_quant_probe,
+    )
+    assert {cap.setting for cap in capabilities if cap.available} == {"FP32", "FP16"}
+
+
+def test_tensorrt_int8_validation_failure_hides_mode_for_flashdepth():
+    profile = _profile("nvidia", "blackwell", ("fp32", "fp16", "int8", "fp8", "int4"), "sm_120")
+    capabilities = precision_capabilities(
+        profile,
+        backend=BACKEND_TENSORRT,
+        model_name="FlashDepth-S",
+        trt_module=FakeTensorRT,
+        quantization_probe=_quant_probe,
+    )
+    int8 = next(cap for cap in capabilities if cap.mode == "int8")
+    assert int8.available is False
+    assert int8.source == "model"
+    assert "validation gate" in int8.reason
+
+
+
+def test_cpu_profile_exposes_no_gpu_inference_precision():
+    profile = GpuComputeProfile(
+        vendor="cpu",
+        architecture="cpu",
+        arch_token="cpu",
+        device_name="CPU",
+        device_index=0,
+        runtime="cpu",
+        hardware_precisions=("fp32",),
+    )
+    assert precision_settings(profile, backend=None, model_name=None) == ("FP32",)

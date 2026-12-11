@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from .model_artifacts import artifact_paths_for_model
 from .model_registry import ModelRegistry
-from .precision import PrecisionMode, precision_from_settings
+from .precision import PrecisionMode, QUANTIZED_PRECISIONS, precision_from_settings
 
 if TYPE_CHECKING:
     from .depth_provider import DepthProviderConfig
@@ -43,6 +43,7 @@ class StereoRuntimeConfig:
     device: str = "cuda"
     onnx_dtype: OnnxDtypeMode = "auto"
     precision: PrecisionMode = "fp16"
+    gpu_only: bool = True
     export_height: int = 294
     export_width: int = 518
     build_trt_engine: bool = False
@@ -323,7 +324,7 @@ def runtime_config_from_d2s_settings(
     # Precision key; a user-selected FP32/FP8/INT8 value remains authoritative.
     if "Precision" not in settings and depth_backend == "migraphx_rocm":
         precision = "fp16"
-    if precision in {"int8", "fp8"} and depth_backend not in {"tensorrt_native", "migraphx_rocm"}:
+    if precision in QUANTIZED_PRECISIONS and depth_backend not in {"tensorrt_native", "migraphx_rocm"}:
         print(
             f"[DepthBackend] {precision.upper()} requires TensorRT or MIGraphX; falling back to FP16",
             flush=True,
@@ -404,11 +405,11 @@ def runtime_config_from_d2s_settings(
         onnx_dtype=onnx_dtype,
         precision=precision,
         build_trt_engine=bool(settings.get("TensorRT", False)) or (
-            precision in {"fp8", "int8"} and depth_backend == "tensorrt_native"
+            precision in QUANTIZED_PRECISIONS and depth_backend == "tensorrt_native"
         ),
         force_rebuild_trt=bool(settings.get("Recompile TensorRT", False)),
         build_migraphx_graph=bool(settings.get("MIGraphX", False)) or (
-            precision in {"fp8", "int8"} and depth_backend == "migraphx_rocm"
+            precision in QUANTIZED_PRECISIONS and depth_backend == "migraphx_rocm"
         ),
         force_rebuild_migraphx=bool(settings.get("Recompile MIGraphX", False)),
         use_cuda_graph=(
@@ -762,6 +763,7 @@ def depth_provider_config_from_runtime(config: StereoRuntimeConfig) -> "DepthPro
         patch_size=patch_size,
         onnx_dtype=config.onnx_dtype,
         precision=config.precision,
+        gpu_only=config.gpu_only,
         local_files_only=False,
         prefer_native_tensorrt=backend == "tensorrt_native",
         prefer_tensorrt=backend == "tensorrt_native",

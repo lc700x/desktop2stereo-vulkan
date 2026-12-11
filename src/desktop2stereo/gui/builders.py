@@ -465,16 +465,20 @@ class GUIBuilderMixin:
             style=_main_menu_action_style("secondary"),
         )
         precision_tooltip = (
-            "Depth inference precision. FP8 and INT8 require TensorRT on NVIDIA or MIGraphX on AMD; "
-            "they automatically fall back to FP16 when unavailable or rejected by validation."
+            "Depth inference precision. Options are filtered from the selected GPU, accelerator, "
+            "and model capabilities. Accelerated modes automatically fall back to GPU FP16 only."
         )
         self.precision_label = ft.Text(
-            "Precision:", size=FONT_SIZE, width=S(90), tooltip=precision_tooltip
+            "Precision:", size=FONT_SIZE, tooltip=precision_tooltip
+        )
+        self.precision_label_cell = ft.Container(
+            content=self.precision_label,
+            width=S(180),
         )
         self.precision_dd = CompactDropdown(
-            options=["FP32", "FP16", "FP8", "INT8"],
+            options=["FP32", "FP16"],
             value="FP16",
-            width=S(110),
+            width=S(130),
             on_select=self.on_precision_change,
             tooltip=precision_tooltip,
         )
@@ -483,8 +487,12 @@ class GUIBuilderMixin:
             "three workers use more VRAM and may not improve throughput."
         )
         self.parallel_inference_label = ft.Text(
-            "Parallel Inference:", size=FONT_SIZE, width=S(130),
+            "Parallel Inference:", size=FONT_SIZE,
             tooltip=parallel_inference_tooltip,
+        )
+        self.parallel_inference_label_cell = ft.Container(
+            content=self.parallel_inference_label,
+            width=S(180),
         )
         self.parallel_inference_dd = CompactDropdown(
             options=self._parallel_inference_options(),
@@ -624,10 +632,10 @@ class GUIBuilderMixin:
         self.cross_eyed_cb = ft.Checkbox(scale=SCALE, visual_density=ft.VisualDensity.COMPACT,
             label="Cross Eyed", value=False, on_change=self.on_stereo_hot_param_change)
         stereo_row4 = ft.Row([
-            self.parallel_inference_label, self.parallel_inference_dd,
-            ft.Container(width=S(40)), self.precision_label, self.precision_dd,
+            self.parallel_inference_label_cell, self.parallel_inference_dd,
             ft.Container(width=S(25)), self.cross_eyed_cb,
         ], spacing=1)
+        precision_row = ft.Row([self.precision_label_cell, self.precision_dd], spacing=1)
 
         self.color_brightness_label = ft.Text("Color Brightness:", size=FONT_SIZE, width=S(130))
         self.color_brightness_dd = CompactDropdown(
@@ -713,7 +721,7 @@ class GUIBuilderMixin:
             self.projection_screen_oversample_dd,
         ], spacing=1)
 
-        self._advanced_stereo_rows = [convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3, stereo_row3b, stereo_row3c, stereo_row4]
+        self._advanced_stereo_rows = [convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3, stereo_row3b, stereo_row3c, stereo_row4, precision_row]
 
         # Acceleration group
         self.acceleration_label = ft.Text("Acceleration:", size=FONT_SIZE, width=S(130))
@@ -1342,7 +1350,7 @@ class GUIBuilderMixin:
         depth_group = ft.Container(
             ft.Column([self._depth_stereo_group_heading, row0, row1, stereo_row0, hole_fill_row, advanced_stereo_row,
                        convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3,
-                       stereo_row3b, stereo_row3c, stereo_row4, self.row4a, self.row4b, self.row4d], spacing=ROW_GAP),
+                       stereo_row3b, stereo_row3c, stereo_row4, precision_row, self.row4a, self.row4b, self.row4d], spacing=ROW_GAP),
             border=ft.Border(ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE),
                              ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE)),
             border_radius=6, padding=ft.Padding(PANEL_PADDING_X, PANEL_PADDING_Y, PANEL_PADDING_X, PANEL_PADDING_Y))
