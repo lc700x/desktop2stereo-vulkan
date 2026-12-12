@@ -17,7 +17,7 @@ def test_precision_defaults_to_fp16():
 def test_gui_builder_uses_precision_dropdown_instead_of_fp16_checkbox():
     source = inspect.getsource(GUIBuilderMixin.build_ui)
 
-    assert 'options=["FP32", "FP16"]' in source
+    assert 'options=["FP16", "FP32"]' in source
     assert "self.precision_dd" in source
     assert "on_select=self.on_precision_change" in source
     assert "self.fp16_cb" not in source

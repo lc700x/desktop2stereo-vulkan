@@ -476,7 +476,7 @@ class GUIBuilderMixin:
             width=S(180),
         )
         self.precision_dd = CompactDropdown(
-            options=["FP32", "FP16"],
+            options=["FP16", "FP32"],
             value="FP16",
             width=S(130),
             on_select=self.on_precision_change,

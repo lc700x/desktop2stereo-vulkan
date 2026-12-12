@@ -522,6 +522,13 @@ class MIGraphXDepthProvider:
                 from stereo_runtime.calibration_data import prepare_sample_inputs, split_bundled_samples
 
                 calibration_paths, _validation_paths = split_bundled_samples(self.calibration_dir)
+                if self.precision == "fp8":
+                    # MIGraphX's FP8 calibrator scales superlinearly with image
+                    # count. Three deterministic samples cover the bundled
+                    # scene distribution while keeping per-model build time
+                    # practical; the benchmark still validates three held-out
+                    # images and rejects non-finite/constant outputs.
+                    calibration_paths = calibration_paths[:3]
                 fixed_size = self._zipdepth_encoder_input_size() if _is_zipdepth_model(self.model_id) else onnx_input_hw(self.onnx_path)
                 calibration_data = prepare_sample_inputs(
                     self.preprocessor,

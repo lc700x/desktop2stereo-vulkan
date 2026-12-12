@@ -1045,6 +1045,55 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def _runtime_validation_profile(states: list[dict[str, Any]], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build the compact profile consumed by the GUI runtime capability gate."""
+
+    architectures: dict[str, str] = {}
+    for state in states:
+        platform = str(state.get("_platform") or "")
+        environment = state.get("environment") or {}
+        if platform == "nvidia":
+            capability = environment.get("gpu_capability") or ()
+            if len(capability) >= 2:
+                architectures[platform] = f"sm_{int(capability[0])}{int(capability[1])}"
+        elif platform == "amd":
+            token = str(environment.get("gcn_arch") or "").split(":", 1)[0]
+            if token:
+                architectures[platform] = token
+
+    platforms: dict[str, Any] = {}
+    for row in rows:
+        platform = str(row.get("platform") or "")
+        model = row.get("model")
+        precision = row.get("precision")
+        architecture = architectures.get(platform)
+        if not platform or not model or not precision or not architecture:
+            continue
+        model_entry = (
+            platforms.setdefault(platform, {})
+            .setdefault(architecture, {"models": {}})
+            ["models"]
+            .setdefault(str(model), {})
+        )
+        zero_count = row.get("zero_count")
+        model_entry[str(precision)] = {
+            "status": row.get("status"),
+            "fps": row.get("fps"),
+            "mean_ms": row.get("mean_ms"),
+            "p95_ms": row.get("p95_ms"),
+            "quality_pass": bool(row.get("quality_pass")),
+            "finite": bool(row.get("finite")),
+            "zero_free": zero_count == 0 if zero_count is not None else False,
+            "precision_label_pass": bool(row.get("precision_label_pass")),
+            "gpu_only": bool(row.get("gpu_only")),
+        }
+    return {
+        "schema_version": 1,
+        "source": "Desktop2Stereo GPU precision matrix benchmark",
+        "platforms": platforms,
+    }
+
+
 def _speed_order_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Report the required INT4 > INT8 > FP8 > FP16 throughput ordering."""
 
@@ -1155,6 +1204,11 @@ def merge_reports(args: argparse.Namespace) -> int:
             rows.append(row)
     acceptance_focus = _acceptance_focus_rows(rows)
     speed_order = _speed_order_rows(rows)
+    runtime_profile = _runtime_validation_profile(states, rows)
+    (out_dir / "gpu_precision_validation.json").write_text(
+        json.dumps(runtime_profile, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
     (out_dir / "results.json").write_text(
         json.dumps(
             {

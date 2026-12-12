@@ -27,6 +27,8 @@ artifact, and runtime probe all support them. FP4-family modes are native-backen
 - FP16 is the default and is the preferred fallback; FP32 is retained only as a diagnostic
   mode and is never selected implicitly for GPU inference.
 - Unsupported modes are hidden, and an unsupported saved mode falls back to GPU FP16.
+- Measured model/GPU profiles are bundled with the runtime; a quantized mode is exposed only after
+  passing finite/zero/quality gates and measuring faster than its FP16 baseline.
 - Depth preprocessing, inference, and postprocessing must execute on the selected GPU.
 - Host CPU is allowed only for export, calibration, evidence handling, and UI work.
 - A CPU output tensor or implicit CPU provider is treated as a validation failure.

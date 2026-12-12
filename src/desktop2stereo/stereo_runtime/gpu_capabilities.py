@@ -307,6 +307,27 @@ def precision_capabilities(
                 lowbit_reason,
                 "runtime",
             )
+
+    # Measured profiles are authoritative for quality and speed. This gate is
+    # fail-closed for any model/precision that was benchmarked and did not beat
+    # its FP16 baseline; unmeasured combinations remain runtime-probed.
+    from .precision_validation import precision_validation
+
+    for mode, capability in tuple(capabilities.items()):
+        if not capability.available:
+            continue
+        validation = precision_validation(
+            profile,
+            model_name=model_name,
+            mode=mode,
+        )
+        if validation is not None and not validation.available:
+            capabilities[mode] = PrecisionCapability(
+                mode,
+                False,
+                validation.reason,
+                "runtime",
+            )
     return tuple(capabilities[mode] for mode in PRECISION_DISPLAY_ORDER)
 
 

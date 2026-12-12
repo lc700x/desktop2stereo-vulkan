@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from stereo_runtime.gpu_capabilities import (
     BACKEND_MIGRAPHX,
     BACKEND_TENSORRT,
@@ -7,6 +9,11 @@ from stereo_runtime.gpu_capabilities import (
     precision_capabilities,
     precision_settings,
 )
+
+
+@pytest.fixture(autouse=True)
+def _disable_bundled_measured_profile(monkeypatch, tmp_path):
+    monkeypatch.setenv("D2S_PRECISION_VALIDATION_FILE", str(tmp_path / "missing.json"))
 
 
 class FakeBuilderFlag:
