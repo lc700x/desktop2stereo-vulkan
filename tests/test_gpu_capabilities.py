@@ -135,11 +135,25 @@ def test_model_backend_block_removes_quantized_modes():
     capabilities = precision_capabilities(
         profile,
         backend=BACKEND_TENSORRT,
-        model_name="Video-Depth-Anything-Small",
+        model_name="DepthPro-Large",
         trt_module=FakeTensorRT,
         quantization_probe=_quant_probe,
     )
     assert {cap.setting for cap in capabilities if cap.available} == {"FP32", "FP16"}
+
+
+def test_video_depth_exposes_quantized_modes_for_tensorrt_validation():
+    profile = _profile("nvidia", "ada", ("fp32", "fp16", "int8", "fp8", "int4"), "sm_89")
+    capabilities = precision_capabilities(
+        profile,
+        backend=BACKEND_TENSORRT,
+        model_name="Video-Depth-Anything-Small",
+        trt_module=FakeTensorRT,
+        quantization_probe=_quant_probe,
+    )
+    assert {"FP32", "FP16", "INT8", "FP8", "INT4"}.issubset(
+        {cap.setting for cap in capabilities if cap.available}
+    )
 
 
 def test_tensorrt_int8_is_available_for_flashdepth_after_scoped_quantization():

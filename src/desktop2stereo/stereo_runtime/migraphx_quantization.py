@@ -196,7 +196,7 @@ def _tensorrt_int8_nodes(model: Any) -> list[str] | None:
     convs = [node for node in model.graph.node if node.op_type == "Conv"]
     names = [node.name for node in convs]
     is_flashdepth = any("/depth_head/" in name for name in names) and any(
-        "/patch_embed/" in name for name in names
+        "/patch_embed/" in name and "/backbone/patch_embed/" not in name for name in names
     )
     if is_flashdepth:
         selected = [name for name in names if "/patch_embed/" in name]
@@ -211,6 +211,22 @@ def _tensorrt_int8_nodes(model: Any) -> list[str] | None:
         if "refinenet" not in name.casefold()
         and "output_conv" not in name.casefold()
     ]
+    return selected or None
+
+
+def _migraphx_int8_nodes(model: Any) -> list[str] | None:
+    """Keep sensitive InfiniDepth conv encoders in floating point.
+
+    MIGraphX's QLinear path applies to every selected Conv. InfiniDepth's
+    residual basic encoder is sensitive to per-tensor input quantization, so
+    keep that encoder floating and quantize only the patch embedding.
+    """
+
+    conv_names = [node.name for node in model.graph.node if node.op_type == "Conv"]
+    is_infinidepth = any("/basic_encoder/" in name.casefold() for name in conv_names)
+    if not is_infinidepth:
+        return None
+    selected = [name for name in conv_names if "/patch_embed/" in name.casefold()]
     return selected or None
 
 
@@ -340,7 +356,7 @@ def _quantize_onnx_int8(
     if temporary.exists():
         temporary.unlink()
     format_name = "Q/DQ" if qdq else "QLinear"
-    nodes_to_quantize = _tensorrt_int8_nodes(model) if qdq else None
+    nodes_to_quantize = _tensorrt_int8_nodes(model) if qdq else _migraphx_int8_nodes(model)
     extra_options = {"MinimumRealRange": 1.0e-5}
     if qdq:
         # TensorRT's Q/DQ importer requires symmetric activations and weights.

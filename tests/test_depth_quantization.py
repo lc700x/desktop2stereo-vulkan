@@ -18,6 +18,7 @@ from stereo_runtime.depth_quantization import (
     validation_report,
 )
 from stereo_runtime.migraphx_quantization import (
+    _migraphx_int8_nodes,
     _tensorrt_int8_nodes,
     onnx_source_is_float32,
     quantize_onnx_int8_for_migraphx,
@@ -289,6 +290,27 @@ def test_tensorrt_int8_for_da3_keeps_refiner_and_output_conv_floating_point():
         "/backbone/patch_embed/proj/Conv",
         "/backbone/blocks.0/mlp/fc1/Conv",
     ]
+
+
+def test_migraphx_int8_for_infinidepth_keeps_basic_encoder_floating_point():
+    import pytest
+
+    pytest.importorskip("onnx")
+
+    from onnx import helper
+
+    conv_names = [
+        "/model/patch_embed/proj/Conv",
+        "/model/basic_encoder/conv1/Conv",
+        "/model/basic_encoder/layer1/layer1.0/conv1/Conv",
+    ]
+    nodes = [
+        helper.make_node("Conv", ["input", "weight"], [f"output_{index}"], name=name)
+        for index, name in enumerate(conv_names)
+    ]
+    model = helper.make_model(helper.make_graph(nodes, "infinidepth_scope", [], []))
+
+    assert _migraphx_int8_nodes(model) == ["/model/patch_embed/proj/Conv"]
 
 
 def test_int8_artifact_paths_are_distinct():

@@ -764,6 +764,37 @@ def run_platform(args: argparse.Namespace) -> int:
         long_edge = int(spec.default_resolution)
         key = f"{slug(spec.name)}:{long_edge}"
         print(f"[{args.platform} {index}/{len(specs)}] {spec.name} @ {long_edge}", flush=True)
+        available_modes, unavailable_reasons = _precision_availability(args.platform, spec, args)
+        requested_modes = [item.strip() for item in args.precisions.split(",") if item.strip()]
+        modes = available_modes
+        requested_unavailable: list[str] = []
+        if requested_modes:
+            modes = [mode for mode in modes if mode in requested_modes]
+            requested_unavailable = [
+                mode
+                for mode in requested_modes
+                if mode in PRECISION_ORDER and mode not in available_modes
+            ]
+            if any(mode in QUANTIZED for mode in requested_modes):
+                modes = ["fp16", *modes]
+        if "fp32" not in modes and "fp16" in modes and not requested_modes:
+            modes = ["fp32", *modes]
+        existing_entry = state["runs"].get(key, {}) if args.resume else {}
+        existing_runs = existing_entry.get("runs", {}) if isinstance(existing_entry, dict) else {}
+        if existing_runs:
+            pending_modes = [
+                mode
+                for mode in modes
+                if existing_runs.get(mode, {}).get("status") not in {"ok", "unsupported"}
+            ]
+            pending_unavailable = [
+                mode
+                for mode in requested_unavailable
+                if existing_runs.get(mode, {}).get("status") != "unsupported"
+            ]
+            if not pending_modes and not pending_unavailable:
+                print("  already validated; skipping", flush=True)
+                continue
         root, paths, artifact_error = _ensure_artifacts(spec, args, args.platform, long_edge)
         if artifact_error:
             state["runs"][key] = {
@@ -777,29 +808,12 @@ def run_platform(args: argparse.Namespace) -> int:
             }
             _write_state(state_path, state)
             continue
-        available_modes, unavailable_reasons = _precision_availability(args.platform, spec, args)
-        requested_modes = [item.strip() for item in args.precisions.split(",") if item.strip()]
-        modes = available_modes
-        requested_unavailable: list[str] = []
-        if requested_modes:
-            modes = [mode for mode in modes if mode in requested_modes]
-            requested_unavailable = [
-                mode
-                for mode in requested_modes
-                if mode in PRECISION_ORDER and mode not in available_modes
-            ]
-            for mode in requested_unavailable:
-                print(
-                    f"  {mode}: unavailable - "
-                    f"{unavailable_reasons.get(mode, 'runtime capability gate rejected the mode')}",
-                    flush=True,
-                )
-            if any(mode in QUANTIZED for mode in requested_modes):
-                modes = ["fp16", *modes]
-        if "fp32" not in modes and "fp16" in modes and not requested_modes:
-            modes = ["fp32", *modes]
-        existing_entry = state["runs"].get(key, {}) if args.resume else {}
-        existing_runs = existing_entry.get("runs", {}) if isinstance(existing_entry, dict) else {}
+        for mode in requested_unavailable:
+            print(
+                f"  {mode}: unavailable - "
+                f"{unavailable_reasons.get(mode, 'runtime capability gate rejected the mode')}",
+                flush=True,
+            )
         existing_modes = existing_entry.get("supported_precisions", ()) if isinstance(existing_entry, dict) else ()
         combined_modes = [
             mode

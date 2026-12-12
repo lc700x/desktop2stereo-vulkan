@@ -270,6 +270,27 @@ def quantize_onnx_int4(
 
         calibration_model = onnx.load(str(source))
         input_names = [value.name for value in calibration_model.graph.input]
+        dense_names = [
+            node.name
+            for node in calibration_model.graph.node
+            if node.op_type in {"MatMul", "Gemm"} and node.name
+        ]
+        # InfiniDepth's attention and output heads are sensitive to 4-bit
+        # weight error. Keep only alternating MLP down-projection matrices in
+        # INT4 and leave attention, projections, and depth output MatMuls in FP16.
+        mlp_names = [name for name in dense_names if "/mlp/" in name.casefold()]
+        if mlp_names:
+            import re
+
+            selected_mlp = []
+            for name in mlp_names:
+                match = re.search(r"/blocks\.(\d+)/mlp/w2/", name.casefold())
+                if match and int(match.group(1)) % 2 == 0:
+                    selected_mlp.append(name)
+            selected_set = set(selected_mlp)
+            nodes_to_exclude = [name for name in dense_names if name not in selected_set]
+        else:
+            nodes_to_exclude = []
     except Exception as exc:
         raise QuantizationUnavailableError(
             f"Unable to inspect ONNX input names for calibration: {type(exc).__name__}: {exc}"
@@ -293,7 +314,8 @@ def quantize_onnx_int4(
             calibration_data=calibration,
             calibration_method="rtn_dq",
             calibration_eps=["cuda:0"],
-            block_size=32,
+            block_size=-1,
+            nodes_to_exclude=nodes_to_exclude,
             output_path=str(temporary),
             high_precision_dtype="fp16",
             dq_only=False,
