@@ -1471,8 +1471,8 @@ def merge_reports(args: argparse.Namespace) -> int:
             "",
             "## Performance and validity",
             "",
-            "| Platform | Model | Precision | Status | FPS | FP16 FPS ratio | Mean ms | Median ms | P90 ms | P95 ms | P99 ms | Build/load ms | VRAM MB resident | Spearman | NMAE | RMSE | Boundary F1 | NaN/Inf | Zeros |",
-            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Platform | Model | Precision | Status | FPS | FP16 FPS ratio | Mean ms | Median ms | P90 ms | P95 ms | P99 ms | Build/load ms | Artifact MB | Peak VRAM MB | Spearman | NMAE | RMSE | Boundary F1 | NaN/Inf | Zeros |",
+            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     by_key = {(row["platform"], row["model"], row["precision"]): row for row in rows}
@@ -1483,7 +1483,9 @@ def merge_reports(args: argparse.Namespace) -> int:
             f"| {row['platform']} | {row['model']} | {row['precision'] or 'n/a'} | {row['status']} | "
             f"{_fmt(row.get('fps'), 2)} | {fps_ratio} | {_fmt(row.get('mean_ms'), 2)} | "
             f"{_fmt(row.get('median_ms'), 2)} | {_fmt(row.get('p90_ms'), 2)} | {_fmt(row.get('p95_ms'), 2)} | "
-            f"{_fmt(row.get('p99_ms'), 2)} | {_fmt(row.get('build_load_ms'), 1)} | {_fmt(row.get('peak_vram_mb'), 1)} | "
+            f"{_fmt(row.get('p99_ms'), 2)} | {_fmt(row.get('build_load_ms'), 1)} | "
+            f"{_fmt((row.get('artifact_size_bytes') or 0) / (1024.0 * 1024.0) if row.get('artifact_size_bytes') else None, 1)} | "
+            f"{_fmt(row.get('peak_vram_mb'), 1)} | "
             f"{_fmt(row.get('spearman'))} | {_fmt(row.get('normalized_mae'))} | {_fmt(row.get('normalized_rmse'))} | "
             f"{_fmt(row.get('boundary_f1'))} | {row.get('nonfinite_count')} | {row.get('zero_count')} |"
         )
@@ -1557,6 +1559,7 @@ def main() -> int:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--force-rebuild", action="store_true")
+    parser.add_argument("--force-rebuild-quantized", action="store_true")
     parser.add_argument("--cleanup-model-artifacts", action="store_true")
     parser.add_argument("--merge", action="store_true")
     parser.add_argument("--doctor", action="store_true")
