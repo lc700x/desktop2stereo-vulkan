@@ -466,8 +466,8 @@ class GUIBuilderMixin:
         )
         precision_tooltip = (
             "Depth inference precision. Options are filtered from the selected GPU, accelerator, "
-            "and model capabilities. Incompatible accelerated layers step down to GPU FP8 when "
-            "available, then GPU FP16; CPU fallback is disabled."
+            "and model capabilities. INT4 steps down to INT8, FP8, then FP16; INT8 steps down to "
+            "FP8, then FP16. Unsupported hardware levels are skipped, and CPU fallback is disabled."
         )
         self.precision_label = ft.Text(
             "Precision:", size=FONT_SIZE, tooltip=precision_tooltip
