@@ -1802,11 +1802,15 @@ class PrecisionFallbackProvider:
         try:
             fallback = self._fallback_factory()
             fallback_result = fallback.predict_profile(rgb)
-            from .depth_quantization import compare_depth_maps, depth_image_stats
+            from .depth_quantization import compare_depth_maps, depth_image_stats, detail_noise_limit
 
             primary_stats = depth_image_stats(primary_result.depth)
             fallback_stats = depth_image_stats(fallback_result.depth)
-            comparison = compare_depth_maps(fallback_result.depth, primary_result.depth)
+            comparison = compare_depth_maps(
+                fallback_result.depth,
+                primary_result.depth,
+                max_detail_noise_ratio=detail_noise_limit(active_precision),
+            )
             valid = (
                 fallback_stats.finite
                 and fallback_stats.zero_count == 0

@@ -573,15 +573,16 @@ def _boundary_f1(reference: Any, candidate: Any, threshold: float = 0.10) -> flo
     return 0.0 if precision + recall <= 0.0 else float(2.0 * precision * recall / (precision + recall))
 
 
-def _quality(reference: Any, candidate: Any) -> dict[str, Any]:
+def _quality(reference: Any, candidate: Any, precision: str) -> dict[str, Any]:
     import torch
     import torch.nn.functional as F
     from stereo_runtime.depth_quantization import (
-        INT8_MAX_DETAIL_NOISE_RATIO,
         _detail_noise_ratio,
         _spearman,
+        detail_noise_limit,
     )
 
+    noise_limit = detail_noise_limit(precision)
     reference = reference.detach().float()
     candidate = candidate.detach().float()
     if tuple(reference.shape) != tuple(candidate.shape):
@@ -597,6 +598,7 @@ def _quality(reference: Any, candidate: Any) -> dict[str, Any]:
             "boundary_f1": 0.0,
             "max_abs": None,
             "detail_noise_ratio": math.inf,
+            "detail_noise_limit": noise_limit,
             "fidelity_pass": False,
             "quality_pass": False,
         }
@@ -615,10 +617,11 @@ def _quality(reference: Any, candidate: Any) -> dict[str, Any]:
         "boundary_f1": _boundary_f1(reference, candidate),
         "max_abs": float(safe_diff.max().item()),
         "detail_noise_ratio": detail_noise_ratio,
+        "detail_noise_limit": noise_limit,
         "fidelity_pass": bool(spearman >= MIN_SPEARMAN and normalized_mae <= MAX_NORMALIZED_MAE),
         "quality_pass": bool(
             math.isfinite(detail_noise_ratio)
-            and detail_noise_ratio <= INT8_MAX_DETAIL_NOISE_RATIO
+            and detail_noise_ratio <= noise_limit
         ),
     }
 
@@ -849,7 +852,12 @@ def run_platform(args: argparse.Namespace) -> int:
         "temporal_frames": int(args.temporal_frames),
         "sample_count_per_model": 3,
         "quality_gate": {
-            "max_detail_noise_ratio": 0.35,
+            "detail_noise_limits": {
+                "fp8": 0.25,
+                "int8": 0.35,
+                "nvfp4": 0.35,
+                "int4": 0.35,
+            },
             "fidelity_metrics_are_diagnostic": True,
         },
     }
@@ -989,7 +997,8 @@ def run_platform(args: argparse.Namespace) -> int:
                 if reference:
                     try:
                         run["quality"] = [
-                            _quality(ref, candidate) for ref, candidate in zip(reference, depths)
+                            _quality(ref, candidate, mode)
+                            for ref, candidate in zip(reference, depths)
                         ] if depths else []
                     except Exception as exc:  # noqa: BLE001 - quality failure is a benchmark result
                         run["quality"] = []
@@ -1391,8 +1400,8 @@ def merge_reports(args: argparse.Namespace) -> int:
             f"{sum(1 for item in speed_order if item['ordered'] is not None)}"
         ),
         (
-            "- Depth-map quality gate: high-frequency noise ratio <= 0.35 against FP16; "
-            "Spearman/NMAE/RMSE/Boundary F1 are diagnostic only."
+            "- Depth-map quality gate: high-frequency noise ratio <= 0.25 for FP8 and <= 0.35 for "
+            "INT8/INT4/NVFP4 against FP16; Spearman/NMAE/RMSE/Boundary F1 are diagnostic only."
         ),
         "- Benchmark protocol: "
         + "; ".join(

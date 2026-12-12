@@ -14,6 +14,20 @@ import torch.nn.functional as F
 INT8_MIN_SPEARMAN = 0.90
 INT8_MAX_NORMALIZED_MAE = 0.10
 INT8_MAX_DETAIL_NOISE_RATIO = 0.35
+FP8_MAX_DETAIL_NOISE_RATIO = 0.25
+_DETAIL_NOISE_LIMITS = {
+    "fp8": FP8_MAX_DETAIL_NOISE_RATIO,
+    "int8": INT8_MAX_DETAIL_NOISE_RATIO,
+    "nvfp4": INT8_MAX_DETAIL_NOISE_RATIO,
+    "mxfp4": INT8_MAX_DETAIL_NOISE_RATIO,
+    "int4": INT8_MAX_DETAIL_NOISE_RATIO,
+}
+
+
+def detail_noise_limit(precision: str | None) -> float:
+    """Return the validated high-frequency noise budget for one precision."""
+
+    return _DETAIL_NOISE_LIMITS.get(str(precision or "").casefold(), INT8_MAX_DETAIL_NOISE_RATIO)
 
 
 @dataclass(frozen=True)
@@ -33,6 +47,7 @@ class DepthQualityComparison:
     normalized_rmse: float
     max_abs: float
     detail_noise_ratio: float
+    detail_noise_limit: float
     quality_pass: bool
 
 
@@ -101,7 +116,12 @@ def _detail_noise_ratio(reference: torch.Tensor, candidate: torch.Tensor) -> flo
     return float(residual.square().mean().sqrt().item() / max(denominator, 1e-8))
 
 
-def compare_depth_maps(reference: torch.Tensor, candidate: torch.Tensor) -> DepthQualityComparison:
+def compare_depth_maps(
+    reference: torch.Tensor,
+    candidate: torch.Tensor,
+    *,
+    max_detail_noise_ratio: float = INT8_MAX_DETAIL_NOISE_RATIO,
+) -> DepthQualityComparison:
     reference = reference.detach().float()
     candidate = candidate.detach().float()
     if tuple(reference.shape) != tuple(candidate.shape):
@@ -125,9 +145,10 @@ def compare_depth_maps(reference: torch.Tensor, candidate: torch.Tensor) -> Dept
         normalized_rmse=rmse,
         max_abs=max_abs,
         detail_noise_ratio=detail_noise_ratio,
+        detail_noise_limit=float(max_detail_noise_ratio),
         quality_pass=bool(
             torch.isfinite(torch.tensor(detail_noise_ratio))
-            and detail_noise_ratio <= INT8_MAX_DETAIL_NOISE_RATIO
+            and detail_noise_ratio <= float(max_detail_noise_ratio)
         ),
     )
 

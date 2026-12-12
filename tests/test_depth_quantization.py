@@ -17,6 +17,7 @@ from stereo_runtime.depth_quantization import (
     DepthImageStats,
     compare_depth_maps,
     depth_image_stats,
+    detail_noise_limit,
     validation_report,
 )
 from stereo_runtime.migraphx_quantization import (
@@ -78,6 +79,29 @@ def test_depth_noise_gate_rejects_grainy_map_but_keeps_smooth_scale_shift():
     assert smooth_comparison.quality_pass is True
     assert noisy_comparison.quality_pass is False
     assert noisy_comparison.detail_noise_ratio > smooth_comparison.detail_noise_ratio
+
+
+def test_precision_specific_noise_budget_rejects_fp8_grain_but_accepts_int8():
+    torch.manual_seed(0)
+    reference = torch.linspace(0.05, 0.95, 32 * 64).reshape(1, 1, 32, 64)
+    candidate = reference + torch.randn_like(reference) * 0.025
+
+    fp8 = compare_depth_maps(
+        reference,
+        candidate,
+        max_detail_noise_ratio=detail_noise_limit("fp8"),
+    )
+    int8 = compare_depth_maps(
+        reference,
+        candidate,
+        max_detail_noise_ratio=detail_noise_limit("int8"),
+    )
+
+    assert detail_noise_limit("fp8") < detail_noise_limit("int8")
+    assert fp8.detail_noise_ratio > fp8.detail_noise_limit
+    assert fp8.quality_pass is False
+    assert int8.detail_noise_ratio <= int8.detail_noise_limit
+    assert int8.quality_pass is True
 
 
 def test_validation_requires_valid_depth_quality_and_any_fps_gain():

@@ -60,8 +60,10 @@ artifact, and runtime probe all support them. FP4-family modes are native-backen
   there is no validated compatible execution path; the runtime does not relabel NVFP4 results
   as MXFP4.
 - The depth-map validity gate rejects non-finite or zero values and any quantized map whose
-  high-frequency noise ratio exceeds 0.35 against FP16. Spearman, NMAE, RMSE, and Boundary F1
-  remain diagnostic metrics rather than automatic fallback triggers.
+  high-frequency noise ratio exceeds its precision-specific budget against FP16: FP8 uses a
+  stricter 0.25 limit because visible edge grain appears there first, while INT8, INT4, and
+  NVFP4 use 0.35. Spearman, NMAE, RMSE, and Boundary F1 remain diagnostic metrics rather than
+  automatic fallback triggers.
 - Reports include depth maps, FPS, latency percentiles, peak VRAM, artifact size, GPU-only
   status, finite/zero sample counts, noise ratio, and fidelity metrics.
 - Runs are resumable and record failures without silently claiming unsupported precision.
