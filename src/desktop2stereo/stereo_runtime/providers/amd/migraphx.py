@@ -101,7 +101,10 @@ def build_migraphx_graph(
         # activation error destroys the output ordering. Offline QLinear
         # quantization keeps the float32 boundary and limits integer kernels
         # to convolution layers, which is safer and compilable on MIGraphX.
-        from stereo_runtime.migraphx_quantization import quantize_onnx_int8_for_migraphx
+        from stereo_runtime.migraphx_quantization import (
+            quantize_onnx_int8_for_migraphx,
+            remove_onnx_with_external_data,
+        )
 
         quantization_source = graph_path.with_name(f"{graph_path.stem}_int8.onnx")
         temporary_quantized_source = quantization_source
@@ -112,17 +115,18 @@ def build_migraphx_graph(
                 calibration_data=calibration_data or (),
             )
         except Exception:  # noqa: BLE001 - preserve the original quantization failure
-            quantization_source.unlink(missing_ok=True)
+            remove_onnx_with_external_data(quantization_source)
             raise
     elif precision in {"int4", "mxfp4"}:
         from stereo_runtime.migraphx_lowbit_quantization import prepare_lowbit_onnx
+        from stereo_runtime.migraphx_quantization import remove_onnx_with_external_data
 
         quantization_source = graph_path.with_name(f"{graph_path.stem}_{precision}.onnx")
         temporary_quantized_source = quantization_source
         try:
             prepare_lowbit_onnx(precision, onnx_path, quantization_source)
         except Exception:  # noqa: BLE001 - preserve the original quantization failure
-            quantization_source.unlink(missing_ok=True)
+            remove_onnx_with_external_data(quantization_source)
             raise
 
     try:
@@ -161,6 +165,12 @@ def build_migraphx_graph(
                 # receives and returns the same float32 buffers as other modes.
                 if hasattr(mx, "autocast_fp8"):
                     mx.autocast_fp8(prog)
+        # Quantized MIGraphX graphs still contain unquantized boundary and
+        # control operations. Lower those remaining float ops to FP16 rather
+        # than leaving them in FP32; the QLinear/QDQ operators stay quantized.
+        if precision in {"int8", "fp8", "int4", "mxfp4"} and hasattr(mx, "quantize_fp16"):
+            mx.quantize_fp16(prog)
+
         with activity_progress(f"Building MIGraphX graph: {graph_path.name}"):
             prog.compile(target, offload_copy=False)
         with activity_progress(f"Saving MIGraphX graph: {graph_path.name}"):
@@ -169,7 +179,9 @@ def build_migraphx_graph(
         if temporary_quantized_source is not None:
             keep = os.environ.get("D2S_KEEP_QUANTIZED_ONNX", "0").strip().lower()
             if keep not in {"1", "true", "yes", "on"}:
-                temporary_quantized_source.unlink(missing_ok=True)
+                from stereo_runtime.migraphx_quantization import remove_onnx_with_external_data
+
+                remove_onnx_with_external_data(temporary_quantized_source)
     return graph_path
 
 

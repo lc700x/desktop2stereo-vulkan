@@ -21,6 +21,7 @@ from stereo_runtime.migraphx_quantization import (
     _migraphx_int8_nodes,
     _tensorrt_int8_nodes,
     onnx_source_is_float32,
+    onnx_source_uses_external_data,
     quantize_onnx_int8_for_migraphx,
     quantize_onnx_int8_qdq,
 )
@@ -162,15 +163,10 @@ def test_migraphx_int8_quantization_uses_qlinear_conv_and_preserves_float_interf
 
     onnx = pytest.importorskip("onnx")
 
-    from onnx import TensorProto, helper
+    from onnx import TensorProto, helper, numpy_helper
 
-    weight = helper.make_tensor(
-        "weight",
-        TensorProto.FLOAT,
-        [1, 3, 3, 3],
-        torch.randn(1, 3, 3, 3).flatten().tolist(),
-    )
-    bias = helper.make_tensor("bias", TensorProto.FLOAT, [1], [0.0])
+    weight = numpy_helper.from_array(torch.randn(1, 3, 3, 3).numpy(), name="weight")
+    bias = numpy_helper.from_array(torch.zeros(1).numpy(), name="bias")
     conv = helper.make_node("Conv", ["input", "weight", "bias"], ["output"], pads=[1, 1, 1, 1])
     graph = helper.make_graph(
         [conv],
@@ -242,6 +238,49 @@ def test_tensorrt_int8_quantization_uses_conservative_qdq_conv_graph(tmp_path):
     assert conv.input[2] in initializers
     assert initializers[conv.input[2]].data_type == TensorProto.FLOAT
     assert quantized.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT
+
+
+def test_tensorrt_int8_quantization_preserves_external_data(tmp_path):
+    import pytest
+
+    onnx = pytest.importorskip("onnx")
+
+    from onnx import TensorProto, helper, numpy_helper
+
+    weight = numpy_helper.from_array(torch.randn(1, 3, 3, 3).numpy(), name="weight")
+    bias = numpy_helper.from_array(torch.zeros(1).numpy(), name="bias")
+    conv = helper.make_node("Conv", ["input", "weight", "bias"], ["output"], pads=[1, 1, 1, 1])
+    graph = helper.make_graph(
+        [conv],
+        "tiny_external_conv",
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3, 8, 8])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 1, 8, 8])],
+        initializer=[weight, bias],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    source = tmp_path / "tiny_external.onnx"
+    target = tmp_path / "tiny_external_int8_qdq.onnx"
+    onnx.external_data_helper.convert_model_to_external_data(
+        model,
+        all_tensors_to_one_file=True,
+        location=source.name + ".data",
+        size_threshold=0,
+    )
+    onnx.save(model, str(source))
+
+    assert onnx_source_uses_external_data(source) is True
+    quantize_onnx_int8_qdq(
+        source,
+        target,
+        calibration_data=[torch.randn(1, 3, 8, 8) for _ in range(2)],
+    )
+
+    assert target.is_file()
+    assert target.with_name(target.name + ".data").is_file()
+    quantized = onnx.load(str(target), load_external_data=True)
+    op_types = {node.op_type for node in quantized.graph.node}
+    assert {"QuantizeLinear", "DequantizeLinear"} <= op_types
+    assert "QLinearConv" not in op_types
 
 
 def test_tensorrt_int8_for_flashdepth_keeps_depth_head_floating_point():

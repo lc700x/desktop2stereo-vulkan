@@ -31,6 +31,44 @@ class QuantizationUnavailableError(RuntimeError):
     """Raised when the optional offline quantizer cannot process a graph."""
 
 
+_PROTOBUF_EXTERNAL_DATA_THRESHOLD = 1_800_000_000
+
+
+def _model_uses_external_data(model: Any) -> bool:
+    try:
+        import onnx
+    except Exception as exc:
+        raise QuantizationUnavailableError(f"onnx is unavailable: {type(exc).__name__}: {exc}") from exc
+
+    external = int(onnx.TensorProto.EXTERNAL)
+    return any(
+        int(initializer.data_location) == external
+        or any(str(item.key) == "location" and bool(item.value) for item in initializer.external_data)
+        for initializer in model.graph.initializer
+    )
+
+
+def onnx_source_uses_external_data(path: str | Path) -> bool:
+    """Return whether a model needs ONNX external-data storage."""
+
+    try:
+        import onnx
+    except Exception as exc:
+        raise QuantizationUnavailableError(f"onnx is unavailable: {type(exc).__name__}: {exc}") from exc
+
+    source = Path(path)
+    model = onnx.load(str(source), load_external_data=False)
+    return _model_uses_external_data(model) or source.stat().st_size >= _PROTOBUF_EXTERNAL_DATA_THRESHOLD
+
+
+def remove_onnx_with_external_data(path: str | Path) -> None:
+    """Remove a generated ONNX model and the single sidecar used by D2S."""
+
+    target = Path(path)
+    target.unlink(missing_ok=True)
+    target.with_name(target.name + ".data").unlink(missing_ok=True)
+
+
 def onnx_source_is_float32(path: str | Path) -> bool:
     """Return whether an ONNX graph is suitable as an FP32 quantization source.
 
@@ -332,31 +370,33 @@ def _quantize_onnx_int8(
 
     import onnx
 
-    model = onnx.load(str(source), load_external_data=False)
-    # ONNX 1.22 emits IR v13 metadata by default, while some ONNX Runtime
-    # quantization calibrators accept only IR v10-v11. These exports use no
-    # newer graph features, so lowering the wrapper metadata is safe.
-    model.ir_version = min(int(model.ir_version), 10)
+    metadata_model = onnx.load(str(source), load_external_data=False)
+    external_data = onnx_source_uses_external_data(source)
     selected_ops = [
         op_type
         for op_type in QUANTIZABLE_CONV_OPS
-        if any(node.op_type == op_type for node in model.graph.node)
+        if any(node.op_type == op_type for node in metadata_model.graph.node)
     ]
     if not selected_ops:
         raise QuantizationUnavailableError(
             "INT8 quantization requires at least one Conv node"
         )
 
-    input_name = _single_onnx_input_name(model)
+    input_name = _single_onnx_input_name(metadata_model)
     reader = _TensorCalibrationReader(input_name, calibration_data)
     CalibrationMethod, QuantFormat, QuantType, quantize_static = _import_quantizer()
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(target.suffix + ".tmp")
-    if temporary.exists():
-        temporary.unlink()
+    prepared_source = target.with_name(target.name + ".quant_source.onnx")
+    remove_onnx_with_external_data(prepared_source)
+    remove_onnx_with_external_data(target)
+
     format_name = "Q/DQ" if qdq else "QLinear"
-    nodes_to_quantize = _tensorrt_int8_nodes(model) if qdq else _migraphx_int8_nodes(model)
+    nodes_to_quantize = (
+        _tensorrt_int8_nodes(metadata_model)
+        if qdq
+        else _migraphx_int8_nodes(metadata_model)
+    )
     extra_options = {"MinimumRealRange": 1.0e-5}
     if qdq:
         # TensorRT's Q/DQ importer requires symmetric activations and weights.
@@ -367,25 +407,71 @@ def _quantize_onnx_int8(
                 "CalibTensorRangeSymmetric": True,
             }
         )
-    with activity_progress(f"Quantizing INT8 {format_name} graph: {target.name}"):
-        quantize_static(
-            model,
-            str(temporary),
-            reader,
-            quant_format=QuantFormat.QDQ if qdq else QuantFormat.QOperator,
-            per_channel=False,
-            activation_type=QuantType.QInt8,
-            weight_type=QuantType.QInt8,
-            calibrate_method=CalibrationMethod.MinMax,
-            op_types_to_quantize=selected_ops,
-            nodes_to_quantize=nodes_to_quantize,
-            # Keep very small activation ranges representable on the depth
-            # head's near-zero response instead of collapsing them to zero.
-            extra_options=extra_options,
+
+    try:
+        # ONNX Runtime must receive a stable file path for external-data
+        # models. Passing a ModelProto makes its quantizer copy tensors into a
+        # temporary directory, then leave the generated graph pointing at a
+        # deleted ORT temp file. Resolve the source first and pass that path.
+        prepared_model = onnx.load(
+            str(source),
+            load_external_data=external_data,
         )
-    if qdq:
-        quantized_model = onnx.load(str(temporary), load_external_data=False)
-        _restore_qdq_conv_biases(quantized_model)
-        onnx.save(quantized_model, str(temporary))
-    temporary.replace(target)
-    return target
+        # ONNX 1.22 emits IR v13 metadata by default, while some ONNX Runtime
+        # quantization calibrators accept only IR v10-v11. These exports use
+        # no newer graph features, so lowering the wrapper metadata is safe.
+        prepared_model.ir_version = min(int(prepared_model.ir_version), 10)
+        if external_data:
+            onnx.save_model(
+                prepared_model,
+                str(prepared_source),
+                save_as_external_data=True,
+                all_tensors_to_one_file=True,
+                location=prepared_source.name + ".data",
+                size_threshold=0,
+            )
+        else:
+            onnx.save(prepared_model, str(prepared_source))
+        del prepared_model
+
+        with activity_progress(f"Quantizing INT8 {format_name} graph: {target.name}"):
+            quantize_static(
+                str(prepared_source),
+                str(target),
+                reader,
+                quant_format=QuantFormat.QDQ if qdq else QuantFormat.QOperator,
+                per_channel=False,
+                activation_type=QuantType.QInt8,
+                weight_type=QuantType.QInt8,
+                calibrate_method=CalibrationMethod.MinMax,
+                op_types_to_quantize=selected_ops,
+                nodes_to_quantize=nodes_to_quantize,
+                use_external_data_format=external_data,
+                # Keep very small activation ranges representable on the depth
+                # head's near-zero response instead of collapsing them to zero.
+                extra_options=extra_options,
+            )
+        if qdq:
+            quantized_model = onnx.load(
+                str(target),
+                load_external_data=external_data,
+            )
+            _restore_qdq_conv_biases(quantized_model)
+            remove_onnx_with_external_data(target)
+            if external_data:
+                onnx.save_model(
+                    quantized_model,
+                    str(target),
+                    save_as_external_data=True,
+                    all_tensors_to_one_file=True,
+                    location=target.name + ".data",
+                    size_threshold=0,
+                )
+            else:
+                onnx.save(quantized_model, str(target))
+        return target
+    except Exception:
+        remove_onnx_with_external_data(target)
+        raise
+    finally:
+        remove_onnx_with_external_data(prepared_source)

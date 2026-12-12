@@ -85,7 +85,14 @@ class DepthAnything3(nn.Module, PyTorchModelHubMixin):
             if hasattr(layer, "weight") and x.dtype != layer.weight.dtype:
                 x = x.to(dtype=layer.weight.dtype)
 
-        out = self.model(x)
+        if getattr(self, "_d2s_nested_export_simple", False) and hasattr(self.model, "da3"):
+            # Nested DA3 export uses the any-view branch directly. The full
+            # nested post-processing (RANSAC/quantile/sky refinement) contains
+            # random and non-ONNX Python control flow and is intentionally
+            # excluded from the compiled graph.
+            out = self.model.da3(x)
+        else:
+            out = self.model(x)
 
         if isinstance(out, dict):
             if "depth" in out:

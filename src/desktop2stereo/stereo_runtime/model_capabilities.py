@@ -3,8 +3,6 @@
 DISABLE_TRT_KEYWORDS = [
     "dpt-hybrid-midas",
     "depthpro-large",
-    "da3-giant",
-    "da3nested-giant",
 ]
 
 # TensorRT INT8 remains a fail-closed opt-in. Add a model keyword here only

@@ -990,6 +990,43 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def _speed_order_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Report the required INT4 > INT8 > FP8 > FP16 throughput ordering."""
+
+    order = ("fp16", "fp8", "int8", "int4")
+    result: list[dict[str, Any]] = []
+    for platform in sorted({row["platform"] for row in rows}):
+        models = sorted({row["model"] for row in rows if row["platform"] == platform})
+        for model in models:
+            by_mode = {
+                row["precision"]: row
+                for row in rows
+                if row["platform"] == platform and row["model"] == model
+            }
+            fps = {
+                mode: (by_mode.get(mode) or {}).get("fps")
+                for mode in order
+            }
+            complete = all(fps[mode] is not None for mode in order)
+            ordered = bool(
+                complete
+                and fps["int4"] > fps["int8"] > fps["fp8"] > fps["fp16"]
+            )
+            result.append(
+                {
+                    "platform": platform,
+                    "model": model,
+                    "fp16_fps": fps["fp16"],
+                    "fp8_fps": fps["fp8"],
+                    "int8_fps": fps["int8"],
+                    "int4_fps": fps["int4"],
+                    "required_order": "INT4 > INT8 > FP8 > FP16",
+                    "ordered": ordered if complete else None,
+                }
+            )
+    return result
+
+
 def _fmt(value: Any, digits: int = 4) -> str:
     if value is None:
         return "n/a"
@@ -1062,9 +1099,15 @@ def merge_reports(args: argparse.Namespace) -> int:
             row["platform"] = state["_platform"]
             rows.append(row)
     acceptance_focus = _acceptance_focus_rows(rows)
+    speed_order = _speed_order_rows(rows)
     (out_dir / "results.json").write_text(
         json.dumps(
-            {"states": states, "rows": rows, "acceptance_focus": acceptance_focus},
+            {
+                "states": states,
+                "rows": rows,
+                "acceptance_focus": acceptance_focus,
+                "speed_order": speed_order,
+            },
             indent=2,
             ensure_ascii=False,
         )
@@ -1142,6 +1185,11 @@ def merge_reports(args: argparse.Namespace) -> int:
         (
             f"- Base/Large, DA3, Video-Depth, and Metric acceptance models passed: "
             f"{sum(1 for item in acceptance_focus if item['accelerated_passed'])}/{len(acceptance_focus)}"
+        ),
+        (
+            f"- Speed-order rows passing INT4 > INT8 > FP8 > FP16: "
+            f"{sum(1 for item in speed_order if item['ordered'] is True)}/"
+            f"{sum(1 for item in speed_order if item['ordered'] is not None)}"
         ),
         "- Quality gate: Spearman >= 0.90 and normalized MAE <= 0.10 against FP16.",
         "- Benchmark protocol: "
@@ -1223,6 +1271,24 @@ def merge_reports(args: argparse.Namespace) -> int:
             f"| {item['platform']} | {item['model']} | {item['fp16'] or 'n/a'} | "
             f"{item['int8'] or 'n/a'} | {item['fp8'] or 'n/a'} | {item['int4'] or 'n/a'} | "
             f"{item['mxfp4'] or 'n/a'} | {'yes' if item['accelerated_passed'] else 'no'} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Speed-order acceptance",
+            "",
+            "Required order: `INT4 > INT8 > FP8 > FP16` using measured mean FPS.",
+            "",
+            "| Platform | Model | FP16 FPS | FP8 FPS | INT8 FPS | INT4 FPS | Ordered |",
+            "|---|---|---:|---:|---:|---:|---|",
+        ]
+    )
+    for item in speed_order:
+        ordered = "n/a" if item["ordered"] is None else ("yes" if item["ordered"] else "no")
+        lines.append(
+            f"| {item['platform']} | {item['model']} | {_fmt(item['fp16_fps'], 2)} | "
+            f"{_fmt(item['fp8_fps'], 2)} | {_fmt(item['int8_fps'], 2)} | "
+            f"{_fmt(item['int4_fps'], 2)} | {ordered} |"
         )
     lines.extend(
         [

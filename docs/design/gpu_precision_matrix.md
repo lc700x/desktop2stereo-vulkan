@@ -21,6 +21,11 @@ artifact, and runtime probe all support them. FP4-family modes are native-backen
 ## Runtime policy
 
 - The Precision menu is rebuilt when the compute device, accelerator, or model changes.
+- Modes are presented in expected speed order: `INT4`, 4-bit FP formats, `INT8`, `FP8`,
+  `FP16`, then `FP32`. The measured benchmark report is authoritative when a runtime does
+  not achieve that order.
+- FP16 is the default and is the preferred fallback; FP32 is retained only as a diagnostic
+  mode and is never selected implicitly for GPU inference.
 - Unsupported modes are hidden, and an unsupported saved mode falls back to GPU FP16.
 - Depth preprocessing, inference, and postprocessing must execute on the selected GPU.
 - Host CPU is allowed only for export, calibration, evidence handling, and UI work.
@@ -31,6 +36,9 @@ artifact, and runtime probe all support them. FP4-family modes are native-backen
 - Every registered model is benchmarked on the local RTX 5070 Ti and RX 9060 XT.
 - Models use their native 518 or 512 depth resolution, with actual patch-aligned sizes reported.
 - FP16 is the performance and numerical baseline.
+- The speed-validity gate requires measured `INT4 > INT8 > FP8 > FP16` for models where all
+  four modes are exposed. Mixed-precision graphs are allowed, but host CPU inference and
+  FP32 substitution are not accepted as accelerated results.
 - Reports include depth maps, FPS, latency percentiles, peak VRAM, artifact size, GPU-only
   status, finite/zero sample counts, and fidelity metrics.
 - Runs are resumable and record failures without silently claiming unsupported precision.

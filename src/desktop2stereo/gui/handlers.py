@@ -669,12 +669,12 @@ class GUIHandlerMixin:
             }
         except Exception as exc:  # noqa: BLE001 - surface detection failures without killing the GUI
             profile = None
-            options = ["FP32", "FP16"]
+            options = ["FP16", "FP32"]
             hidden = [f"capability probe failed: {type(exc).__name__}: {exc}"]
             self._gpu_compute_profile = None
             self._precision_capability_map = {}
         if not options:
-            options = ["FP32"]
+            options = ["FP16"]
         current = str(self.precision_dd.value or "").upper()
         if current not in options:
             current = "FP16" if "FP16" in options else "FP32"

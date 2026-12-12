@@ -777,8 +777,14 @@ def build_native_tensorrt_engine(
             calibration_data=calibration_data or (),
         )
 
-    with activity_progress(f"Parsing ONNX for TensorRT: {quantization_source.name}"):
-        parsed = _parse_tensorrt_onnx(parser, quantization_source)
+    try:
+        with activity_progress(f"Parsing ONNX for TensorRT: {quantization_source.name}"):
+            parsed = _parse_tensorrt_onnx(parser, quantization_source)
+    finally:
+        if quantization_source != onnx_path:
+            from stereo_runtime.migraphx_quantization import remove_onnx_with_external_data
+
+            remove_onnx_with_external_data(quantization_source)
     if not parsed:
         errors = [str(parser.get_error(index)) for index in range(parser.num_errors)]
         raise RuntimeError("TensorRT ONNX parse failed: " + "; ".join(errors))

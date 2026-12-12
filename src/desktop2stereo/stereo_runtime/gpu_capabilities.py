@@ -24,13 +24,13 @@ ArchitectureSource = Literal["architecture", "runtime", "model", "cpu"]
 BACKEND_TENSORRT = "tensorrt_native"
 BACKEND_MIGRAPHX = "migraphx_rocm"
 PRECISION_DISPLAY_ORDER: tuple[PrecisionMode, ...] = (
-    "fp32",
-    "fp16",
-    "int8",
-    "fp8",
+    "int4",
     "nvfp4",
     "mxfp4",
-    "int4",
+    "int8",
+    "fp8",
+    "fp16",
+    "fp32",
 )
 
 

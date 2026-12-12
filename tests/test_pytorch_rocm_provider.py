@@ -299,6 +299,66 @@ def test_build_migraphx_graph_uses_fp8_then_saves(monkeypatch, tmp_path, capsys)
     assert events[-1]["percent"] == 100.0
 
 
+@pytest.mark.parametrize("precision", ["int8", "fp8", "int4", "mxfp4"])
+def test_quantized_migraphx_lowers_remaining_float_ops_to_fp16(monkeypatch, tmp_path, precision):
+    calls = []
+
+    class Program:
+        def compile(self, target, offload_copy=False):
+            calls.append(("compile", target, offload_copy))
+
+        def get_parameter_shapes(self):
+            return {"input": object()}
+
+    fake_mx = types.SimpleNamespace(
+        parse_onnx=lambda path: calls.append(("parse", path)) or Program(),
+        get_target=lambda name: name,
+        argument=lambda value: value,
+        quantize_fp8=lambda prog, target, calibration=None: calls.append(("quantize_fp8", len(calibration))),
+        autocast_fp8=lambda prog: calls.append(("autocast_fp8",)),
+        quantize_fp16=lambda prog: calls.append(("quantize_fp16",)),
+        save=lambda prog, path: None,
+    )
+    monkeypatch.setitem(sys.modules, "migraphx", fake_mx)
+
+    if precision == "int8":
+        def fake_int8(source, target, *, calibration_data):
+            calls.append(("quantize_int8", len(calibration_data)))
+            target.write_bytes(b"onnx")
+
+        monkeypatch.setattr(
+            "stereo_runtime.migraphx_quantization.quantize_onnx_int8_for_migraphx",
+            fake_int8,
+        )
+    elif precision in {"int4", "mxfp4"}:
+        def fake_lowbit(mode, source, target):
+            calls.append(("prepare_lowbit", mode))
+            target.write_bytes(b"onnx")
+
+        monkeypatch.setattr(
+            "stereo_runtime.migraphx_lowbit_quantization.prepare_lowbit_onnx",
+            fake_lowbit,
+        )
+
+    onnx_path = tmp_path / "model.onnx"
+    graph_path = tmp_path / "model.mgx"
+    onnx_path.write_bytes(b"onnx")
+    calibration_data = [torch.zeros(1, 3, 8, 8)] if precision in {"int8", "fp8"} else None
+
+    migraphx_provider.build_migraphx_graph(
+        onnx_path,
+        graph_path,
+        precision=precision,
+        calibration_data=calibration_data,
+        force=True,
+    )
+
+    assert ("quantize_fp16",) in calls
+    if precision == "fp8":
+        assert calls.index(("quantize_fp8", 1)) < calls.index(("quantize_fp16",))
+    assert ("compile", "gpu", False) in calls
+
+
 def test_build_migraphx_graph_explicit_fp16_stays_fp16(monkeypatch, tmp_path):
     calls = []
 

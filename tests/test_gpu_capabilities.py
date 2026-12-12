@@ -72,21 +72,21 @@ def test_nvidia_precision_matrix_matches_architecture_capabilities():
         model_name="Depth-Anything-V2-Small",
         trt_module=FakeTensorRT,
         quantization_probe=_quant_probe,
-    ) == ("FP32", "FP16", "INT8", "INT4")
+    ) == ("INT4", "INT8", "FP16", "FP32")
     assert precision_settings(
         ada,
         backend=BACKEND_TENSORRT,
         model_name="Depth-Anything-V2-Small",
         trt_module=FakeTensorRT,
         quantization_probe=_quant_probe,
-    ) == ("FP32", "FP16", "INT8", "FP8", "INT4")
+    ) == ("INT4", "INT8", "FP8", "FP16", "FP32")
     assert precision_settings(
         blackwell,
         backend=BACKEND_TENSORRT,
         model_name="Depth-Anything-V2-Small",
         trt_module=FakeTensorRT,
         quantization_probe=_quant_probe,
-    ) == ("FP32", "FP16", "INT8", "FP8", "INT4")
+    ) == ("INT4", "INT8", "FP8", "FP16", "FP32")
 
     nvfp4_capabilities = precision_capabilities(
         blackwell,
@@ -96,12 +96,12 @@ def test_nvidia_precision_matrix_matches_architecture_capabilities():
         quantization_probe=_quant_probe_with_nvfp4,
     )
     assert [cap.setting for cap in nvfp4_capabilities if cap.available] == [
-        "FP32",
-        "FP16",
+        "INT4",
+        "NVFP4",
         "INT8",
         "FP8",
-        "NVFP4",
-        "INT4",
+        "FP16",
+        "FP32",
     ]
 
 
@@ -120,14 +120,14 @@ def test_amd_precision_matrix_uses_runtime_lowbit_probes():
         model_name="Depth-Anything-V2-Small",
         mx_module=FakeMIGraphX,
         quantization_probe=_amd_quant_probe,
-    ) == ("FP32", "FP16", "INT8", "MXFP4", "INT4")
+    ) == ("INT4", "MXFP4", "INT8", "FP16", "FP32")
     assert precision_settings(
         rdna4,
         backend=BACKEND_MIGRAPHX,
         model_name="Depth-Anything-V2-Small",
         mx_module=FakeMIGraphX,
         quantization_probe=_amd_quant_probe,
-    ) == ("FP32", "FP16", "INT8", "FP8", "MXFP4", "INT4")
+    ) == ("INT4", "MXFP4", "INT8", "FP8", "FP16", "FP32")
 
 
 def test_model_backend_block_removes_quantized_modes():
