@@ -169,7 +169,7 @@ def resolve_viewer_settings(settings: dict) -> ViewerSettings:
         is_4k = output_resolution >= 2160
     detected_fps = get_fps(window_title, monitor_index)
     media_capture = str(capture_mode or "").strip().casefold() in _MEDIA_CAPTURE_MODES
-    if target_fps < 1 and is_4k and not media_capture:
+    if target_fps < 1 and not media_capture:
         target_fps = detected_fps
     # File/video input is not tied to the desktop capture target or refresh
     # rate. MediaCaptureSource discovers the native source cadence, while the
