@@ -1,6 +1,7 @@
 import json
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -321,10 +322,20 @@ def test_quantized_migraphx_lowers_remaining_float_ops_to_fp16(monkeypatch, tmp_
     )
     monkeypatch.setitem(sys.modules, "migraphx", fake_mx)
 
+    def fake_lower_fp16(source, target):
+        calls.append(("lower_fp16", Path(source).name, Path(target).name))
+        Path(target).write_bytes(b"onnx")
+        return Path(target)
+
+    monkeypatch.setattr(
+        "stereo_runtime.migraphx_quantization.lower_onnx_float_ops_to_fp16",
+        fake_lower_fp16,
+    )
+
     if precision == "int8":
         def fake_int8(source, target, *, calibration_data):
             calls.append(("quantize_int8", len(calibration_data)))
-            target.write_bytes(b"onnx")
+            fake_lower_fp16(target, target)
 
         monkeypatch.setattr(
             "stereo_runtime.migraphx_quantization.quantize_onnx_int8_for_migraphx",
@@ -353,9 +364,12 @@ def test_quantized_migraphx_lowers_remaining_float_ops_to_fp16(monkeypatch, tmp_
         force=True,
     )
 
-    assert ("quantize_fp16",) in calls
     if precision == "fp8":
-        assert calls.index(("quantize_fp8", 1)) < calls.index(("quantize_fp16",))
+        assert ("quantize_fp16",) in calls
+        assert not any(call[0] == "lower_fp16" for call in calls if isinstance(call, tuple))
+    else:
+        assert ("quantize_fp16",) not in calls
+        assert any(call[0] == "lower_fp16" for call in calls if isinstance(call, tuple))
     assert ("compile", "gpu", False) in calls
 
 

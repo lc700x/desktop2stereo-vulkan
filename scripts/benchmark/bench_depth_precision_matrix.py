@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import gc
+import hashlib
 import json
 import math
 import re
@@ -43,6 +44,32 @@ PRECISION_ORDER = ("fp32", "fp16", "int8", "fp8", "nvfp4", "mxfp4", "int4")
 QUANTIZED = frozenset(("int8", "fp8", "nvfp4", "mxfp4", "int4"))
 MIN_SPEARMAN = 0.90
 MAX_NORMALIZED_MAE = 0.10
+IMPLEMENTATION_FILES = (
+    "scripts/benchmark/bench_depth_precision_matrix.py",
+    "src/desktop2stereo/stereo_runtime/gpu_capabilities.py",
+    "src/desktop2stereo/stereo_runtime/migraphx_lowbit_quantization.py",
+    "src/desktop2stereo/stereo_runtime/migraphx_quantization.py",
+    "src/desktop2stereo/stereo_runtime/model_capabilities.py",
+    "src/desktop2stereo/stereo_runtime/onnx_export.py",
+    "src/desktop2stereo/stereo_runtime/onnx_fp4_quantization.py",
+    "src/desktop2stereo/stereo_runtime/precision.py",
+    "src/desktop2stereo/stereo_runtime/providers/amd/migraphx.py",
+    "src/desktop2stereo/stereo_runtime/providers/nvidia/tensorrt_native.py",
+)
+
+
+def _implementation_fingerprint() -> str:
+    """Identify the benchmark/runtime implementation behind each result."""
+
+    digest = hashlib.sha256()
+    for relative_path in IMPLEMENTATION_FILES:
+        path = ROOT / relative_path
+        digest.update(relative_path.encode("utf-8"))
+        try:
+            digest.update(path.read_bytes())
+        except FileNotFoundError:
+            digest.update(b"<missing>")
+    return digest.hexdigest()
 
 
 def _is_acceptance_focus_model(model_name: str) -> bool:
@@ -428,7 +455,13 @@ def _provider_for(
         precision=precision,
         calibration_dir=samples_dir,
         build_engine=True,
-        force_rebuild=bool(args.force_rebuild),
+        force_rebuild=bool(
+            args.force_rebuild
+            or (
+                precision in QUANTIZED
+                and bool(getattr(args, "force_rebuild_quantized", False))
+            )
+        ),
         local_files_only=not bool(args.download),
         allow_pytorch_fallback=False,
         allow_precision_fallback=False,
@@ -738,8 +771,10 @@ def run_platform(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     state_path = _state_path(out_dir, args.platform)
     state = _load_state(state_path) if args.resume else {"runs": {}}
+    implementation_sha256 = _implementation_fingerprint()
     state["environment"] = environment_report(args.platform)
     state["benchmark_config"] = {
+        "implementation_sha256": implementation_sha256,
         "warmup": int(args.warmup),
         "measured_iterations": int(args.iters),
         "temporal_frames": int(args.temporal_frames),
@@ -780,6 +815,25 @@ def run_platform(args: argparse.Namespace) -> int:
         if "fp32" not in modes and "fp16" in modes and not requested_modes:
             modes = ["fp32", *modes]
         existing_entry = state["runs"].get(key, {}) if args.resume else {}
+        if (
+            not isinstance(existing_entry, dict)
+            or existing_entry.get("implementation_sha256") != implementation_sha256
+        ):
+            prior_runs = existing_entry.get("runs", {}) if isinstance(existing_entry, dict) else {}
+            reusable_runs = {
+                mode: run
+                for mode, run in prior_runs.items()
+                if mode in {"fp16", "fp32"} and run.get("status") == "ok"
+            }
+            existing_entry = {
+                "runs": reusable_runs,
+                "supported_precisions": sorted(reusable_runs),
+                "implementation_sha256": implementation_sha256,
+            }
+            if args.resume:
+                # Preserve valid floating-point baselines, but invalidate every
+                # quantized graph cache produced by the previous implementation.
+                args.force_rebuild_quantized = True
         existing_runs = existing_entry.get("runs", {}) if isinstance(existing_entry, dict) else {}
         if existing_runs:
             pending_modes = [
@@ -835,6 +889,7 @@ def run_platform(args: argparse.Namespace) -> int:
             "family": spec.family,
             "backend": BACKENDS[args.platform],
             "long_edge": long_edge,
+            "implementation_sha256": implementation_sha256,
             "status": "planned",
             "supported_precisions": combined_modes,
             "runs": runs,

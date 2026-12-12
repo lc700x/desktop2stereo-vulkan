@@ -119,12 +119,16 @@ def build_migraphx_graph(
             raise
     elif precision in {"int4", "mxfp4"}:
         from stereo_runtime.migraphx_lowbit_quantization import prepare_lowbit_onnx
-        from stereo_runtime.migraphx_quantization import remove_onnx_with_external_data
+        from stereo_runtime.migraphx_quantization import (
+            lower_onnx_float_ops_to_fp16,
+            remove_onnx_with_external_data,
+        )
 
         quantization_source = graph_path.with_name(f"{graph_path.stem}_{precision}.onnx")
         temporary_quantized_source = quantization_source
         try:
             prepare_lowbit_onnx(precision, onnx_path, quantization_source)
+            lower_onnx_float_ops_to_fp16(quantization_source, quantization_source)
         except Exception:  # noqa: BLE001 - preserve the original quantization failure
             remove_onnx_with_external_data(quantization_source)
             raise
@@ -165,11 +169,13 @@ def build_migraphx_graph(
                 # receives and returns the same float32 buffers as other modes.
                 if hasattr(mx, "autocast_fp8"):
                     mx.autocast_fp8(prog)
-        # Quantized MIGraphX graphs still contain unquantized boundary and
-        # control operations. Lower those remaining float ops to FP16 rather
-        # than leaving them in FP32; the QLinear/QDQ operators stay quantized.
-        if precision in {"int8", "fp8", "int4", "mxfp4"} and hasattr(mx, "quantize_fp16"):
-            mx.quantize_fp16(prog)
+                # FP8 calibration is sensitive to a converted FP16 source.
+                # Lower only the post-quantization program boundary/remaining
+                # float ops; the FP8 quantized operations remain in the graph.
+                if hasattr(mx, "quantize_fp16"):
+                    mx.quantize_fp16(prog)
+        # INT8 and weight-only low-bit graphs are lowered at the ONNX level;
+        # do not run a program-wide FP16 pass over their QLinear/QDQ ops.
 
         with activity_progress(f"Building MIGraphX graph: {graph_path.name}"):
             prog.compile(target, offload_copy=False)

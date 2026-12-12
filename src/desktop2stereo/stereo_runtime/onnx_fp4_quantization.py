@@ -24,6 +24,17 @@ class QuantizationUnavailableError(RuntimeError):
     """Raised when a native quantizer is unavailable for one precision."""
 
 
+_PROTOBUF_EXTERNAL_DATA_THRESHOLD = 1_800_000_000
+
+
+def _model_needs_external_data(model: Any) -> bool:
+    total_bytes = sum(
+        len(tensor.raw_data)
+        for tensor in model.graph.initializer
+    )
+    return total_bytes >= _PROTOBUF_EXTERNAL_DATA_THRESHOLD
+
+
 def modelopt_available() -> bool:
     return importlib.util.find_spec("modelopt") is not None and importlib.util.find_spec(
         "onnx_graphsurgeon"
@@ -87,8 +98,22 @@ def _weight_candidates(model: Any) -> list[tuple[Any, int, Any]]:
 def _save_model(model: Any, target: Path) -> None:
     import onnx
 
+    from .migraphx_quantization import remove_onnx_with_external_data
+
     target.parent.mkdir(parents=True, exist_ok=True)
-    onnx.save(model, str(target))
+    external_data = _model_needs_external_data(model)
+    remove_onnx_with_external_data(target)
+    if external_data:
+        onnx.save_model(
+            model,
+            str(target),
+            save_as_external_data=True,
+            all_tensors_to_one_file=True,
+            location=target.name + ".data",
+            size_threshold=0,
+        )
+    else:
+        onnx.save(model, str(target))
 
 
 def quantize_onnx_nvfp4(source_onnx: str | Path, output_onnx: str | Path) -> Path:
@@ -133,10 +158,7 @@ def quantize_onnx_nvfp4(source_onnx: str | Path, output_onnx: str | Path) -> Pat
         )
         node.input[weight_index] = output_name
     model = NVFP4QuantExporter.process_model(model)
-    temporary = target.with_name(target.name + ".tmp.onnx")
-    temporary.unlink(missing_ok=True)
-    _save_model(model, temporary)
-    temporary.replace(target)
+    _save_model(model, target)
     return target
 
 
@@ -230,10 +252,7 @@ def quantize_onnx_mxfp4(source_onnx: str | Path, output_onnx: str | Path) -> Pat
     for opset in model.opset_import:
         if opset.domain in {"", "ai.onnx"}:
             opset.version = max(opset.version, 23)
-    temporary = target.with_name(target.name + ".tmp.onnx")
-    temporary.unlink(missing_ok=True)
-    _save_model(model, temporary)
-    temporary.replace(target)
+    _save_model(model, target)
     return target
 
 
@@ -259,8 +278,9 @@ def quantize_onnx_int4(
     if target.is_file() and target.stat().st_mtime_ns >= source.stat().st_mtime_ns:
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(target.name + ".tmp.onnx")
-    temporary.unlink(missing_ok=True)
+    from .migraphx_quantization import remove_onnx_with_external_data
+
+    remove_onnx_with_external_data(target)
     arrays = [
         sample.detach().cpu().numpy().astype("float32", copy=False)
         for sample in calibration_data
@@ -316,18 +336,17 @@ def quantize_onnx_int4(
             calibration_eps=["cuda:0"],
             block_size=-1,
             nodes_to_exclude=nodes_to_exclude,
-            output_path=str(temporary),
+            output_path=str(target),
             high_precision_dtype="fp16",
             dq_only=False,
             simplify=False,
             keep_intermediate_files=False,
             log_level="WARNING",
         )
-    if not temporary.is_file():
+    if not target.is_file():
         raise QuantizationUnavailableError(
-            f"ModelOpt did not create the expected INT4 ONNX artifact: {temporary}"
+            f"ModelOpt did not create the expected INT4 ONNX artifact: {target}"
         )
-    temporary.replace(target)
     return target
 
 

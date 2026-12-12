@@ -39,6 +39,8 @@ artifact, and runtime probe all support them. FP4-family modes are native-backen
 - The speed-validity gate requires measured `INT4 > INT8 > FP8 > FP16` for models where all
   four modes are exposed. Mixed-precision graphs are allowed, but host CPU inference and
   FP32 substitution are not accepted as accelerated results.
+- AMD low-bit builds lower non-quantized float nodes to FP16 at the ONNX level while preserving
+  QLinear/QDQ operators; TensorRT uses FP16 as the fallback precision for non-quantized layers.
 - Reports include depth maps, FPS, latency percentiles, peak VRAM, artifact size, GPU-only
   status, finite/zero sample counts, and fidelity metrics.
 - Runs are resumable and record failures without silently claiming unsupported precision.

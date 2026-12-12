@@ -276,7 +276,6 @@ def test_tensorrt_int8_quantization_preserves_external_data(tmp_path):
     )
 
     assert target.is_file()
-    assert target.with_name(target.name + ".data").is_file()
     quantized = onnx.load(str(target), load_external_data=True)
     op_types = {node.op_type for node in quantized.graph.node}
     assert {"QuantizeLinear", "DequantizeLinear"} <= op_types

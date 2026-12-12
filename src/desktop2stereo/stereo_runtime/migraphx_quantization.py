@@ -62,11 +62,76 @@ def onnx_source_uses_external_data(path: str | Path) -> bool:
 
 
 def remove_onnx_with_external_data(path: str | Path) -> None:
-    """Remove a generated ONNX model and the single sidecar used by D2S."""
+    """Remove a generated ONNX model and the single sidecar used by D2S.
+
+    Windows can keep a parser handle open briefly after TensorRT has consumed
+    the graph. Cleanup is best-effort and must never invalidate a completed
+    engine build.
+    """
 
     target = Path(path)
-    target.unlink(missing_ok=True)
-    target.with_name(target.name + ".data").unlink(missing_ok=True)
+    for candidate in (target, target.with_name(target.name + ".data")):
+        try:
+            candidate.unlink(missing_ok=True)
+        except PermissionError:
+            continue
+
+
+def save_onnx_model(model: Any, target: str | Path) -> None:
+    """Save an ONNX model inline or with external data when needed."""
+
+    import onnx
+
+    output = Path(target)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    external_data = (
+        sum(len(initializer.raw_data) for initializer in model.graph.initializer)
+        >= _PROTOBUF_EXTERNAL_DATA_THRESHOLD
+    )
+    remove_onnx_with_external_data(output)
+    if external_data:
+        onnx.save_model(
+            model,
+            str(output),
+            save_as_external_data=True,
+            all_tensors_to_one_file=True,
+            location=output.name + ".data",
+            size_threshold=0,
+        )
+    else:
+        onnx.save(model, str(output))
+
+
+_FP16_QUANTIZED_OP_BLOCK_LIST = [
+    "QLinearConv",
+    "QuantizeLinear",
+    "DequantizeLinear",
+    "DynamicQuantizeLinear",
+    "MatMulInteger",
+    "ConvInteger",
+]
+
+
+def lower_onnx_float_ops_to_fp16(
+    source_onnx: str | Path,
+    output_onnx: str | Path,
+) -> Path:
+    """Lower remaining float compute to FP16 while preserving quantized ops."""
+
+    import onnx
+    from onnxruntime.transformers import float16
+
+    source = Path(source_onnx)
+    target = Path(output_onnx)
+    block_list = set(float16.DEFAULT_OP_BLOCK_LIST).union(_FP16_QUANTIZED_OP_BLOCK_LIST)
+    converted = float16.convert_float_to_float16(
+        onnx.load(str(source)),
+        keep_io_types=True,
+        disable_shape_infer=False,
+        op_block_list=sorted(block_list),
+    )
+    save_onnx_model(converted, target)
+    return target
 
 
 def onnx_source_is_float32(path: str | Path) -> bool:
@@ -268,7 +333,23 @@ def _migraphx_int8_nodes(model: Any) -> list[str] | None:
     return selected or None
 
 
-def _restore_qdq_conv_biases(model: Any) -> None:
+def _initializer_array(initializer: Any, external_data_dir: Path | None) -> np.ndarray:
+    import onnx
+    from onnx import external_data_helper, numpy_helper
+
+    if int(initializer.data_location) == int(onnx.TensorProto.EXTERNAL) and not initializer.raw_data:
+        if external_data_dir is None:
+            raise QuantizationUnavailableError(
+                "External ONNX initializer requires a sidecar directory"
+            )
+        external_data_helper.load_external_data_for_tensor(
+            initializer,
+            str(external_data_dir),
+        )
+    return numpy_helper.to_array(initializer)
+
+
+def _restore_qdq_conv_biases(model: Any, *, external_data_dir: Path | None = None) -> None:
     """Restore Conv biases to float initializers after ORT Q/DQ quantization.
 
     ONNX Runtime emits an INT32 DequantizeLinear pair for Conv bias tensors in
@@ -308,10 +389,10 @@ def _restore_qdq_conv_biases(model: Any) -> None:
 
         cached_name = float_bias_cache.get(quantized_name)
         if cached_name is None:
-            quantized = numpy_helper.to_array(initializers[quantized_name])
-            scale = numpy_helper.to_array(initializers[scale_name])
+            quantized = _initializer_array(initializers[quantized_name], external_data_dir)
+            scale = _initializer_array(initializers[scale_name], external_data_dir)
             zero_point = (
-                numpy_helper.to_array(initializers[zero_name])
+                _initializer_array(initializers[zero_name], external_data_dir)
                 if zero_name in initializers
                 else 0
             )
@@ -387,7 +468,7 @@ def _quantize_onnx_int8(
     CalibrationMethod, QuantFormat, QuantType, quantize_static = _import_quantizer()
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    prepared_source = target.with_name(target.name + ".quant_source.onnx")
+    prepared_source = source.with_name(source.name + f".quant_source_{target.stem}.onnx")
     remove_onnx_with_external_data(prepared_source)
     remove_onnx_with_external_data(target)
 
@@ -412,27 +493,13 @@ def _quantize_onnx_int8(
         # ONNX Runtime must receive a stable file path for external-data
         # models. Passing a ModelProto makes its quantizer copy tensors into a
         # temporary directory, then leave the generated graph pointing at a
-        # deleted ORT temp file. Resolve the source first and pass that path.
-        prepared_model = onnx.load(
-            str(source),
-            load_external_data=external_data,
-        )
+        # deleted ORT temp file. Keep the prepared metadata in the source
+        # directory so existing relative external-data references remain valid.
         # ONNX 1.22 emits IR v13 metadata by default, while some ONNX Runtime
         # quantization calibrators accept only IR v10-v11. These exports use
         # no newer graph features, so lowering the wrapper metadata is safe.
-        prepared_model.ir_version = min(int(prepared_model.ir_version), 10)
-        if external_data:
-            onnx.save_model(
-                prepared_model,
-                str(prepared_source),
-                save_as_external_data=True,
-                all_tensors_to_one_file=True,
-                location=prepared_source.name + ".data",
-                size_threshold=0,
-            )
-        else:
-            onnx.save(prepared_model, str(prepared_source))
-        del prepared_model
+        metadata_model.ir_version = min(int(metadata_model.ir_version), 10)
+        onnx.save(metadata_model, str(prepared_source))
 
         with activity_progress(f"Quantizing INT8 {format_name} graph: {target.name}"):
             quantize_static(
@@ -452,23 +519,17 @@ def _quantize_onnx_int8(
                 extra_options=extra_options,
             )
         if qdq:
-            quantized_model = onnx.load(
-                str(target),
-                load_external_data=external_data,
+            quantized_model = onnx.load(str(target), load_external_data=False)
+            _restore_qdq_conv_biases(
+                quantized_model,
+                external_data_dir=target.parent,
             )
-            _restore_qdq_conv_biases(quantized_model)
-            remove_onnx_with_external_data(target)
-            if external_data:
-                onnx.save_model(
-                    quantized_model,
-                    str(target),
-                    save_as_external_data=True,
-                    all_tensors_to_one_file=True,
-                    location=target.name + ".data",
-                    size_threshold=0,
-                )
-            else:
-                onnx.save(quantized_model, str(target))
+            onnx.save(quantized_model, str(target))
+        else:
+            # MIGraphX's program-wide quantize_fp16 pass can rewrite QLinear
+            # operators into a constant half graph. Lower only the non-integer
+            # ONNX nodes so the calibrated INT8 kernels stay intact.
+            lower_onnx_float_ops_to_fp16(target, target)
         return target
     except Exception:
         remove_onnx_with_external_data(target)
