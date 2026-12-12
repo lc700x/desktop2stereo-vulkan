@@ -10,13 +10,12 @@ PrecisionSetting = Literal["FP32", "FP16", "FP8", "INT8", "NVFP4", "MXFP4", "INT
 PRECISION_SETTINGS: tuple[PrecisionSetting, ...] = (
     "INT4",
     "NVFP4",
-    "MXFP4",
     "INT8",
     "FP8",
     "FP16",
     "FP32",
 )
-QUANTIZED_PRECISIONS: tuple[PrecisionMode, ...] = ("fp8", "int8", "nvfp4", "mxfp4", "int4")
+QUANTIZED_PRECISIONS: tuple[PrecisionMode, ...] = ("fp8", "int8", "nvfp4", "int4")
 DEFAULT_PRECISION: PrecisionMode = "fp16"
 
 

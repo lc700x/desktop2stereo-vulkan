@@ -215,7 +215,7 @@ def test_precision_fallback_ladder_prefers_fp8_on_supported_hardware(monkeypatch
     int4 = DepthProviderConfig(device="cuda", precision="int4")
     fp8 = DepthProviderConfig(device="cuda", precision="fp8")
 
-    assert _preferred_fallback_precision(int4, torch.device("cuda")) == "fp8"
+    assert _preferred_fallback_precision(int4, torch.device("cuda")) == "int8"
     assert _preferred_fallback_precision(fp8, torch.device("cuda")) == "fp16"
 
 

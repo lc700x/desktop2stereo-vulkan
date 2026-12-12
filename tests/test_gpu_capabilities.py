@@ -50,16 +50,17 @@ def _profile(vendor, architecture, modes, token):
 
 
 def _quant_probe(mode):
-    return (mode == "int4", "INT4 probe" if mode == "int4" else f"{mode} unavailable")
+    available = mode in {"fp8", "int4"}
+    return available, f"{mode} probe" if available else f"{mode} unavailable"
 
 
 def _quant_probe_with_nvfp4(mode):
-    available = mode in {"nvfp4", "int4"}
+    available = mode in {"fp8", "nvfp4", "int4"}
     return available, f"{mode} probe"
 
 
 def _amd_quant_probe(mode):
-    available = mode in {"int4", "mxfp4"}
+    available = mode == "int4"
     return available, f"{mode} MIGraphX probe"
 
 
@@ -69,7 +70,7 @@ def test_nvidia_precision_matrix_matches_architecture_capabilities():
     blackwell = _profile(
         "nvidia",
         "blackwell",
-        ("fp32", "fp16", "int8", "fp8", "nvfp4", "mxfp4", "int4"),
+        ("fp32", "fp16", "int8", "fp8", "nvfp4", "int4"),
         "sm_120",
     )
 
@@ -112,12 +113,51 @@ def test_nvidia_precision_matrix_matches_architecture_capabilities():
     ]
 
 
+def test_tensorrt_precision_probes_dispatch_by_mode(monkeypatch):
+    from stereo_runtime import gpu_capabilities
+    from stereo_runtime import onnx_fp4_quantization, onnx_fp8_quantization
+
+    calls = []
+
+    def fp8_probe(mode):
+        calls.append(("fp8", mode))
+        return True, "fp8 probe"
+
+    def fp4_probe(mode):
+        calls.append(("fp4", mode))
+        return True, f"{mode} probe"
+
+    monkeypatch.setattr(onnx_fp8_quantization, "quantization_available", fp8_probe)
+    monkeypatch.setattr(onnx_fp4_quantization, "quantization_available", fp4_probe)
+    profile = _profile(
+        "nvidia",
+        "blackwell",
+        ("fp32", "fp16", "int8", "fp8", "nvfp4", "int4"),
+        "sm_120",
+    )
+
+    capabilities = gpu_capabilities.precision_capabilities(
+        profile,
+        backend=BACKEND_TENSORRT,
+        model_name="Depth-Anything-V2-Small",
+        trt_module=FakeTensorRT,
+    )
+
+    assert {"FP8", "NVFP4", "INT4"}.issubset(
+        {cap.setting for cap in capabilities if cap.available}
+    )
+    assert ("fp8", "fp8") in calls
+    assert ("fp4", "nvfp4") in calls
+    assert ("fp4", "int4") in calls
+    assert ("fp8", "int4") not in calls
+
+
 def test_amd_precision_matrix_uses_runtime_lowbit_probes():
-    rdna2 = _profile("amd", "rdna2", ("fp32", "fp16", "int8", "mxfp4", "int4"), "gfx1030")
+    rdna2 = _profile("amd", "rdna2", ("fp32", "fp16", "int8", "int4"), "gfx1030")
     rdna4 = _profile(
         "amd",
         "rdna4",
-        ("fp32", "fp16", "int8", "fp8", "mxfp4", "int4"),
+        ("fp32", "fp16", "int8", "fp8", "int4"),
         "gfx1200",
     )
 
@@ -127,14 +167,14 @@ def test_amd_precision_matrix_uses_runtime_lowbit_probes():
         model_name="Depth-Anything-V2-Small",
         mx_module=FakeMIGraphX,
         quantization_probe=_amd_quant_probe,
-    ) == ("INT4", "MXFP4", "INT8", "FP16", "FP32")
+    ) == ("INT4", "INT8", "FP16", "FP32")
     assert precision_settings(
         rdna4,
         backend=BACKEND_MIGRAPHX,
         model_name="Depth-Anything-V2-Small",
         mx_module=FakeMIGraphX,
         quantization_probe=_amd_quant_probe,
-    ) == ("INT4", "MXFP4", "INT8", "FP8", "FP16", "FP32")
+    ) == ("INT4", "INT8", "FP8", "FP16", "FP32")
 
 
 def test_model_backend_block_removes_quantized_modes():

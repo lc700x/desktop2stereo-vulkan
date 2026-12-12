@@ -744,25 +744,28 @@ def build_native_tensorrt_engine(
     parser = trt.OnnxParser(network, logger)
 
     quantization_source = onnx_path
-    if precision == "int8":
-        from stereo_runtime.migraphx_quantization import (
-            onnx_source_is_float32,
-            quantize_onnx_int8_qdq,
-        )
+    if precision == "fp8":
+        from stereo_runtime.onnx_fp8_quantization import quantize_onnx_fp8
 
-        try:
-            use_qdq = onnx_source_is_float32(onnx_path)
-        except Exception:  # noqa: BLE001 - fall back to TensorRT calibration
-            use_qdq = False
-        if use_qdq:
-            quantization_source = engine_path.with_name(
-                f"{engine_path.stem}_int8_qdq.onnx"
-            )
-            quantize_onnx_int8_qdq(
-                onnx_path,
-                quantization_source,
-                calibration_data=calibration_data or (),
-            )
+        quantization_source = engine_path.with_name(
+            f"{engine_path.stem}_fp8_qdq.onnx"
+        )
+        quantize_onnx_fp8(
+            onnx_path,
+            quantization_source,
+            calibration_data=calibration_data or (),
+        )
+    elif precision == "int8":
+        from stereo_runtime.onnx_fp8_quantization import quantize_onnx_int8_modelopt
+
+        quantization_source = engine_path.with_name(
+            f"{engine_path.stem}_int8_modelopt_qdq.onnx"
+        )
+        quantize_onnx_int8_modelopt(
+            onnx_path,
+            quantization_source,
+            calibration_data=calibration_data or (),
+        )
     elif precision in {"nvfp4", "mxfp4", "int4"}:
         from stereo_runtime.onnx_fp4_quantization import prepare_quantized_onnx
 
@@ -820,10 +823,9 @@ def build_native_tensorrt_engine(
         config.set_flag(trt.BuilderFlag.FP16)
     elif precision == "int8":
         config.set_flag(trt.BuilderFlag.INT8)
-        # Mixed-precision ladder for non-INT8 layers: FP8 where the GPU
-        # supports it, otherwise FP16. The builder ignores unavailable tactics.
-        if hasattr(trt.BuilderFlag, "FP8"):
-            config.set_flag(trt.BuilderFlag.FP8)
+        # TensorRT weak-typed networks reject INT8+FP8 mixed precision on
+        # Blackwell. Keep FP16 as the validated fallback for INT8 graphs;
+        # FP8 remains a separate target-precision build.
         config.set_flag(trt.BuilderFlag.FP16)
         if hasattr(trt.QuantizationFlag, "CALIBRATE_BEFORE_FUSION"):
             config.set_quantization_flag(trt.QuantizationFlag.CALIBRATE_BEFORE_FUSION)
@@ -831,15 +833,11 @@ def build_native_tensorrt_engine(
         if not hasattr(trt.BuilderFlag, "FP4"):
             raise RuntimeError("This TensorRT build does not expose BuilderFlag.FP4")
         config.set_flag(trt.BuilderFlag.FP4)
-        if hasattr(trt.BuilderFlag, "FP8"):
-            config.set_flag(trt.BuilderFlag.FP8)
         config.set_flag(trt.BuilderFlag.FP16)
     elif precision == "int4":
         if not hasattr(trt.BuilderFlag, "INT4"):
             raise RuntimeError("This TensorRT build does not expose BuilderFlag.INT4")
         config.set_flag(trt.BuilderFlag.INT4)
-        if hasattr(trt.BuilderFlag, "FP8"):
-            config.set_flag(trt.BuilderFlag.FP8)
         config.set_flag(trt.BuilderFlag.FP16)
     else:
         config.set_flag(trt.BuilderFlag.TF32)
@@ -1122,7 +1120,7 @@ class DistillAnyDepthBaseNativeTensorRt:
         if self.build_engine or self.force_rebuild or not self.engine_path.exists():
             calibration_data = None
             calibration_cache_path = None
-            if self.precision in {"int8", "int4"}:
+            if self.precision in {"int8", "fp8", "int4"}:
                 from ...calibration_data import prepare_sample_inputs, split_bundled_samples
 
                 calibration_paths, _validation_paths = split_bundled_samples(self.calibration_dir)

@@ -1935,6 +1935,8 @@ def _preferred_fallback_precision(
         from .gpu_capabilities import detect_gpu_profile
 
         profile = detect_gpu_profile(device)
+        if cfg.precision == "int4" and "int8" in profile.hardware_precisions:
+            return "int8"
         if "fp8" in profile.hardware_precisions:
             return "fp8"
     except Exception:  # noqa: BLE001 - capability detection must fail to FP16

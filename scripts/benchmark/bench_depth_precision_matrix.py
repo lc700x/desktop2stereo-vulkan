@@ -40,18 +40,20 @@ LEGACY_CACHE_DIR = ROOT / "outputs" / "depth-int8-cache"
 DEFAULT_SAMPLES = ("desktop.png", "4K.jpg", "house.jpg")
 BACKENDS = {"nvidia": "tensorrt_native", "amd": "migraphx_rocm"}
 TEMPORAL_FAMILIES = {"video-depth-anything", "metric-video-depth-anything", "flashdepth"}
-PRECISION_ORDER = ("fp32", "fp16", "int8", "fp8", "nvfp4", "mxfp4", "int4")
-QUANTIZED = frozenset(("int8", "fp8", "nvfp4", "mxfp4", "int4"))
+PRECISION_ORDER = ("fp32", "fp16", "int8", "fp8", "nvfp4", "int4")
+QUANTIZED = frozenset(("int8", "fp8", "nvfp4", "int4"))
 MIN_SPEARMAN = 0.90
 MAX_NORMALIZED_MAE = 0.10
 IMPLEMENTATION_FILES = (
     "scripts/benchmark/bench_depth_precision_matrix.py",
+    "src/desktop2stereo/stereo_runtime/depth_provider.py",
     "src/desktop2stereo/stereo_runtime/gpu_capabilities.py",
     "src/desktop2stereo/stereo_runtime/migraphx_lowbit_quantization.py",
     "src/desktop2stereo/stereo_runtime/migraphx_quantization.py",
     "src/desktop2stereo/stereo_runtime/model_capabilities.py",
     "src/desktop2stereo/stereo_runtime/onnx_export.py",
     "src/desktop2stereo/stereo_runtime/onnx_fp4_quantization.py",
+    "src/desktop2stereo/stereo_runtime/onnx_fp8_quantization.py",
     "src/desktop2stereo/stereo_runtime/precision.py",
     "src/desktop2stereo/stereo_runtime/providers/amd/migraphx.py",
     "src/desktop2stereo/stereo_runtime/providers/nvidia/tensorrt_native.py",
@@ -100,6 +102,40 @@ def _cleanup_model_artifacts(paths: Any, cache_dir: Path) -> None:
     shutil.rmtree(target, ignore_errors=True)
 
 
+def _accelerated_mode_passes(row: dict[str, Any], baseline: dict[str, Any]) -> bool:
+    """A deployed accelerated mode must be valid, accurate, GPU-only, and faster."""
+
+    baseline_fps = baseline.get("fps")
+    candidate_fps = row.get("fps")
+    return bool(
+        row.get("status") == "ok"
+        and row.get("quality_pass") is True
+        and row.get("finite") is True
+        and (row.get("nonfinite_count") or 0) == 0
+        and (row.get("zero_count") or 0) == 0
+        and row.get("precision_label_pass") is True
+        and row.get("gpu_only") is True
+        and isinstance(baseline_fps, (int, float))
+        and isinstance(candidate_fps, (int, float))
+        and float(candidate_fps) > float(baseline_fps)
+    )
+
+
+def _mode_acceptance_label(row: dict[str, Any] | None, baseline: dict[str, Any]) -> str:
+    if not row:
+        return "n/a"
+    status = str(row.get("status") or "missing")
+    if status == "unsupported":
+        return "unsupported"
+    if status != "ok":
+        return status
+    baseline_fps = baseline.get("fps")
+    candidate_fps = row.get("fps")
+    if isinstance(baseline_fps, (int, float)) and isinstance(candidate_fps, (int, float)) and candidate_fps <= baseline_fps:
+        return "slower"
+    return "ok" if _accelerated_mode_passes(row, baseline) else "rejected"
+
+
 def _acceptance_focus_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Build a compact pass/fail ledger for Base/Large and DA3 model variants."""
 
@@ -127,17 +163,19 @@ def _acceptance_focus_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             exposed_rows = [row for row in model_rows.values() if row.get("precision") is not None]
             supported_ok = bool(fp16) and fp16.get("status") == "ok" and bool(accelerated)
             all_exposed_ok = supported_ok and all(
-                row.get("status") == "ok" for row in exposed_rows if row.get("status") != "unsupported"
+                _accelerated_mode_passes(row, fp16)
+                for row in exposed_rows
+                if row.get("precision") in QUANTIZED and row.get("status") != "unsupported"
             )
             accepted.append(
                 {
                     "platform": platform,
                     "model": model,
                     "fp16": fp16.get("status"),
-                    "int8": (model_rows.get("int8") or {}).get("status"),
-                    "fp8": (model_rows.get("fp8") or {}).get("status"),
-                    "int4": (model_rows.get("int4") or {}).get("status"),
-                    "mxfp4": (model_rows.get("mxfp4") or {}).get("status"),
+                    "int8": _mode_acceptance_label(model_rows.get("int8"), fp16),
+                    "fp8": _mode_acceptance_label(model_rows.get("fp8"), fp16),
+                    "nvfp4": _mode_acceptance_label(model_rows.get("nvfp4"), fp16),
+                    "int4": _mode_acceptance_label(model_rows.get("int4"), fp16),
                     "accelerated_passed": all_exposed_ok,
                 }
             )
@@ -214,14 +252,23 @@ def _sync() -> None:
         torch.cuda.synchronize()
 
 
+_VRAM_BASELINE_BYTES: int | None = None
+
+
 def _reset_peak_vram() -> None:
+    global _VRAM_BASELINE_BYTES
     import torch
 
-    if torch.cuda.is_available():
-        try:
-            torch.cuda.reset_peak_memory_stats()
-        except RuntimeError:
-            pass
+    _VRAM_BASELINE_BYTES = None
+    if not torch.cuda.is_available():
+        return
+    try:
+        torch.cuda.synchronize()
+        free_bytes, total_bytes = torch.cuda.mem_get_info()
+        _VRAM_BASELINE_BYTES = int(total_bytes - free_bytes)
+        torch.cuda.reset_peak_memory_stats()
+    except RuntimeError:
+        pass
 
 
 def _peak_vram_mb() -> float | None:
@@ -230,7 +277,12 @@ def _peak_vram_mb() -> float | None:
     if not torch.cuda.is_available():
         return None
     try:
-        return float(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0))
+        torch.cuda.synchronize()
+        free_bytes, total_bytes = torch.cuda.mem_get_info()
+        device_used = int(total_bytes - free_bytes)
+        resident_delta = max(0, device_used - (_VRAM_BASELINE_BYTES or 0))
+        allocator_peak = int(torch.cuda.max_memory_allocated())
+        return float(max(resident_delta, allocator_peak) / (1024.0 * 1024.0))
     except RuntimeError:
         return None
 
@@ -698,12 +750,14 @@ def _run_mode(
         run["timings"] = summarize_ms(timings)
         run["measured_seconds"] = time.perf_counter() - measured_start
         run["peak_vram_mb"] = _peak_vram_mb()
+        run["vram_measurement"] = "device_used_delta"
         run["provider"] = _mode_report(provider, precision)
         run["status"] = "ok" if run["quality_gate_pass"] and precision_ok else "quality_failed"
         return run, depths, provider
     except Exception as exc:  # noqa: BLE001 - benchmark records failed paths
         run["error"] = _sanitize_text(f"{type(exc).__name__}: {exc}")
         run["peak_vram_mb"] = _peak_vram_mb()
+        run["vram_measurement"] = "device_used_delta"
         return run, [], provider
 
 
@@ -1249,6 +1303,18 @@ def merge_reports(args: argparse.Namespace) -> int:
             "modes": len(platform_rows),
         }
     quantized_rows = [row for row in rows if row["precision"] in QUANTIZED]
+    by_key_for_acceptance = {
+        (row["platform"], row["model"], row["precision"]): row
+        for row in rows
+    }
+    faster_quantized_rows = [
+        row
+        for row in quantized_rows
+        if _accelerated_mode_passes(
+            row,
+            by_key_for_acceptance.get((row["platform"], row["model"], "fp16")) or {},
+        )
+    ]
     invalid_rows = [
         row
         for row in rows
@@ -1286,6 +1352,7 @@ def merge_reports(args: argparse.Namespace) -> int:
             for platform, item in coverage.items()
         ),
         f"- Evaluated rows: {len(rows)} (quantized rows: {len(quantized_rows)})",
+        f"- Quantized modes faster than FP16 and fully accepted: {len(faster_quantized_rows)}/{len(quantized_rows)}",
         f"- Rows with NaN/Inf/zero failures: {len(invalid_rows)}",
         f"- Rows with explicit fallback errors: {len(fallback_rows)}",
         f"- Deployed rows rejecting GPU-only inference: {len(gpu_only_failures)}",
@@ -1371,15 +1438,15 @@ def merge_reports(args: argparse.Namespace) -> int:
                 "report `ok`; unsupported formats remain visible and do not count as a pass."
             ),
             "",
-            "| Platform | Model | FP16 | INT8 | FP8 | INT4 | MXFP4 | Accelerated pass |",
+            "| Platform | Model | FP16 | INT8 | FP8 | NVFP4 | INT4 | Accelerated pass |",
             "|---|---|---|---|---|---|---|---|",
         ]
     )
     for item in acceptance_focus:
         lines.append(
             f"| {item['platform']} | {item['model']} | {item['fp16'] or 'n/a'} | "
-            f"{item['int8'] or 'n/a'} | {item['fp8'] or 'n/a'} | {item['int4'] or 'n/a'} | "
-            f"{item['mxfp4'] or 'n/a'} | {'yes' if item['accelerated_passed'] else 'no'} |"
+            f"{item['int8'] or 'n/a'} | {item['fp8'] or 'n/a'} | {item['nvfp4'] or 'n/a'} | "
+            f"{item['int4'] or 'n/a'} | {'yes' if item['accelerated_passed'] else 'no'} |"
         )
     lines.extend(
         [
@@ -1404,7 +1471,7 @@ def merge_reports(args: argparse.Namespace) -> int:
             "",
             "## Performance and validity",
             "",
-            "| Platform | Model | Precision | Status | FPS | FP16 FPS ratio | Mean ms | Median ms | P90 ms | P95 ms | P99 ms | Build/load ms | Peak VRAM MB | Spearman | NMAE | RMSE | Boundary F1 | NaN/Inf | Zeros |",
+            "| Platform | Model | Precision | Status | FPS | FP16 FPS ratio | Mean ms | Median ms | P90 ms | P95 ms | P99 ms | Build/load ms | VRAM MB resident | Spearman | NMAE | RMSE | Boundary F1 | NaN/Inf | Zeros |",
             "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
@@ -1449,13 +1516,10 @@ def merge_reports(args: argparse.Namespace) -> int:
             "- NVIDIA INT8 uses symmetric Conv-only Q/DQ quantization; attention and normalization remain floating point.",
             "- Deployment inference is GPU-only; CPU provider/output paths are rejected and are not benchmark passes.",
             (
-                "- AMD INT4 and MXFP4 are weight-only MIGraphX storage formats. Activations and attention remain "
-                "floating point; they are not reported as native INT4/FP4 tensor-core compute."
+                "- AMD INT4 is a weight-only MIGraphX storage format. Activations and attention remain "
+                "floating point; it is not reported as native INT4 tensor-core compute."
             ),
-            (
-                "- AMD MXFP4 is exposed only when a GPU runtime probe proves that quantization is active and "
-                "numerically distinct from the FP32 graph."
-            ),
+            "- MXFP4 experiments are intentionally skipped on NVIDIA and AMD because there is no validated execution path.",
             "- Unsupported or unavailable models are represented explicitly and are not reported as passing.",
         ]
     )

@@ -26,7 +26,6 @@ BACKEND_MIGRAPHX = "migraphx_rocm"
 PRECISION_DISPLAY_ORDER: tuple[PrecisionMode, ...] = (
     "int4",
     "nvfp4",
-    "mxfp4",
     "int8",
     "fp8",
     "fp16",
@@ -103,12 +102,12 @@ def _hardware_precisions(vendor: str, architecture: str) -> tuple[PrecisionMode,
         if architecture == "ada":
             return ("fp32", "fp16", "int8", "fp8", "int4")
         if architecture == "blackwell":
-            return ("fp32", "fp16", "int8", "fp8", "nvfp4", "mxfp4", "int4")
+            return ("fp32", "fp16", "int8", "fp8", "nvfp4", "int4")
     if vendor == "amd":
         if architecture in {"rdna2", "rdna3"}:
-            return ("fp32", "fp16", "int8", "mxfp4", "int4")
+            return ("fp32", "fp16", "int8", "int4")
         if architecture == "rdna4":
-            return ("fp32", "fp16", "int8", "fp8", "mxfp4", "int4")
+            return ("fp32", "fp16", "int8", "fp8", "int4")
     return ("fp32", "fp16")
 
 
@@ -207,7 +206,6 @@ def precision_capabilities(
         "fp8": PrecisionCapability("fp8", False, "FP8 is not supported on this GPU.", "architecture"),
         "int8": PrecisionCapability("int8", False, "INT8 is not supported on this GPU.", "architecture"),
         "nvfp4": PrecisionCapability("nvfp4", False, "NVFP4 requires a native FP4 backend.", "architecture"),
-        "mxfp4": PrecisionCapability("mxfp4", False, "MXFP4 requires a native FP4 backend.", "architecture"),
         "int4": PrecisionCapability("int4", False, "INT4 requires a native INT4 backend.", "architecture"),
     }
     if profile.vendor == "cpu":
@@ -215,7 +213,7 @@ def precision_capabilities(
 
     model_allowed, model_reason = _model_allowed(model_name, backend or "")
     if not model_allowed:
-        for mode in ("fp8", "int8", "nvfp4", "mxfp4", "int4"):
+        for mode in ("fp8", "int8", "nvfp4", "int4"):
             current = capabilities[mode]
             capabilities[mode] = PrecisionCapability(current.mode, False, model_reason, "model")
         return tuple(capabilities[mode] for mode in PRECISION_DISPLAY_ORDER)
@@ -240,32 +238,37 @@ def precision_capabilities(
         elif "int8" in profile.hardware_precisions:
             capabilities["int8"] = PrecisionCapability("int8", False, "TensorRT does not expose BuilderFlag.INT8.", "runtime")
         if "FP8" in flags and "fp8" in profile.hardware_precisions:
-            capabilities["fp8"] = PrecisionCapability("fp8", True, "TensorRT FP8 is available.", "runtime")
+            fp8_probe = quantization_probe
+            if fp8_probe is None:
+                from .onnx_fp8_quantization import quantization_available as fp8_probe
+
+            fp8_available, fp8_reason = fp8_probe("fp8")
+            capabilities["fp8"] = PrecisionCapability(
+                "fp8",
+                fp8_available,
+                fp8_reason,
+                "runtime",
+            )
         elif "fp8" in profile.hardware_precisions:
             capabilities["fp8"] = PrecisionCapability("fp8", False, "TensorRT does not expose BuilderFlag.FP8.", "runtime")
         if profile.architecture == "blackwell" and "FP4" in flags:
-            if quantization_probe is None:
-                from .onnx_fp4_quantization import quantization_available as quantization_probe
+            nv_probe = quantization_probe
+            if nv_probe is None:
+                from .onnx_fp4_quantization import quantization_available as nv_probe
 
-            nv_available, nv_reason = quantization_probe("nvfp4")
+            nv_available, nv_reason = nv_probe("nvfp4")
             capabilities["nvfp4"] = PrecisionCapability(
                 "nvfp4",
                 nv_available,
                 nv_reason if not nv_available else "TensorRT and ModelOpt NVFP4 are available.",
                 "runtime",
             )
-            mx_available, mx_reason = quantization_probe("mxfp4")
-            capabilities["mxfp4"] = PrecisionCapability(
-                "mxfp4",
-                mx_available,
-                mx_reason,
-                "runtime",
-            )
         if "INT4" in flags and "int4" in profile.hardware_precisions:
-            if quantization_probe is None:
-                from .onnx_fp4_quantization import quantization_available as quantization_probe
+            int4_probe = quantization_probe
+            if int4_probe is None:
+                from .onnx_fp4_quantization import quantization_available as int4_probe
 
-            int4_available, int4_reason = quantization_probe("int4")
+            int4_available, int4_reason = int4_probe("int4")
             capabilities["int4"] = PrecisionCapability(
                 "int4",
                 int4_available,
@@ -288,7 +291,7 @@ def precision_capabilities(
             "NVFP4 is an NVIDIA TensorRT format and is not available through MIGraphX.",
             "architecture",
         )
-        for mode in ("mxfp4", "int4"):
+        for mode in ("int4",):
             if mode not in profile.hardware_precisions:
                 capabilities[mode] = PrecisionCapability(
                     mode,
