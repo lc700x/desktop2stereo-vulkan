@@ -42,9 +42,11 @@ artifact, and runtime probe all support them. FP4-family modes are native-backen
   four modes are exposed. Mixed-precision graphs are allowed, but host CPU inference and
   FP32 substitution are not accepted as accelerated results.
 - Non-quantized layers use a stepped fallback only after the pure target graph is invalid:
-  INT4 first tries INT8, then FP8, then FP16; INT8 first tries FP8, then FP16. A valid pure
-  INT8/INT4 graph is preferred even when it is slower than FP16; measured speed gates only
-  control what the UI exposes.
+  INT4 first tries INT8, then FP8, then FP16; INT8 first tries FP8, then FP16. The runtime
+  checks both the GPU architecture and the active TensorRT/MIGraphX capability before each
+  step. If FP8 is unsupported by either layer, the ladder skips it and goes directly to FP16.
+  A valid pure INT8/INT4 graph is preferred even when it is slower than FP16; measured speed
+  gates only control what the UI exposes.
 - NVIDIA FP8 uses explicit ModelOpt Q/DQ nodes before the TensorRT FP8 build. The builder
   flag alone is not treated as FP8 quantization.
 - TensorRT uses FP16 as the fallback for INT8/INT4/FP4 weak-typed networks. Blackwell rejects
@@ -58,7 +60,7 @@ artifact, and runtime probe all support them. FP4-family modes are native-backen
   there is no validated compatible execution path; the runtime does not relabel NVFP4 results
   as MXFP4.
 - The depth-map validity gate rejects non-finite or zero values and any quantized map whose
-  high-frequency noise ratio exceeds 0.40 against FP16. Spearman, NMAE, RMSE, and Boundary F1
+  high-frequency noise ratio exceeds 0.35 against FP16. Spearman, NMAE, RMSE, and Boundary F1
   remain diagnostic metrics rather than automatic fallback triggers.
 - Reports include depth maps, FPS, latency percentiles, peak VRAM, artifact size, GPU-only
   status, finite/zero sample counts, noise ratio, and fidelity metrics.

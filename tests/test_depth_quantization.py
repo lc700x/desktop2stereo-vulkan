@@ -10,6 +10,7 @@ from stereo_runtime.depth_provider import (
     GpuOnlyProvider,
     PrecisionFallbackProvider,
     _normalize_depth_canonical,
+    _precision_fallback_ladder,
     _preferred_fallback_precision,
 )
 from stereo_runtime.depth_quantization import (
@@ -213,24 +214,100 @@ def test_migraphx_int8_quantization_uses_qlinear_conv_and_preserves_float_interf
     assert quantized.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT
 
 
-def test_precision_fallback_ladder_prefers_fp8_on_supported_hardware(monkeypatch):
+def test_precision_fallback_ladder_skips_fp8_when_hardware_or_runtime_lacks_it(monkeypatch):
     from types import SimpleNamespace
 
     from stereo_runtime import gpu_capabilities
 
+    profile = SimpleNamespace(
+        vendor="nvidia",
+        hardware_precisions=("fp32", "fp16", "int8", "int4"),
+    )
+    monkeypatch.setattr(gpu_capabilities, "detect_gpu_profile", lambda *_args, **_kwargs: profile)
     monkeypatch.setattr(
         gpu_capabilities,
-        "detect_gpu_profile",
-        lambda device=None, **kwargs: SimpleNamespace(
-            hardware_precisions=("fp32", "fp16", "fp8", "int8", "int4")
+        "precision_capabilities",
+        lambda *_args, **_kwargs: tuple(
+            SimpleNamespace(mode=mode, available=mode in {"fp16", "int8"})
+            for mode in ("fp32", "fp16", "int8", "fp8", "nvfp4", "int4")
         ),
     )
 
-    int4 = DepthProviderConfig(device="cuda", precision="int4")
-    fp8 = DepthProviderConfig(device="cuda", precision="fp8")
+    int4 = DepthProviderConfig(device="cuda", backend="tensorrt_native", precision="int4")
+    int8 = DepthProviderConfig(device="cuda", backend="tensorrt_native", precision="int8")
+    fp8 = DepthProviderConfig(device="cuda", backend="tensorrt_native", precision="fp8")
 
+    assert _precision_fallback_ladder(int4, torch.device("cuda")) == ("int8", "fp16")
+    assert _precision_fallback_ladder(int8, torch.device("cuda")) == ("fp16",)
     assert _preferred_fallback_precision(int4, torch.device("cuda")) == "int8"
     assert _preferred_fallback_precision(fp8, torch.device("cuda")) == "fp16"
+
+
+def test_precision_fallback_ladder_keeps_fp8_between_int8_and_fp16(monkeypatch):
+    from types import SimpleNamespace
+
+    from stereo_runtime import gpu_capabilities
+
+    profile = SimpleNamespace(
+        vendor="nvidia",
+        hardware_precisions=("fp32", "fp16", "int8", "fp8", "int4"),
+    )
+    monkeypatch.setattr(gpu_capabilities, "detect_gpu_profile", lambda *_args, **_kwargs: profile)
+    monkeypatch.setattr(
+        gpu_capabilities,
+        "precision_capabilities",
+        lambda *_args, **_kwargs: tuple(
+            SimpleNamespace(mode=mode, available=mode in {"fp16", "int8", "fp8"})
+            for mode in ("fp32", "fp16", "int8", "fp8", "nvfp4", "int4")
+        ),
+    )
+
+    int4 = DepthProviderConfig(device="cuda", backend="tensorrt_native", precision="int4")
+    int8 = DepthProviderConfig(device="cuda", backend="tensorrt_native", precision="int8")
+    nvfp4 = DepthProviderConfig(device="cuda", backend="tensorrt_native", precision="nvfp4")
+
+    assert _precision_fallback_ladder(int4, torch.device("cuda")) == ("int8", "fp8", "fp16")
+    assert _precision_fallback_ladder(int8, torch.device("cuda")) == ("fp8", "fp16")
+    assert _precision_fallback_ladder(nvfp4, torch.device("cuda")) == ("fp8", "fp16")
+
+
+def test_precision_fallback_provider_can_descend_multiple_levels():
+    reference = torch.linspace(0.01, 1.0, 128).reshape(1, 1, 8, 16)
+
+    class FakeProvider:
+        info = type("Info", (), {"fallback_reason": None})()
+
+        def __init__(self, failure: str | None = None):
+            self.failure = failure
+
+        def predict_profile(self, rgb):
+            if self.failure:
+                raise RuntimeError(self.failure)
+            return type("Result", (), {"depth": rgb[:, :1]})()
+
+        def close(self):
+            pass
+
+    fp16 = FakeProvider()
+    int8 = PrecisionFallbackProvider(
+        FakeProvider("bad int8 output"),
+        lambda: fp16,
+        primary_precision="int8",
+        fallback_precision="fp16",
+    )
+    int4 = PrecisionFallbackProvider(
+        FakeProvider("bad int4 output"),
+        lambda: int8,
+        primary_precision="int4",
+        fallback_precision="int8",
+    )
+
+    result = int4.predict_profile(torch.ones(1, 3, 8, 16))
+
+    assert result.depth.shape == (1, 1, 8, 16)
+    assert reference.shape == result.depth.shape
+    assert "INT8 fallback to FP16" in int4.info.fallback_reason
+    assert "bad int8 output" in int4.info.fallback_reason
 
 
 def test_duplicate_fp16_repair_casts_drop_self_referential_producer():

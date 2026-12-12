@@ -1821,7 +1821,8 @@ class PrecisionFallbackProvider:
             reason = (
                 f"{str(active_precision).upper()} self-validation failed: "
                 f"Spearman={comparison.spearman:.4f}, "
-                f"NMAE={comparison.normalized_mae:.4f}; "
+                f"NMAE={comparison.normalized_mae:.4f}, "
+                f"noise={comparison.detail_noise_ratio:.4f}; "
                 f"falling back to {self._fallback_precision.upper()}"
             )
             self._install_fallback(fallback, reason)
@@ -1919,6 +1920,72 @@ def _executed_precision(info: Any, requested: PrecisionMode) -> PrecisionMode:
     return requested
 
 
+_PRECISION_FALLBACK_CANDIDATES: dict[PrecisionMode, tuple[PrecisionMode, ...]] = {
+    "int4": ("int8", "fp8", "fp16"),
+    "nvfp4": ("fp8", "fp16"),
+    "int8": ("fp8", "fp16"),
+    "fp8": ("fp16",),
+}
+
+
+def _precision_capability_backend(cfg: DepthProviderConfig) -> str:
+    backend = str(cfg.backend).casefold()
+    if cfg.prefer_native_tensorrt or backend in {
+        "tensorrt_native",
+        "native_tensorrt",
+        "tensorrt_native_graph",
+    }:
+        return "tensorrt_native"
+    if backend in {"migraphx_rocm", "rocm_migraphx", "migraphx"}:
+        return "migraphx_rocm"
+    return backend
+
+
+def _precision_fallback_ladder(
+    cfg: DepthProviderConfig,
+    device: torch.device,
+) -> tuple[PrecisionMode, ...]:
+    """Return only lower precision levels supported by hardware and runtime."""
+
+    candidates = _PRECISION_FALLBACK_CANDIDATES.get(cfg.precision, ())
+    if not candidates:
+        return ()
+
+    hardware: set[PrecisionMode] = set(candidates)
+    available: set[PrecisionMode] = set(candidates)
+    is_gpu = True
+    try:
+        from .gpu_capabilities import detect_gpu_profile, precision_capabilities
+
+        profile = detect_gpu_profile(device)
+        hardware = set(profile.hardware_precisions)
+        available = set(hardware)
+        is_gpu = profile.vendor != "cpu"
+        if is_gpu:
+            capabilities = precision_capabilities(
+                profile,
+                backend=_precision_capability_backend(cfg),
+                model_name=cfg.model_name,
+            )
+            available = {capability.mode for capability in capabilities if capability.available}
+    except Exception as exc:  # noqa: BLE001 - capability probing must fail closed to FP16
+        print(
+            f"[DepthBackend] precision capability probe failed; using FP16 fallback: "
+            f"{type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        return ("fp16",) if "fp16" in candidates else ()
+
+    ladder = tuple(
+        mode
+        for mode in candidates
+        if mode == "fp16" or (mode in hardware and mode in available)
+    )
+    if "fp16" in candidates and "fp16" not in ladder and is_gpu:
+        ladder += ("fp16",)
+    return ladder
+
+
 def _wrap_gpu_only(provider: Any, cfg: DepthProviderConfig) -> Any:
     return GpuOnlyProvider(provider, cfg) if cfg.gpu_only else provider
 
@@ -1929,19 +1996,10 @@ def _preferred_fallback_precision(
 ) -> PrecisionMode:
     """Return the next safe precision in the accelerated fallback ladder."""
 
-    if cfg.precision not in QUANTIZED_PRECISIONS or cfg.precision == "fp8":
+    if cfg.precision not in QUANTIZED_PRECISIONS:
         return "fp16"
-    try:
-        from .gpu_capabilities import detect_gpu_profile
-
-        profile = detect_gpu_profile(device)
-        if cfg.precision == "int4" and "int8" in profile.hardware_precisions:
-            return "int8"
-        if "fp8" in profile.hardware_precisions:
-            return "fp8"
-    except Exception:  # noqa: BLE001 - capability detection must fail to FP16
-        pass
-    return "fp16"
+    ladder = _precision_fallback_ladder(cfg, device)
+    return ladder[0] if ladder else "fp16"
 
 
 def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = None):
@@ -1987,7 +2045,7 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
                 onnx_dtype="fp32" if fallback_precision == "fp8" else "fp16",
                 engine_path=None,
                 build_engine=True,
-                allow_precision_fallback=fallback_precision == "fp8",
+                allow_precision_fallback=True,
             )
             return _wrap_gpu_only(
                 PrecisionFallbackProvider(
@@ -2124,7 +2182,7 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
                 onnx_dtype="fp32" if fallback_precision == "fp8" else "fp16",
                 engine_path=None,
                 build_engine=True,
-                allow_precision_fallback=fallback_precision == "fp8",
+                allow_precision_fallback=True,
             )
             return _wrap_gpu_only(
                 PrecisionFallbackProvider(

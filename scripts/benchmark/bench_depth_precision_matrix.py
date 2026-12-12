@@ -849,7 +849,7 @@ def run_platform(args: argparse.Namespace) -> int:
         "temporal_frames": int(args.temporal_frames),
         "sample_count_per_model": 3,
         "quality_gate": {
-            "max_detail_noise_ratio": 0.40,
+            "max_detail_noise_ratio": 0.35,
             "fidelity_metrics_are_diagnostic": True,
         },
     }
@@ -1391,7 +1391,7 @@ def merge_reports(args: argparse.Namespace) -> int:
             f"{sum(1 for item in speed_order if item['ordered'] is not None)}"
         ),
         (
-            "- Depth-map quality gate: high-frequency noise ratio <= 0.40 against FP16; "
+            "- Depth-map quality gate: high-frequency noise ratio <= 0.35 against FP16; "
             "Spearman/NMAE/RMSE/Boundary F1 are diagnostic only."
         ),
         "- Benchmark protocol: "

@@ -13,7 +13,7 @@ import torch.nn.functional as F
 
 INT8_MIN_SPEARMAN = 0.90
 INT8_MAX_NORMALIZED_MAE = 0.10
-INT8_MAX_DETAIL_NOISE_RATIO = 0.40
+INT8_MAX_DETAIL_NOISE_RATIO = 0.35
 
 
 @dataclass(frozen=True)

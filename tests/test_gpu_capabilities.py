@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-
 from stereo_runtime.gpu_capabilities import (
     BACKEND_MIGRAPHX,
     BACKEND_TENSORRT,
@@ -114,8 +113,7 @@ def test_nvidia_precision_matrix_matches_architecture_capabilities():
 
 
 def test_tensorrt_precision_probes_dispatch_by_mode(monkeypatch):
-    from stereo_runtime import gpu_capabilities
-    from stereo_runtime import onnx_fp4_quantization, onnx_fp8_quantization
+    from stereo_runtime import gpu_capabilities, onnx_fp4_quantization, onnx_fp8_quantization
 
     calls = []
 
