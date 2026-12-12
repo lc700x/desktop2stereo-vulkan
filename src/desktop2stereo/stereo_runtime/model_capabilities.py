@@ -8,10 +8,9 @@ DISABLE_TRT_KEYWORDS = [
     "video-depth-anything",
 ]
 
-# TensorRT INT8 remains a fail-closed opt-in. FlashDepth's depth-head refiner
-# does not meet the D2S quality gate with the available FP16 graph, so hide the
-# mode instead of silently shipping a quantized path that can distort depth.
-DISABLE_TRT_INT8_KEYWORDS = ["flashdepth"]
+# TensorRT INT8 remains a fail-closed opt-in. Add a model keyword here only
+# after its graph-level quantization scope fails the D2S depth quality gate.
+DISABLE_TRT_INT8_KEYWORDS: list[str] = []
 
 TRT_FIX_KEYWORDS = [
     "depth-anything/DA3-SMALL",

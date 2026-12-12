@@ -22,6 +22,7 @@ import gc
 import json
 import math
 import re
+import shutil
 import statistics
 import sys
 import time
@@ -42,6 +43,78 @@ PRECISION_ORDER = ("fp32", "fp16", "int8", "fp8", "nvfp4", "mxfp4", "int4")
 QUANTIZED = frozenset(("int8", "fp8", "nvfp4", "mxfp4", "int4"))
 MIN_SPEARMAN = 0.90
 MAX_NORMALIZED_MAE = 0.10
+
+
+def _is_acceptance_focus_model(model_name: str) -> bool:
+    """Return whether a model belongs to the Base/Large or DA3 acceptance set."""
+
+    folded = model_name.casefold()
+    tokens = {token for token in re.split(r"[^a-z0-9]+", folded) if token}
+    return (
+        folded.startswith("da3")
+        or "video-depth" in folded
+        or "metric" in folded
+        or bool(tokens & {"base", "large", "b", "l"})
+    )
+
+
+def _cleanup_model_artifacts(paths: Any, cache_dir: Path) -> None:
+    """Remove generated model artifacts only when they live in the benchmark cache."""
+
+    if paths is None:
+        return
+    model_dir = getattr(paths, "model_dir", None)
+    if model_dir is None:
+        return
+    target = Path(model_dir).resolve()
+    root = Path(cache_dir).resolve()
+    if target == root or root not in target.parents:
+        return
+    shutil.rmtree(target, ignore_errors=True)
+
+
+def _acceptance_focus_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build a compact pass/fail ledger for Base/Large and DA3 model variants."""
+
+    accepted: list[dict[str, Any]] = []
+    for platform in sorted({row["platform"] for row in rows}):
+        models = sorted(
+            {
+                row["model"]
+                for row in rows
+                if row["platform"] == platform and _is_acceptance_focus_model(str(row["model"]))
+            }
+        )
+        for model in models:
+            model_rows = {
+                row["precision"]: row
+                for row in rows
+                if row["platform"] == platform and row["model"] == model
+            }
+            fp16 = model_rows.get("fp16") or {}
+            accelerated = [
+                row
+                for precision, row in model_rows.items()
+                if precision in QUANTIZED and row.get("status") != "unsupported"
+            ]
+            exposed_rows = [row for row in model_rows.values() if row.get("precision") is not None]
+            supported_ok = bool(fp16) and fp16.get("status") == "ok" and bool(accelerated)
+            all_exposed_ok = supported_ok and all(
+                row.get("status") == "ok" for row in exposed_rows if row.get("status") != "unsupported"
+            )
+            accepted.append(
+                {
+                    "platform": platform,
+                    "model": model,
+                    "fp16": fp16.get("status"),
+                    "int8": (model_rows.get("int8") or {}).get("status"),
+                    "fp8": (model_rows.get("fp8") or {}).get("status"),
+                    "int4": (model_rows.get("int4") or {}).get("status"),
+                    "mxfp4": (model_rows.get("mxfp4") or {}).get("status"),
+                    "accelerated_passed": all_exposed_ok,
+                }
+            )
+    return accepted
 
 
 def slug(value: str) -> str:
@@ -262,6 +335,27 @@ def _find_artifacts(spec: Any, args: argparse.Namespace, platform: str, long_edg
 def _ensure_artifacts(spec: Any, args: argparse.Namespace, platform: str, long_edge: int):
     root, paths = _find_artifacts(spec, args, platform, long_edge)
     if root is not None:
+        requested_modes = {item.strip() for item in args.precisions.split(",") if item.strip()}
+        if platform == "amd" and requested_modes & QUANTIZED and not paths.onnx_fp32_path.is_file():
+            from stereo_runtime.model_artifacts import prepare_model_artifacts
+
+            height, width = requested_size(long_edge)
+            try:
+                prepared = prepare_model_artifacts(
+                    spec.name,
+                    cache_dir=root,
+                    model_dir=paths.model_dir,
+                    export_height=height,
+                    export_width=width,
+                    onnx_dtype="fp32",
+                    local_files_only=True,
+                    download_if_missing=False,
+                    export_onnx_if_missing=True,
+                    artifact_backend="onnx",
+                )
+            except Exception as exc:  # noqa: BLE001 - record a resumable model failure
+                return None, None, f"{type(exc).__name__}: {exc}"
+            return root, prepared.paths, None
         return root, paths, None
     if not args.download:
         return None, None, "no local ONNX/engine artifact and --download was not requested"
@@ -275,7 +369,10 @@ def _ensure_artifacts(spec: Any, args: argparse.Namespace, platform: str, long_e
             cache_dir=download_root,
             export_height=height,
             export_width=width,
-            onnx_dtype="fp16",
+            # Quantized AMD paths require an actual FP32 graph.  Keep one
+            # canonical FP32 source so INT8/FP8/INT4 calibration cannot
+            # accidentally feed float32 tensors into an FP16 ONNX graph.
+            onnx_dtype="fp32",
             local_files_only=False,
             download_if_missing=True,
             export_onnx_if_missing=True,
@@ -789,6 +886,8 @@ def run_platform(args: argparse.Namespace) -> int:
             else "failed"
         )
         _write_state(state_path, state)
+        if args.cleanup_model_artifacts:
+            _cleanup_model_artifacts(paths, Path(args.cache_dir))
     state["run_status"] = "complete" if all(
         run.get("status") in {"ok", "failed", "unavailable"} for run in state["runs"].values()
     ) else "partial"
@@ -839,6 +938,8 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
                     "boundary_f1": None,
                     "quality_pass": None,
                     "precision_label_pass": None,
+                    "gpu_only": None,
+                    "cpu_fallback_rejected": None,
                 }
             )
             continue
@@ -868,6 +969,8 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
                 "boundary_f1": min((q.get("boundary_f1", 0.0) for q in run.get("quality", [])), default=None),
                 "quality_pass": run.get("quality_gate_pass"),
                 "precision_label_pass": run.get("precision_label_pass"),
+                "gpu_only": (run.get("provider") or {}).get("gpu_only"),
+                "cpu_fallback_rejected": (run.get("provider") or {}).get("cpu_fallback_rejected"),
             }
             rows.append(row)
     return rows
@@ -944,8 +1047,14 @@ def merge_reports(args: argparse.Namespace) -> int:
         for row in _flatten(state):
             row["platform"] = state["_platform"]
             rows.append(row)
+    acceptance_focus = _acceptance_focus_rows(rows)
     (out_dir / "results.json").write_text(
-        json.dumps({"states": states, "rows": rows}, indent=2, ensure_ascii=False) + "\n",
+        json.dumps(
+            {"states": states, "rows": rows, "acceptance_focus": acceptance_focus},
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
         encoding="utf-8",
     )
     fields = list(rows[0]) if rows else ["model", "platform"]
@@ -982,6 +1091,11 @@ def merge_reports(args: argparse.Namespace) -> int:
         or (row.get("zero_count") or 0) > 0
     ]
     fallback_rows = [row for row in rows if row.get("error") and "fallback" in str(row["error"]).casefold()]
+    gpu_only_failures = [
+        row
+        for row in rows
+        if row.get("status") in {"ok", "quality_failed"} and row.get("gpu_only") is not True
+    ]
     quality_failed_rows = [row for row in rows if row.get("status") == "quality_failed"]
     unsupported_rows = [row for row in rows if row.get("status") == "unsupported"]
     complete = all(
@@ -1008,8 +1122,13 @@ def merge_reports(args: argparse.Namespace) -> int:
         f"- Evaluated rows: {len(rows)} (quantized rows: {len(quantized_rows)})",
         f"- Rows with NaN/Inf/zero failures: {len(invalid_rows)}",
         f"- Rows with explicit fallback errors: {len(fallback_rows)}",
+        f"- Deployed rows rejecting GPU-only inference: {len(gpu_only_failures)}",
         f"- Unsupported requested rows: {len(unsupported_rows)}",
         f"- Rows with quality-gate failures: {len(quality_failed_rows)}",
+        (
+            f"- Base/Large, DA3, Video-Depth, and Metric acceptance models passed: "
+            f"{sum(1 for item in acceptance_focus if item['accelerated_passed'])}/{len(acceptance_focus)}"
+        ),
         "- Quality gate: Spearman >= 0.90 and normalized MAE <= 0.10 against FP16.",
         "- Benchmark protocol: "
         + "; ".join(
@@ -1074,6 +1193,26 @@ def merge_reports(args: argparse.Namespace) -> int:
     lines.extend(
         [
             "",
+            "## Base/Large, DA3, Video-Depth, and Metric acceptance",
+            "",
+            (
+                "A model passes this ledger only when FP16 and every exposed accelerated mode "
+                "report `ok`; unsupported formats remain visible and do not count as a pass."
+            ),
+            "",
+            "| Platform | Model | FP16 | INT8 | FP8 | INT4 | MXFP4 | Accelerated pass |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+    )
+    for item in acceptance_focus:
+        lines.append(
+            f"| {item['platform']} | {item['model']} | {item['fp16'] or 'n/a'} | "
+            f"{item['int8'] or 'n/a'} | {item['fp8'] or 'n/a'} | {item['int4'] or 'n/a'} | "
+            f"{item['mxfp4'] or 'n/a'} | {'yes' if item['accelerated_passed'] else 'no'} |"
+        )
+    lines.extend(
+        [
+            "",
             "## Performance and validity",
             "",
             "| Platform | Model | Precision | Status | FPS | FP16 FPS ratio | Mean ms | Median ms | P90 ms | P95 ms | P99 ms | Build/load ms | Peak VRAM MB | Spearman | NMAE | RMSE | Boundary F1 | NaN/Inf | Zeros |",
@@ -1092,9 +1231,10 @@ def merge_reports(args: argparse.Namespace) -> int:
             f"{_fmt(row.get('spearman'))} | {_fmt(row.get('normalized_mae'))} | {_fmt(row.get('normalized_rmse'))} | "
             f"{_fmt(row.get('boundary_f1'))} | {row.get('nonfinite_count')} | {row.get('zero_count')} |"
         )
-    if invalid_rows or fallback_rows or quality_failed_rows or unsupported_rows:
+    if invalid_rows or fallback_rows or gpu_only_failures or quality_failed_rows or unsupported_rows:
         lines.extend(["", "## Fail-closed findings", ""])
         reported = invalid_rows + [row for row in fallback_rows if row not in invalid_rows]
+        reported += [row for row in gpu_only_failures if row not in reported]
         reported += [row for row in quality_failed_rows if row not in reported]
         reported += [row for row in unsupported_rows if row not in reported]
         for row in reported:
@@ -1118,6 +1258,7 @@ def merge_reports(args: argparse.Namespace) -> int:
             "- Raw resumable state: `state-<platform>.json`.",
             "- Machine-readable results: `results.json` and `results.csv`.",
             "- NVIDIA INT8 uses symmetric Conv-only Q/DQ quantization; attention and normalization remain floating point.",
+            "- Deployment inference is GPU-only; CPU provider/output paths are rejected and are not benchmark passes.",
             (
                 "- AMD INT4 and MXFP4 are weight-only MIGraphX storage formats. Activations and attention remain "
                 "floating point; they are not reported as native INT4/FP4 tensor-core compute."
@@ -1163,6 +1304,7 @@ def main() -> int:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--force-rebuild", action="store_true")
+    parser.add_argument("--cleanup-model-artifacts", action="store_true")
     parser.add_argument("--merge", action="store_true")
     parser.add_argument("--doctor", action="store_true")
     args = parser.parse_args()

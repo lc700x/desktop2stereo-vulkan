@@ -18,6 +18,7 @@ from stereo_runtime.depth_quantization import (
     validation_report,
 )
 from stereo_runtime.migraphx_quantization import (
+    _tensorrt_int8_nodes,
     onnx_source_is_float32,
     quantize_onnx_int8_for_migraphx,
     quantize_onnx_int8_qdq,
@@ -136,6 +137,25 @@ def test_precision_fallback_switches_after_bad_quantized_quality():
     assert "INT8 self-validation failed" in provider.info.fallback_reason
 
 
+def test_float32_source_detection_rejects_half_precision_graph_io(tmp_path):
+    import pytest
+
+    onnx = pytest.importorskip("onnx")
+
+    from onnx import TensorProto, helper
+
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["input"], ["output"])],
+        "half_io",
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT16, [1, 3, 8, 8])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 3, 8, 8])],
+    )
+    source = tmp_path / "half_io.onnx"
+    onnx.save(helper.make_model(graph), source)
+
+    assert onnx_source_is_float32(source) is False
+
+
 def test_migraphx_int8_quantization_uses_qlinear_conv_and_preserves_float_interface(tmp_path):
     import pytest
 
@@ -221,6 +241,54 @@ def test_tensorrt_int8_quantization_uses_conservative_qdq_conv_graph(tmp_path):
     assert conv.input[2] in initializers
     assert initializers[conv.input[2]].data_type == TensorProto.FLOAT
     assert quantized.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT
+
+
+def test_tensorrt_int8_for_flashdepth_keeps_depth_head_floating_point():
+    import pytest
+
+    pytest.importorskip("onnx")
+
+    from onnx import helper
+
+    conv_names = [
+        "/patch_embed/proj/Conv",
+        "/depth_head/projects.0/Conv",
+        "/depth_head/refinenet1/out_conv/Conv",
+        "/output_conv1/Conv",
+        "/output_conv2/output_conv2.0/Conv",
+    ]
+    nodes = [
+        helper.make_node("Conv", ["input", "weight"], [f"output_{index}"], name=name)
+        for index, name in enumerate(conv_names)
+    ]
+    model = helper.make_model(helper.make_graph(nodes, "flashdepth_scope", [], []))
+
+    assert _tensorrt_int8_nodes(model) == ["/patch_embed/proj/Conv"]
+
+
+def test_tensorrt_int8_for_da3_keeps_refiner_and_output_conv_floating_point():
+    import pytest
+
+    pytest.importorskip("onnx")
+
+    from onnx import helper
+
+    conv_names = [
+        "/backbone/patch_embed/proj/Conv",
+        "/backbone/blocks.0/mlp/fc1/Conv",
+        "/depth_head/refinenet4/resConfUnit2/conv1/Conv",
+        "/output_conv1/Conv",
+    ]
+    nodes = [
+        helper.make_node("Conv", ["input", "weight"], [f"output_{index}"], name=name)
+        for index, name in enumerate(conv_names)
+    ]
+    model = helper.make_model(helper.make_graph(nodes, "da3_scope", [], []))
+
+    assert _tensorrt_int8_nodes(model) == [
+        "/backbone/patch_embed/proj/Conv",
+        "/backbone/blocks.0/mlp/fc1/Conv",
+    ]
 
 
 def test_int8_artifact_paths_are_distinct():

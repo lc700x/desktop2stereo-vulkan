@@ -142,7 +142,7 @@ def test_model_backend_block_removes_quantized_modes():
     assert {cap.setting for cap in capabilities if cap.available} == {"FP32", "FP16"}
 
 
-def test_tensorrt_int8_validation_failure_hides_mode_for_flashdepth():
+def test_tensorrt_int8_is_available_for_flashdepth_after_scoped_quantization():
     profile = _profile("nvidia", "blackwell", ("fp32", "fp16", "int8", "fp8", "int4"), "sm_120")
     capabilities = precision_capabilities(
         profile,
@@ -152,9 +152,9 @@ def test_tensorrt_int8_validation_failure_hides_mode_for_flashdepth():
         quantization_probe=_quant_probe,
     )
     int8 = next(cap for cap in capabilities if cap.mode == "int8")
-    assert int8.available is False
-    assert int8.source == "model"
-    assert "validation gate" in int8.reason
+    assert int8.available is True
+    assert int8.source == "runtime"
+    assert "available" in int8.reason.casefold()
 
 
 

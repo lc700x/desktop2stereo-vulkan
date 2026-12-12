@@ -55,6 +55,11 @@ def onnx_source_is_float32(path: str | Path) -> bool:
         int(onnx.TensorProto.FLOAT16),
         int(onnx.TensorProto.BFLOAT16),
     }
+    float_type = int(onnx.TensorProto.FLOAT)
+    for value_info in (*model.graph.input, *model.graph.output):
+        elem_type = int(value_info.type.tensor_type.elem_type)
+        if elem_type and elem_type != float_type:
+            return False
     for initializer in model.graph.initializer:
         if int(initializer.data_type) in half_types:
             return False
@@ -177,17 +182,34 @@ def quantize_onnx_int8_qdq(
 
 
 def _tensorrt_int8_nodes(model: Any) -> list[str] | None:
-    """Keep DA3's sensitive depth-head refiner in floating point."""
+    """Select only convolution blocks that tolerate TensorRT INT8.
+
+    Transformer backbones can quantize their patch embedding without changing
+    the final depth topology materially. The DPT depth heads used by FlashDepth
+    are much more sensitive: quantizing the projection, resize, refinenet, and
+    output convolutions compounds activation error into structured block noise.
+    Keep the complete FlashDepth depth head in floating point and limit INT8 to
+    the backbone patch embedding. DA3 keeps its existing refiner/output
+    exclusions.
+    """
 
     convs = [node for node in model.graph.node if node.op_type == "Conv"]
-    is_da3 = any("/backbone/patch_embed/proj/Conv" in node.name for node in convs)
+    names = [node.name for node in convs]
+    is_flashdepth = any("/depth_head/" in name for name in names) and any(
+        "/patch_embed/" in name for name in names
+    )
+    if is_flashdepth:
+        selected = [name for name in names if "/patch_embed/" in name]
+        return selected or None
+
+    is_da3 = any("/backbone/patch_embed/proj/Conv" in name for name in names)
     if not is_da3:
         return None
     selected = [
-        node.name
-        for node in convs
-        if "refinenet" not in node.name.casefold()
-        and "output_conv" not in node.name.casefold()
+        name
+        for name in names
+        if "refinenet" not in name.casefold()
+        and "output_conv" not in name.casefold()
     ]
     return selected or None
 
