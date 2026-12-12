@@ -61,6 +61,41 @@ artifact, and runtime probe all support them. FP4-family modes are native-backen
   status, finite/zero sample counts, and fidelity metrics.
 - Runs are resumable and record failures without silently claiming unsupported precision.
 
+## Fusion and performance diagnosis
+
+The `Distill-Any-Depth-Small` probe shows that quantization did **not** remove the
+main TensorRT MHA/GEMM fusions. TensorRT retained 12 MHA fusions in every mode:
+FP16 had 141 engine layers, FP8 153, INT8 213, INT4 189, and NVFP4 189. The INT8
+regression therefore comes from additional Q/DQ, scale, and conversion kernels at
+batch size 1, not from lost MHA fusion. Disabling MHA Q/DQ did not remove the
+extra kernels and did not recover the frame rate.
+
+For MIGraphX, the compiled program retained 164 code objects and 72 MLIR dot
+operations in FP16 and INT8 (INT4 retained 162 code objects and 72 dot
+operations). The difference is the quantization/conversion instruction count:
+14 for FP16, 78 for INT8, 153 for FP8, and 24 for INT4. The quantized programs
+are larger on disk and use more resident memory on RX 9060 XT, so there is no
+memory-saving exception to expose a slower AMD mode.
+
+Observed probe values (input `294x518`):
+
+| Platform | Mode | Artifact | Fresh load VRAM | FPS | Diagnosis |
+|---|---|---:|---:|---:|---|
+| RTX 5070 Ti | FP16 | 51.0 MB | 180 MB | baseline | reference |
+| RTX 5070 Ti | FP8 | 27.6 MB | 90 MB | +13% | explicit Q/DQ, fusion retained |
+| RTX 5070 Ti | INT4 | 21.0 MB | 148 MB | +35% | smaller engine, fusion retained |
+| RTX 5070 Ti | NVFP4 | 25.9 MB | 148 MB | +14% | native Blackwell FP4 |
+| RTX 5070 Ti | INT8 | 38.6 MB | 178 MB | slower | 213 layers; Q/DQ/scale overhead |
+| RX 9060 XT | FP16 | 113.1 MB | 238 MB | baseline | reference |
+| RX 9060 XT | INT8 | 169.1 MB | 345 MB | +1% | slightly faster, no memory saving |
+| RX 9060 XT | FP8 | 156.9 MB | 305 MB | slower | 153 conversion instructions |
+| RX 9060 XT | INT4 | 179.6 MB | 327 MB | slower | storage/dequant overhead |
+
+The report remains fail-closed: a valid but slower mode may be retained in the
+raw matrix for diagnosis, but it is not exposed by the measured UI capability
+gate. NVFP4 and INT4 are the preferred NVIDIA low-bit modes when their measured
+speed and quality gates pass.
+
 ## AMD fallback validation
 
 On 2026-12-12, `Distill-Any-Depth-Small` at input size `294x518` was validated on an AMD
