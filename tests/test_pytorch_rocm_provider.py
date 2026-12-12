@@ -301,7 +301,7 @@ def test_build_migraphx_graph_uses_fp8_then_saves(monkeypatch, tmp_path, capsys)
 
 
 @pytest.mark.parametrize("precision", ["int8", "fp8", "int4", "mxfp4"])
-def test_quantized_migraphx_lowers_remaining_float_ops_to_fp16(monkeypatch, tmp_path, precision):
+def test_quantized_migraphx_uses_program_level_fp8_then_fp16_fallback(monkeypatch, tmp_path, precision):
     calls = []
 
     class Program:
@@ -322,20 +322,10 @@ def test_quantized_migraphx_lowers_remaining_float_ops_to_fp16(monkeypatch, tmp_
     )
     monkeypatch.setitem(sys.modules, "migraphx", fake_mx)
 
-    def fake_lower_fp16(source, target):
-        calls.append(("lower_fp16", Path(source).name, Path(target).name))
-        Path(target).write_bytes(b"onnx")
-        return Path(target)
-
-    monkeypatch.setattr(
-        "stereo_runtime.migraphx_quantization.lower_onnx_float_ops_to_fp16",
-        fake_lower_fp16,
-    )
-
     if precision == "int8":
         def fake_int8(source, target, *, calibration_data):
             calls.append(("quantize_int8", len(calibration_data)))
-            fake_lower_fp16(target, target)
+            Path(target).write_bytes(b"onnx")
 
         monkeypatch.setattr(
             "stereo_runtime.migraphx_quantization.quantize_onnx_int8_for_migraphx",
@@ -364,13 +354,67 @@ def test_quantized_migraphx_lowers_remaining_float_ops_to_fp16(monkeypatch, tmp_
         force=True,
     )
 
-    if precision == "fp8":
-        assert ("quantize_fp16",) in calls
-        assert not any(call[0] == "lower_fp16" for call in calls if isinstance(call, tuple))
-    else:
-        assert ("quantize_fp16",) not in calls
-        assert any(call[0] == "lower_fp16" for call in calls if isinstance(call, tuple))
+    assert ("autocast_fp8",) in calls
+    assert ("quantize_fp16",) not in calls
+    assert not any(call[0] == "lower_fp16" for call in calls if isinstance(call, tuple))
     assert ("compile", "gpu", False) in calls
+
+
+def test_quantized_migraphx_retries_fp16_when_fp8_fallback_compile_fails(monkeypatch, tmp_path):
+    calls = []
+
+    class Program:
+        def __init__(self):
+            self.fp8 = False
+
+        def compile(self, target, offload_copy=False):
+            calls.append(("compile", self.fp8, target, offload_copy))
+            if self.fp8:
+                raise RuntimeError("FP8 target unsupported")
+
+        def get_parameter_shapes(self):
+            return {"input": object()}
+
+    def parse_onnx(path):
+        calls.append(("parse", Path(path).name))
+        return Program()
+
+    def autocast_fp8(program):
+        calls.append(("autocast_fp8",))
+        program.fp8 = True
+
+    fake_mx = types.SimpleNamespace(
+        parse_onnx=parse_onnx,
+        get_target=lambda name: name,
+        autocast_fp8=autocast_fp8,
+        quantize_fp16=lambda program: calls.append(("quantize_fp16",)),
+        save=lambda program, path: calls.append(("save", program.fp8)),
+    )
+    monkeypatch.setitem(sys.modules, "migraphx", fake_mx)
+
+    def fake_lowbit(mode, source, target):
+        Path(target).write_bytes(b"onnx")
+
+    monkeypatch.setattr(
+        "stereo_runtime.migraphx_lowbit_quantization.prepare_lowbit_onnx",
+        fake_lowbit,
+    )
+
+    onnx_path = tmp_path / "model.onnx"
+    graph_path = tmp_path / "model.mgx"
+    onnx_path.write_bytes(b"onnx")
+
+    migraphx_provider.build_migraphx_graph(
+        onnx_path,
+        graph_path,
+        precision="int4",
+        force=True,
+    )
+
+    assert ("compile", True, "gpu", False) in calls
+    assert ("compile", False, "gpu", False) in calls
+    assert ("quantize_fp16",) in calls
+    assert ("save", False) in calls
 
 
 def test_build_migraphx_graph_explicit_fp16_stays_fp16(monkeypatch, tmp_path):

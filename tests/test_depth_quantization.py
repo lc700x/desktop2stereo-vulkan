@@ -10,6 +10,7 @@ from stereo_runtime.depth_provider import (
     GpuOnlyProvider,
     PrecisionFallbackProvider,
     _normalize_depth_canonical,
+    _preferred_fallback_precision,
 )
 from stereo_runtime.depth_quantization import (
     DepthImageStats,
@@ -18,8 +19,11 @@ from stereo_runtime.depth_quantization import (
     validation_report,
 )
 from stereo_runtime.migraphx_quantization import (
+    _deduplicate_onnx_producers,
     _migraphx_int8_nodes,
     _tensorrt_int8_nodes,
+    _topologically_sort_graph,
+    lower_onnx_float_ops_to_fp16,
     onnx_source_is_float32,
     onnx_source_uses_external_data,
     quantize_onnx_int8_for_migraphx,
@@ -193,6 +197,123 @@ def test_migraphx_int8_quantization_uses_qlinear_conv_and_preserves_float_interf
     assert "QuantizeLinear" in op_types
     assert "DequantizeLinear" in op_types
     assert quantized.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT
+
+
+def test_precision_fallback_ladder_prefers_fp8_on_supported_hardware(monkeypatch):
+    from types import SimpleNamespace
+
+    import stereo_runtime.gpu_capabilities as gpu_capabilities
+
+    monkeypatch.setattr(
+        gpu_capabilities,
+        "detect_gpu_profile",
+        lambda device=None, **kwargs: SimpleNamespace(
+            hardware_precisions=("fp32", "fp16", "fp8", "int8", "int4")
+        ),
+    )
+
+    int4 = DepthProviderConfig(device="cuda", precision="int4")
+    fp8 = DepthProviderConfig(device="cuda", precision="fp8")
+
+    assert _preferred_fallback_precision(int4, torch.device("cuda")) == "fp8"
+    assert _preferred_fallback_precision(fp8, torch.device("cuda")) == "fp16"
+
+
+def test_duplicate_fp16_repair_casts_drop_self_referential_producer():
+    import pytest
+
+    pytest.importorskip("onnx")
+    from onnx import helper
+
+    graph = helper.make_graph(
+        [
+            helper.make_node("Cast", ["input"], ["cast_input"], name="fp16_cast", to=10),
+            helper.make_node("Cast", ["cast_input"], ["cast_input"], name="fp32_repair", to=1),
+            helper.make_node("QuantizeLinear", ["cast_input", "scale"], ["output"]),
+        ],
+        "duplicate_cast_outputs",
+        [helper.make_tensor_value_info("input", 1, [1, 4])],
+        [helper.make_tensor_value_info("output", 3, [1, 4])],
+        [
+            helper.make_tensor("scale", 1, [1], [0.25]),
+            helper.make_tensor("zero", 3, [1], [0]),
+        ],
+    )
+    graph.node[2].input.append("zero")
+    model = helper.make_model(graph)
+
+    assert _deduplicate_onnx_producers(model) == 1
+    producers = [node for node in model.graph.node if "cast_input" in node.output]
+    assert len(producers) == 1
+    assert producers[0].name == "fp16_cast"
+
+
+def test_topological_sort_moves_fp16_cast_producers_before_consumers():
+    import pytest
+
+    pytest.importorskip("onnx")
+    from onnx import helper
+
+    graph = helper.make_graph(
+        [
+            helper.make_node("Mul", ["cast_input", "scale"], ["output"], name="consumer"),
+            helper.make_node("Cast", ["input"], ["cast_input"], name="producer", to=10),
+        ],
+        "unsorted_fp16",
+        [helper.make_tensor_value_info("input", 1, [1, 4])],
+        [helper.make_tensor_value_info("output", 1, [1, 4])],
+        [helper.make_tensor("scale", 1, [1], [1.0])],
+    )
+
+    assert _topologically_sort_graph(graph) == 1
+    assert [node.name for node in graph.node] == ["producer", "consumer"]
+
+
+def test_quantized_graph_lowers_unquantized_float_ops_to_fp16(tmp_path):
+    import pytest
+
+    onnx = pytest.importorskip("onnx")
+
+    from onnx import TensorProto, helper, numpy_helper
+
+    scale = numpy_helper.from_array(torch.tensor(0.25, dtype=torch.float32).numpy(), name="scale")
+    zero = numpy_helper.from_array(torch.tensor(0, dtype=torch.int8).numpy(), name="zero")
+    multiplier = numpy_helper.from_array(torch.tensor([1.5], dtype=torch.float32).numpy(), name="multiplier")
+    graph = helper.make_graph(
+        [
+            helper.make_node("QuantizeLinear", ["input", "scale", "zero"], ["quantized"]),
+            helper.make_node("DequantizeLinear", ["quantized", "scale", "zero"], ["dequantized"]),
+            helper.make_node("Mul", ["dequantized", "multiplier"], ["output"]),
+        ],
+        "mixed_precision_quantized",
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 4])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 4])],
+        [scale, zero, multiplier],
+    )
+    source = tmp_path / "mixed_fp32.onnx"
+    target = tmp_path / "mixed_fp16_fallback.onnx"
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)]), str(source))
+
+    lower_onnx_float_ops_to_fp16(source, target)
+
+    lowered = onnx.load(str(target), load_external_data=False)
+    op_types = {node.op_type for node in lowered.graph.node}
+    assert {"QuantizeLinear", "DequantizeLinear", "Mul"} <= op_types
+    assert lowered.graph.input[0].type.tensor_type.elem_type == TensorProto.FLOAT
+    assert lowered.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT
+    fp16_casts = [
+        node
+        for node in lowered.graph.node
+        if node.op_type == "Cast"
+        and any(attribute.name == "to" and int(attribute.i) == TensorProto.FLOAT16 for attribute in node.attribute)
+    ]
+    assert fp16_casts
+    quantize = next(node for node in lowered.graph.node if node.op_type == "QuantizeLinear")
+    producers = {output: node for node in lowered.graph.node for output in node.output}
+    boundary_cast = producers[quantize.input[0]]
+    scale_type = next(item.data_type for item in lowered.graph.initializer if item.name == quantize.input[1])
+    assert boundary_cast.op_type == "Cast"
+    assert next(int(attribute.i) for attribute in boundary_cast.attribute if attribute.name == "to") == scale_type
 
 
 def test_tensorrt_int8_quantization_uses_conservative_qdq_conv_graph(tmp_path):

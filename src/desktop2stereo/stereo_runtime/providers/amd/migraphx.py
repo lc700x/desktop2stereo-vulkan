@@ -36,6 +36,27 @@ def _migraphx_output_index(name: str) -> int:
     return int(suffix or 0)
 
 
+def _try_migraphx_fp8_fallback(mx: Any, program: Any) -> bool:
+    """Prefer FP8 for non-quantized layers when the runtime supports it.
+
+    The caller keeps an untouched validated program and retries it with FP16
+    if FP8 preparation or compilation fails on an older GPU/runtime.
+    """
+
+    autocast = getattr(mx, "autocast_fp8", None)
+    if autocast is None:
+        return False
+    try:
+        autocast(program)
+        return True
+    except Exception as exc:  # noqa: BLE001 - FP16 is the required fallback
+        print(
+            f"[MIGraphX] FP8 fallback unavailable, using FP16: {type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        return False
+
+
 def is_migraphx_available() -> bool:
     try:
         import migraphx  # noqa: F401
@@ -95,6 +116,7 @@ def build_migraphx_graph(
 
     quantization_source = onnx_path
     temporary_quantized_source: Path | None = None
+    fp8_fallback_program: Any | None = None
     if precision == "int8":
         # MIGraphX's built-in INT8 pass quantizes every Conv and MatMul input
         # in one block. On transformer-style depth models the compounded
@@ -119,16 +141,12 @@ def build_migraphx_graph(
             raise
     elif precision in {"int4", "mxfp4"}:
         from stereo_runtime.migraphx_lowbit_quantization import prepare_lowbit_onnx
-        from stereo_runtime.migraphx_quantization import (
-            lower_onnx_float_ops_to_fp16,
-            remove_onnx_with_external_data,
-        )
+        from stereo_runtime.migraphx_quantization import remove_onnx_with_external_data
 
         quantization_source = graph_path.with_name(f"{graph_path.stem}_{precision}.onnx")
         temporary_quantized_source = quantization_source
         try:
             prepare_lowbit_onnx(precision, onnx_path, quantization_source)
-            lower_onnx_float_ops_to_fp16(quantization_source, quantization_source)
         except Exception:  # noqa: BLE001 - preserve the original quantization failure
             remove_onnx_with_external_data(quantization_source)
             raise
@@ -169,16 +187,42 @@ def build_migraphx_graph(
                 # receives and returns the same float32 buffers as other modes.
                 if hasattr(mx, "autocast_fp8"):
                     mx.autocast_fp8(prog)
-                # FP8 calibration is sensitive to a converted FP16 source.
-                # Lower only the post-quantization program boundary/remaining
-                # float ops; the FP8 quantized operations remain in the graph.
+                # Do not run a full-graph FP16 pass after FP8 quantization: on
+                # transformer depth models it can collapse the output to a
+                # constant. Remaining unsupported ops stay in their safe type.
+        if precision in {"int8", "int4", "mxfp4"}:
+            # Parse the validated quantized graph first, then lower remaining
+            # floating-point operations inside MIGraphX. ONNX-level lowering
+            # breaks parser-sensitive boundaries such as Resize.
+            if hasattr(mx, "autocast_fp8"):
+                with activity_progress(f"Preparing FP8 fallback layers: {graph_path.name}"):
+                    candidate = mx.parse_onnx(str(quantization_source))
+                    if _try_migraphx_fp8_fallback(mx, candidate):
+                        prog = candidate
+                        fp8_fallback_program = candidate
+                    elif hasattr(mx, "quantize_fp16"):
+                        mx.quantize_fp16(prog)
+            elif hasattr(mx, "quantize_fp16"):
+                mx.quantize_fp16(prog)
+        # The public I/O boundary remains float32 for MIGraphX zero-copy
+        # compatibility. FP16 is used only when FP8 is unavailable.
+
+        try:
+            with activity_progress(f"Building MIGraphX graph: {graph_path.name}"):
+                prog.compile(target, offload_copy=False)
+        except Exception as exc:  # noqa: BLE001 - retry the safe FP16 fallback graph
+            if fp8_fallback_program is None:
+                raise
+            print(
+                f"[MIGraphX] FP8 fallback compile failed, rebuilding with FP16: "
+                f"{type(exc).__name__}: {exc}",
+                flush=True,
+            )
+            with activity_progress(f"Building FP16 fallback graph: {graph_path.name}"):
+                prog = mx.parse_onnx(str(quantization_source))
                 if hasattr(mx, "quantize_fp16"):
                     mx.quantize_fp16(prog)
-        # INT8 and weight-only low-bit graphs are lowered at the ONNX level;
-        # do not run a program-wide FP16 pass over their QLinear/QDQ ops.
-
-        with activity_progress(f"Building MIGraphX graph: {graph_path.name}"):
-            prog.compile(target, offload_copy=False)
+                prog.compile(target, offload_copy=False)
         with activity_progress(f"Saving MIGraphX graph: {graph_path.name}"):
             mx.save(prog, str(graph_path))
     finally:

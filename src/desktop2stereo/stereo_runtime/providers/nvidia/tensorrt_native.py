@@ -777,6 +777,21 @@ def build_native_tensorrt_engine(
             calibration_data=calibration_data or (),
         )
 
+    if precision in {"int8", "fp8", "int4", "nvfp4", "mxfp4"}:
+        from stereo_runtime.migraphx_quantization import lower_onnx_float_ops_to_fp16
+
+        if quantization_source == onnx_path:
+            quantization_source = engine_path.with_name(
+                f"{engine_path.stem}_{precision}_mixed_fp16.onnx"
+            )
+            source_for_lowering = onnx_path
+        else:
+            source_for_lowering = quantization_source
+        with activity_progress(
+            f"Lowering {precision.upper()} fallback layers to FP16: {quantization_source.name}"
+        ):
+            lower_onnx_float_ops_to_fp16(source_for_lowering, quantization_source)
+
     try:
         with activity_progress(f"Parsing ONNX for TensorRT: {quantization_source.name}"):
             parsed = _parse_tensorrt_onnx(parser, quantization_source)
@@ -805,8 +820,10 @@ def build_native_tensorrt_engine(
         config.set_flag(trt.BuilderFlag.FP16)
     elif precision == "int8":
         config.set_flag(trt.BuilderFlag.INT8)
-        # Keep non-INT8 layers on a fast, lower-precision path while INT8 is
-        # limited to eligible convolution and matrix-multiply operations.
+        # Mixed-precision ladder for non-INT8 layers: FP8 where the GPU
+        # supports it, otherwise FP16. The builder ignores unavailable tactics.
+        if hasattr(trt.BuilderFlag, "FP8"):
+            config.set_flag(trt.BuilderFlag.FP8)
         config.set_flag(trt.BuilderFlag.FP16)
         if hasattr(trt.QuantizationFlag, "CALIBRATE_BEFORE_FUSION"):
             config.set_quantization_flag(trt.QuantizationFlag.CALIBRATE_BEFORE_FUSION)
@@ -814,11 +831,15 @@ def build_native_tensorrt_engine(
         if not hasattr(trt.BuilderFlag, "FP4"):
             raise RuntimeError("This TensorRT build does not expose BuilderFlag.FP4")
         config.set_flag(trt.BuilderFlag.FP4)
+        if hasattr(trt.BuilderFlag, "FP8"):
+            config.set_flag(trt.BuilderFlag.FP8)
         config.set_flag(trt.BuilderFlag.FP16)
     elif precision == "int4":
         if not hasattr(trt.BuilderFlag, "INT4"):
             raise RuntimeError("This TensorRT build does not expose BuilderFlag.INT4")
         config.set_flag(trt.BuilderFlag.INT4)
+        if hasattr(trt.BuilderFlag, "FP8"):
+            config.set_flag(trt.BuilderFlag.FP8)
         config.set_flag(trt.BuilderFlag.FP16)
     else:
         config.set_flag(trt.BuilderFlag.TF32)

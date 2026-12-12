@@ -41,8 +41,28 @@ artifact, and runtime probe all support them. FP4-family modes are native-backen
 - The speed-validity gate requires measured `INT4 > INT8 > FP8 > FP16` for models where all
   four modes are exposed. Mixed-precision graphs are allowed, but host CPU inference and
   FP32 substitution are not accepted as accelerated results.
-- AMD low-bit builds lower non-quantized float nodes to FP16 at the ONNX level while preserving
-  QLinear/QDQ operators; TensorRT uses FP16 as the fallback precision for non-quantized layers.
+- Non-quantized layers use a stepped fallback: primary low-bit kernels first, FP8 next when the
+  GPU/runtime supports it, then FP16. Full FP32 is retained only for the diagnostic FP32 mode.
+- AMD parses the validated QLinear/QDQ/FP4 graph first and applies a program-level FP8
+  autocast when available. A full-graph FP16 pass is used only when FP8 is unavailable because
+  it can collapse transformer depth outputs to a constant; FP8 compilation failure also retries
+  the validated graph with FP16. TensorRT enables FP8 and FP16 together for accelerated modes
+  so FP8-capable hardware can select FP8 tactics before FP16.
 - Reports include depth maps, FPS, latency percentiles, peak VRAM, artifact size, GPU-only
   status, finite/zero sample counts, and fidelity metrics.
 - Runs are resumable and record failures without silently claiming unsupported precision.
+
+## AMD fallback validation
+
+On 2026-12-12, `Distill-Any-Depth-Small` at input size `294x518` was validated on an AMD
+Radeon RX 9060 XT (`gfx1200`, RDNA 4):
+
+| Mode | FPS | Mean latency | NaN/Inf | Zeros | Quality gate |
+|---|---:|---:|---:|---:|---|
+| FP16 | 126.01 | 7.94 ms | 0 | 0 | baseline |
+| INT8 + FP8 fallback | 129.24 | 7.74 ms | 0 | 0 | pass |
+
+An isolated comparison showed that INT8 with FP8-only fallback produced a valid depth map,
+while applying a full-graph FP16 pass afterward collapsed every sample to a constant. The
+runtime therefore keeps FP8 fallback separate from FP16 and uses FP16 only when FP8 is
+unavailable or fails to compile.

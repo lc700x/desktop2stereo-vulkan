@@ -104,32 +104,316 @@ def save_onnx_model(model: Any, target: str | Path) -> None:
 
 _FP16_QUANTIZED_OP_BLOCK_LIST = [
     "QLinearConv",
+    "QLinearMatMul",
+    "QLinearAdd",
+    "QLinearMul",
+    "QLinearAveragePool",
+    "QLinearGlobalAveragePool",
+    "QLinearLeakyRelu",
+    "QLinearSigmoid",
     "QuantizeLinear",
     "DequantizeLinear",
     "DynamicQuantizeLinear",
     "MatMulInteger",
     "ConvInteger",
+    "DynamicScale",
+    "GatherBlockQuantized",
+    "MatMulNBits",
+    # MIGraphX parses Resize scales/sizes as FP32 metadata even when the data
+    # path is FP16. Keep the operator boundary typed correctly; its output is
+    # cast back by the surrounding lowered graph.
+    "Resize",
 ]
+
+
+def _repair_quantized_boundary_types(model: Any) -> int:
+    """Keep QuantizeLinear input and scale types aligned after FP16 lowering.
+
+    ORT's converter can make an upstream tensor FP16 while leaving the
+    QuantizeLinear scale FP32. ONNX Runtime accepts the mismatch in some paths,
+    but MIGraphX correctly rejects it, and changing QLinearConv scales to FP16
+    is not supported either. Insert a tiny cast at the quantization boundary so
+    the surrounding graph can remain FP16 without changing quantized kernels.
+    """
+
+    import onnx
+    from onnx import helper
+
+    initializers = {initializer.name: initializer for initializer in model.graph.initializer}
+    producers = {output: node for node in model.graph.node for output in node.output if output}
+    value_types = {
+        value.name: int(value.type.tensor_type.elem_type)
+        for value in (*model.graph.input, *model.graph.output, *model.graph.value_info)
+        if value.name and int(value.type.tensor_type.elem_type)
+    }
+    value_types.update(
+        {name: int(initializer.data_type) for name, initializer in initializers.items()}
+    )
+    names = set(value_types).union(producers)
+
+    def unique(base: str) -> str:
+        candidate = base
+        index = 1
+        while candidate in names:
+            candidate = f"{base}_{index}"
+            index += 1
+        names.add(candidate)
+        return candidate
+
+    def source_type(name: str) -> int | None:
+        # Shape value_info can be stale after the ORT rewrite. A previous Cast
+        # is the authoritative producer type at this stage.
+        producer = producers.get(name)
+        if producer is not None and producer.op_type == "Cast":
+            return next(
+                (int(attribute.i) for attribute in producer.attribute if attribute.name == "to"),
+                None,
+            )
+        return value_types.get(name)
+
+    consumers: dict[str, list[Any]] = {}
+    for consumer in model.graph.node:
+        for input_name in consumer.input:
+            if input_name:
+                consumers.setdefault(input_name, []).append(consumer)
+
+    repaired = 0
+    nodes = []
+    for node in model.graph.node:
+        target_type = None
+        boundary_name = None
+        if node.op_type == "Resize" and node.input and node.input[0]:
+            # MIGraphX parses Resize data in FP32 and lowers it later. If the
+            # converter left a single-consumer FP16 Cast here, retarget that
+            # Cast instead of creating a nested FP32 Cast that MIGraphX cannot
+            # disambiguate.
+            producer = producers.get(node.input[0])
+            if (
+                producer is not None
+                and producer.op_type == "Cast"
+                and consumers.get(producer.output[0]) == [node]
+            ):
+                for attribute in producer.attribute:
+                    if attribute.name == "to":
+                        attribute.i = int(onnx.TensorProto.FLOAT)
+            else:
+                target_type = int(onnx.TensorProto.FLOAT)
+                boundary_name = "resize"
+        elif node.op_type == "QuantizeLinear" and len(node.input) >= 2:
+            scale = initializers.get(node.input[1])
+            target_type = int(scale.data_type) if scale is not None else value_types.get(node.input[1])
+            boundary_name = "quant"
+        if (
+            target_type in {
+                int(onnx.TensorProto.FLOAT),
+                int(onnx.TensorProto.FLOAT16),
+                int(onnx.TensorProto.BFLOAT16),
+            }
+            and source_type(node.input[0]) != target_type
+        ):
+            cast_output = unique(f"{node.input[0]}__d2s_{boundary_name}_boundary")
+            nodes.append(
+                helper.make_node(
+                    "Cast",
+                    [node.input[0]],
+                    [cast_output],
+                    name=f"{node.name or node.output[0]}__d2s_{boundary_name}_boundary_cast",
+                    to=target_type,
+                )
+            )
+            node.input[0] = cast_output
+            repaired += 1
+        nodes.append(node)
+    if repaired:
+        del model.graph.node[:]
+        model.graph.node.extend(nodes)
+    return repaired
+
+
+def _deduplicate_onnx_producers(model: Any) -> int:
+    """Remove duplicate Cast producers emitted by ORT's FP16 rewrite.
+
+    ORT can append a type-repair Cast without renaming its output, leaving two
+    nodes that produce the same tensor. The repair Cast can even consume its
+    own output, creating a self-cycle. Remove self-referential duplicates and
+    retain the last valid producer before adding our uniquely named boundary
+    Cast.
+    """
+
+    nodes = list(model.graph.node)
+    producers: dict[str, list[int]] = {}
+    for index, node in enumerate(nodes):
+        for output in node.output:
+            if output:
+                producers.setdefault(output, []).append(index)
+
+    duplicate_outputs = {name for name, indices in producers.items() if len(indices) > 1}
+    if not duplicate_outputs:
+        return 0
+
+    preferred_producer = {}
+    for name in duplicate_outputs:
+        candidates = producers[name]
+        preferred_producer[name] = next(
+            (index for index in reversed(candidates) if name not in nodes[index].input),
+            candidates[-1],
+        )
+
+    remove: set[int] = set()
+    for name in duplicate_outputs:
+        for index in producers[name]:
+            if index == preferred_producer[name]:
+                continue
+            node = nodes[index]
+            outputs = [output for output in node.output if output]
+            if outputs and all(
+                output in preferred_producer and preferred_producer[output] != index
+                for output in outputs
+            ):
+                remove.add(index)
+    if not remove:
+        return 0
+
+    kept_nodes = [node for index, node in enumerate(nodes) if index not in remove]
+    del model.graph.node[:]
+    model.graph.node.extend(kept_nodes)
+
+    seen_value_info = set()
+    kept_value_info = []
+    for value_info in model.graph.value_info:
+        if value_info.name in duplicate_outputs or value_info.name in seen_value_info:
+            continue
+        seen_value_info.add(value_info.name)
+        kept_value_info.append(value_info)
+    del model.graph.value_info[:]
+    model.graph.value_info.extend(kept_value_info)
+    return len(remove)
+
+
+def _normalize_cast_value_info(model: Any) -> int:
+    """Make Cast output element types explicit for MIGraphX shape inference."""
+
+    from onnx import helper
+
+    existing = {value.name: value for value in model.graph.value_info if value.name}
+    changed = 0
+    for node in model.graph.node:
+        if node.op_type != "Cast" or not node.output:
+            continue
+        target_type = next(
+            (int(attribute.i) for attribute in node.attribute if attribute.name == "to"),
+            None,
+        )
+        if target_type is None:
+            continue
+        output = node.output[0]
+        value_info = existing.get(output)
+        if value_info is not None:
+            if int(value_info.type.tensor_type.elem_type) != target_type:
+                value_info.type.tensor_type.elem_type = target_type
+                changed += 1
+            continue
+        shape = None
+        source_info = existing.get(node.input[0])
+        if source_info is not None and source_info.type.tensor_type.HasField("shape"):
+            shape = [
+                int(dim.dim_value) if dim.HasField("dim_value") else dim.dim_param
+                for dim in source_info.type.tensor_type.shape.dim
+            ]
+        value_info = helper.make_tensor_value_info(output, target_type, shape)
+        model.graph.value_info.append(value_info)
+        existing[output] = value_info
+        changed += 1
+
+    seen = set()
+    deduplicated = []
+    for value_info in model.graph.value_info:
+        if value_info.name in seen:
+            continue
+        seen.add(value_info.name)
+        deduplicated.append(value_info)
+    if len(deduplicated) != len(model.graph.value_info):
+        del model.graph.value_info[:]
+        model.graph.value_info.extend(deduplicated)
+        changed += 1
+    return changed
+
+
+def _topologically_sort_graph(graph: Any) -> int:
+    """Sort ONNX nodes after precision rewriting.
+
+    ONNX Runtime's FP16 converter can append casts and leave consumers before
+    their producers. ONNX permits the unsorted data structure, but MIGraphX's
+    parser rejects it even after its internal sort attempt.
+    """
+
+    remaining = list(graph.node)
+    available = {
+        value.name
+        for value in (*graph.input, *graph.initializer)
+        if value.name
+    }
+    ordered = []
+    while remaining:
+        pending = []
+        progressed = False
+        for node in remaining:
+            if all(not name or name in available for name in node.input):
+                ordered.append(node)
+                available.update(name for name in node.output if name)
+                progressed = True
+            else:
+                pending.append(node)
+        if not progressed:
+            unresolved = [node.name or node.op_type for node in pending[:8]]
+            raise QuantizationUnavailableError(
+                "Unable to topologically sort the FP16 ONNX graph; "
+                f"unresolved nodes: {unresolved}"
+            )
+        remaining = pending
+    changed = any(before is not after for before, after in zip(graph.node, ordered))
+    if changed:
+        del graph.node[:]
+        graph.node.extend(ordered)
+    return int(changed)
 
 
 def lower_onnx_float_ops_to_fp16(
     source_onnx: str | Path,
     output_onnx: str | Path,
 ) -> Path:
-    """Lower remaining float compute to FP16 while preserving quantized ops."""
+    """Lower non-quantized float compute to FP16.
+
+    Quantized operators and their scale/zero-point inputs keep their original
+    types. The public I/O boundary also stays unchanged so the provider can
+    continue accepting the same GPU tensor layout. Unsupported operators fall
+    back to FP16 instead of silently remaining in FP32.
+    """
 
     import onnx
     from onnxruntime.transformers import float16
 
     source = Path(source_onnx)
     target = Path(output_onnx)
+    model = onnx.load(str(source))
     block_list = set(float16.DEFAULT_OP_BLOCK_LIST).union(_FP16_QUANTIZED_OP_BLOCK_LIST)
+    node_block_list = [
+        node.name
+        for node in model.graph.node
+        if node.name and node.op_type in block_list
+    ]
     converted = float16.convert_float_to_float16(
-        onnx.load(str(source)),
+        model,
         keep_io_types=True,
         disable_shape_infer=False,
         op_block_list=sorted(block_list),
+        node_block_list=node_block_list,
     )
+    _deduplicate_onnx_producers(converted)
+    _repair_quantized_boundary_types(converted)
+    _deduplicate_onnx_producers(converted)
+    _normalize_cast_value_info(converted)
+    _topologically_sort_graph(converted.graph)
     save_onnx_model(converted, target)
     return target
 
