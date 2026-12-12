@@ -65,6 +65,20 @@ def test_quality_gate_accepts_close_ranking_and_rejects_large_error():
     assert bad_comparison.quality_pass is False
 
 
+def test_depth_noise_gate_rejects_grainy_map_but_keeps_smooth_scale_shift():
+    torch.manual_seed(0)
+    reference = torch.linspace(0.05, 0.95, 32 * 64).reshape(1, 1, 32, 64)
+    smooth = reference * 1.08 + 0.01
+    noisy = reference + torch.randn_like(reference) * 0.08
+
+    smooth_comparison = compare_depth_maps(reference, smooth)
+    noisy_comparison = compare_depth_maps(reference, noisy)
+
+    assert smooth_comparison.quality_pass is True
+    assert noisy_comparison.quality_pass is False
+    assert noisy_comparison.detail_noise_ratio > smooth_comparison.detail_noise_ratio
+
+
 def test_validation_requires_valid_depth_quality_and_any_fps_gain():
     stats = DepthImageStats(True, 0, 0, 0.01, 1.0, 0.5)
     reference = torch.linspace(0.01, 1.0, 128).reshape(1, 1, 8, 16)
@@ -202,7 +216,7 @@ def test_migraphx_int8_quantization_uses_qlinear_conv_and_preserves_float_interf
 def test_precision_fallback_ladder_prefers_fp8_on_supported_hardware(monkeypatch):
     from types import SimpleNamespace
 
-    import stereo_runtime.gpu_capabilities as gpu_capabilities
+    from stereo_runtime import gpu_capabilities
 
     monkeypatch.setattr(
         gpu_capabilities,

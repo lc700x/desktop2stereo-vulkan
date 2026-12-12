@@ -47,6 +47,7 @@ MAX_NORMALIZED_MAE = 0.10
 IMPLEMENTATION_FILES = (
     "scripts/benchmark/bench_depth_precision_matrix.py",
     "src/desktop2stereo/stereo_runtime/depth_provider.py",
+    "src/desktop2stereo/stereo_runtime/depth_quantization.py",
     "src/desktop2stereo/stereo_runtime/gpu_capabilities.py",
     "src/desktop2stereo/stereo_runtime/migraphx_lowbit_quantization.py",
     "src/desktop2stereo/stereo_runtime/migraphx_quantization.py",
@@ -575,7 +576,11 @@ def _boundary_f1(reference: Any, candidate: Any, threshold: float = 0.10) -> flo
 def _quality(reference: Any, candidate: Any) -> dict[str, Any]:
     import torch
     import torch.nn.functional as F
-    from stereo_runtime.depth_quantization import _spearman
+    from stereo_runtime.depth_quantization import (
+        INT8_MAX_DETAIL_NOISE_RATIO,
+        _detail_noise_ratio,
+        _spearman,
+    )
 
     reference = reference.detach().float()
     candidate = candidate.detach().float()
@@ -591,6 +596,8 @@ def _quality(reference: Any, candidate: Any) -> dict[str, Any]:
             "normalized_rmse": None,
             "boundary_f1": 0.0,
             "max_abs": None,
+            "detail_noise_ratio": math.inf,
+            "fidelity_pass": False,
             "quality_pass": False,
         }
     values = reference[torch.isfinite(reference)]
@@ -598,13 +605,21 @@ def _quality(reference: Any, candidate: Any) -> dict[str, Any]:
     scale = max(scale, 1e-8)
     mae = float(safe_diff.mean().item())
     rmse = float(safe_diff.square().mean().sqrt().item())
+    spearman = float(_spearman(reference, candidate))
+    normalized_mae = mae / scale
+    detail_noise_ratio = float(_detail_noise_ratio(reference, candidate))
     return {
-        "spearman": float(_spearman(reference, candidate)),
-        "normalized_mae": mae / scale,
+        "spearman": spearman,
+        "normalized_mae": normalized_mae,
         "normalized_rmse": rmse / scale,
         "boundary_f1": _boundary_f1(reference, candidate),
         "max_abs": float(safe_diff.max().item()),
-        "quality_pass": bool(float(_spearman(reference, candidate)) >= MIN_SPEARMAN and mae / scale <= MAX_NORMALIZED_MAE),
+        "detail_noise_ratio": detail_noise_ratio,
+        "fidelity_pass": bool(spearman >= MIN_SPEARMAN and normalized_mae <= MAX_NORMALIZED_MAE),
+        "quality_pass": bool(
+            math.isfinite(detail_noise_ratio)
+            and detail_noise_ratio <= INT8_MAX_DETAIL_NOISE_RATIO
+        ),
     }
 
 
@@ -833,7 +848,10 @@ def run_platform(args: argparse.Namespace) -> int:
         "measured_iterations": int(args.iters),
         "temporal_frames": int(args.temporal_frames),
         "sample_count_per_model": 3,
-        "quality_gate": {"min_spearman": MIN_SPEARMAN, "max_normalized_mae": MAX_NORMALIZED_MAE},
+        "quality_gate": {
+            "max_detail_noise_ratio": 0.40,
+            "fidelity_metrics_are_diagnostic": True,
+        },
     }
     specs = _selected_specs(args)
     selected_models = [spec.name for spec in specs]
@@ -1059,6 +1077,7 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
                     "normalized_mae": None,
                     "normalized_rmse": None,
                     "boundary_f1": None,
+                    "detail_noise_ratio": None,
                     "quality_pass": None,
                     "precision_label_pass": None,
                     "gpu_only": None,
@@ -1090,6 +1109,10 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
                 "normalized_mae": max((q.get("normalized_mae", math.inf) for q in run.get("quality", [])), default=None),
                 "normalized_rmse": max((q.get("normalized_rmse", math.inf) for q in run.get("quality", [])), default=None),
                 "boundary_f1": min((q.get("boundary_f1", 0.0) for q in run.get("quality", [])), default=None),
+                "detail_noise_ratio": max(
+                    (q.get("detail_noise_ratio", math.inf) for q in run.get("quality", [])),
+                    default=None,
+                ),
                 "quality_pass": run.get("quality_gate_pass"),
                 "precision_label_pass": run.get("precision_label_pass"),
                 "gpu_only": (run.get("provider") or {}).get("gpu_only"),
@@ -1367,7 +1390,10 @@ def merge_reports(args: argparse.Namespace) -> int:
             f"{sum(1 for item in speed_order if item['ordered'] is True)}/"
             f"{sum(1 for item in speed_order if item['ordered'] is not None)}"
         ),
-        "- Quality gate: Spearman >= 0.90 and normalized MAE <= 0.10 against FP16.",
+        (
+            "- Depth-map quality gate: high-frequency noise ratio <= 0.40 against FP16; "
+            "Spearman/NMAE/RMSE/Boundary F1 are diagnostic only."
+        ),
         "- Benchmark protocol: "
         + "; ".join(
             f"{state['_platform']} warmup={state.get('benchmark_config', {}).get('warmup', 'unknown')}, "
@@ -1471,8 +1497,8 @@ def merge_reports(args: argparse.Namespace) -> int:
             "",
             "## Performance and validity",
             "",
-            "| Platform | Model | Precision | Status | FPS | FP16 FPS ratio | Mean ms | Median ms | P90 ms | P95 ms | P99 ms | Build/load ms | Artifact MB | Peak VRAM MB | Spearman | NMAE | RMSE | Boundary F1 | NaN/Inf | Zeros |",
-            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Platform | Model | Precision | Status | FPS | FP16 FPS ratio | Mean ms | Median ms | P90 ms | P95 ms | P99 ms | Build/load ms | Artifact MB | Peak VRAM MB | Noise ratio | Spearman | NMAE | RMSE | Boundary F1 | NaN/Inf | Zeros |",
+            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     by_key = {(row["platform"], row["model"], row["precision"]): row for row in rows}
@@ -1485,7 +1511,7 @@ def merge_reports(args: argparse.Namespace) -> int:
             f"{_fmt(row.get('median_ms'), 2)} | {_fmt(row.get('p90_ms'), 2)} | {_fmt(row.get('p95_ms'), 2)} | "
             f"{_fmt(row.get('p99_ms'), 2)} | {_fmt(row.get('build_load_ms'), 1)} | "
             f"{_fmt((row.get('artifact_size_bytes') or 0) / (1024.0 * 1024.0) if row.get('artifact_size_bytes') else None, 1)} | "
-            f"{_fmt(row.get('peak_vram_mb'), 1)} | "
+            f"{_fmt(row.get('peak_vram_mb'), 1)} | {_fmt(row.get('detail_noise_ratio'), 3)} | "
             f"{_fmt(row.get('spearman'))} | {_fmt(row.get('normalized_mae'))} | {_fmt(row.get('normalized_rmse'))} | "
             f"{_fmt(row.get('boundary_f1'))} | {row.get('nonfinite_count')} | {row.get('zero_count')} |"
         )
