@@ -19,6 +19,7 @@ int32_t d2s_media_player_set_audio(void *handle, double volume, int32_t muted);
 double d2s_media_player_position(void *handle);
 double d2s_media_player_duration(void *handle);
 int32_t d2s_media_player_status(void *handle);
+const char *d2s_media_player_video_backend(void *handle);
 const char *d2s_media_player_last_error(void *handle);
 void d2s_media_player_destroy(void *handle);
 

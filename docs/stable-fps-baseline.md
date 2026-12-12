@@ -226,3 +226,40 @@ Windows status `0xC0000409` when the harness stopped the runtime. The failure
 reproduces with tool quads disabled and does not occur in the Local Viewer run;
 it is currently treated as an OpenXR Simulator/Filament teardown issue, not a
 media decode fallback or a black-frame failure.
+
+## Media Cadence Ceiling
+
+Media playback no longer inherits the desktop `Target FPS` as a decoder cap.
+`MediaCaptureSource` still discovers the file's native cadence, and the capture
+runner requests frames up to the existing 240 FPS safety ceiling. This lets a
+120 FPS file produce more than a 60 FPS screen-capture target while preserving
+the source timeline.
+
+On macOS, AVPlayer remains the playback and audio clock. Requesting higher-rate
+video frames does not change the player rate, rebase source PTS, or resample
+audio. If the depth/stereo pipeline cannot keep up, the existing wall-clock
+selector drops stale frames instead of slowing playback.
+
+## macOS SDR Media Direct Output
+
+The macOS SDR path now reads BGRA IOSurfaces directly from
+`AVPlayerItemVideoOutput` instead of synchronously advancing a custom
+VideoToolbox reader for every requested frame. HDR remains on the existing
+P010 reader because AVPlayerItemVideoOutput does not expose the required
+10-bit surface.
+
+Measured on an Apple M1 with Distill-Any-Depth-Small at 512, 1080p60 SDR
+H.264, Half-SBS, and 100% render scale:
+
+- Direct AVFoundation frame read: 58.6-59.2 FPS versus 16.4 FPS on the legacy
+  reader without inference;
+- three matched Local Viewer pairs: media content 19.15-19.19 FPS versus
+  ScreenCaptureKit content 17.96-18.18 FPS;
+- media gain: 6.3-6.9%, or 1.0-1.2 unique frames per second;
+- direct and legacy reader frames at the same SDR PTS were byte-identical;
+- player position and source PTS advanced at 1.0x, with the frame PTS tracking
+  the AVPlayer audio clock.
+
+The 4K HDR regression remains on the P010 AVAssetReader/VideoToolbox path and
+produces finite P010 frames as before. No depth model, render scale, SBS
+synthesis setting, shader, or output format is changed by this optimization.

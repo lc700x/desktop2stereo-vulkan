@@ -169,16 +169,17 @@ def resolve_viewer_settings(settings: dict) -> ViewerSettings:
         is_4k = output_resolution >= 2160
     detected_fps = get_fps(window_title, monitor_index)
     media_capture = str(capture_mode or "").strip().casefold() in _MEDIA_CAPTURE_MODES
-    if target_fps < 1 and is_4k and not media_capture:
+    if target_fps < 1 and not media_capture:
         target_fps = detected_fps
-    # File/video input is not tied to the desktop refresh rate. Its native
-    # cadence is discovered by MediaCaptureSource, so give capture a high
-    # auto ceiling and let the media clock select 24/30/60/120 FPS itself.
-    # An explicit Target FPS still caps playback.
+    # File/video input is not tied to the desktop capture target or refresh
+    # rate. MediaCaptureSource discovers the native source cadence, while the
+    # media presentation clock remains authoritative for playback speed and
+    # audio sync. Keep the capture target for screen/window/network modes, but
+    # never let it cap native media frames on their way into the GPU pipeline.
     fps = (
-        target_fps
-        if 1 <= target_fps <= 240
-        else _MEDIA_AUTO_FPS if media_capture else detected_fps
+        _MEDIA_AUTO_FPS
+        if media_capture
+        else target_fps if 1 <= target_fps <= 240 else detected_fps
     )
     language = settings["Language"]
     controller_help_rows, environment_help_rows = get_controller_help_rows(language)
