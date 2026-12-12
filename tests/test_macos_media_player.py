@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ctypes
 import os
+import statistics
 import sys
 import time
 from itertools import pairwise
@@ -8,6 +10,47 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+
+def _sdr_media_path() -> str:
+    media_path = os.environ.get("D2S_TEST_SDR_MEDIA_PATH")
+    if not media_path:
+        pytest.skip("set D2S_TEST_SDR_MEDIA_PATH to an SDR test video")
+    return media_path
+
+
+def _pixel_bytes(frame) -> tuple[float, bytes]:
+    corevideo = ctypes.CDLL(
+        "/System/Library/Frameworks/CoreVideo.framework/CoreVideo"
+    )
+    corevideo.CVPixelBufferLockBaseAddress.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulonglong,
+    ]
+    corevideo.CVPixelBufferUnlockBaseAddress.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulonglong,
+    ]
+    corevideo.CVPixelBufferGetBaseAddress.argtypes = [ctypes.c_void_p]
+    corevideo.CVPixelBufferGetBaseAddress.restype = ctypes.c_void_p
+    corevideo.CVPixelBufferGetBytesPerRow.argtypes = [ctypes.c_void_p]
+    corevideo.CVPixelBufferGetBytesPerRow.restype = ctypes.c_size_t
+    corevideo.CVPixelBufferGetHeight.argtypes = [ctypes.c_void_p]
+    corevideo.CVPixelBufferGetHeight.restype = ctypes.c_size_t
+    pointer = ctypes.c_void_p(frame.pixel_buffer_pointer)
+    corevideo.CVPixelBufferLockBaseAddress(pointer, 0)
+    try:
+        size = (
+            corevideo.CVPixelBufferGetBytesPerRow(pointer)
+            * corevideo.CVPixelBufferGetHeight(pointer)
+        )
+        payload = ctypes.string_at(
+            corevideo.CVPixelBufferGetBaseAddress(pointer),
+            size,
+        )
+    finally:
+        corevideo.CVPixelBufferUnlockBaseAddress(pointer, 0)
+    return float(frame.presentation_time), payload
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="AVFoundation is macOS-only")
@@ -37,14 +80,118 @@ def test_avfoundation_native_output_yields_retained_gpu_frames():
             if frame is None:
                 time.sleep(0.005)
                 continue
-            frames.append((frame.presentation_time, frame.resource_format))
+            frames.append(
+                (
+                    frame.presentation_time,
+                    frame.resource_format,
+                    frame.decode_backend,
+                )
+            )
             frame.release()
     finally:
         player.close()
 
     assert len(frames) >= 2, "VideoToolbox returned no usable GPU video frames"
-    assert all(pixel_format == "P010_10Bit" for _, pixel_format in frames)
-    assert all(after > before for (before, _), (after, _) in pairwise(frames))
+    assert all(pixel_format == "P010_10Bit" for _, pixel_format, _ in frames)
+    assert all(
+        backend == "avfoundation-p010-iosurface"
+        for _, _, backend in frames
+    )
+    assert all(
+        after > before
+        for (before, _, _), (after, _, _) in pairwise(frames)
+    )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="AVFoundation is macOS-only")
+def test_sdr_direct_output_reaches_source_cadence_and_tracks_player_clock():
+    from capture.native.macos_media_player import MacOSMediaPlayer
+
+    expected_fps = float(os.environ.get("D2S_TEST_SDR_MEDIA_FPS", "60"))
+    player = MacOSMediaPlayer(
+        _sdr_media_path(),
+        hdr=False,
+        audio_enabled=True,
+    )
+    player.set_audio(0.0, True)
+    first_frame = None
+    first_at = None
+    deadline = time.monotonic() + 5.0
+    try:
+        while time.monotonic() < deadline:
+            frame = player.copy_frame()
+            if frame is None:
+                time.sleep(0.002)
+                continue
+            first_frame = frame.presentation_time
+            first_at = time.monotonic()
+            assert frame.resource_format == "BGRA8Unorm"
+            assert frame.decode_backend == "avfoundation-bgra-direct"
+            frame.release()
+            break
+        assert first_frame is not None
+
+        frames = 0
+        clock_errors = []
+        start = time.monotonic()
+        last_pts = first_frame
+        while time.monotonic() - start < 3.0:
+            frame = player.copy_frame()
+            if frame is None:
+                time.sleep(0.001)
+                continue
+            frames += 1
+            last_pts = frame.presentation_time
+            clock_errors.append(abs(last_pts - player.position))
+            frame.release()
+        elapsed = time.monotonic() - start
+    finally:
+        player.close()
+
+    measured_fps = frames / elapsed
+    source_speed = (last_pts - first_frame) / (time.monotonic() - first_at)
+    assert measured_fps >= expected_fps * 0.90
+    assert source_speed == pytest.approx(1.0, abs=0.05)
+    assert statistics.median(clock_errors) <= 0.10
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="AVFoundation is macOS-only")
+def test_sdr_direct_output_frame_matches_legacy_reader(monkeypatch):
+    from capture.native.macos_media_player import MacOSMediaPlayer
+
+    path = _sdr_media_path()
+
+    def frame_at(position: float, *, direct: bool):
+        if direct:
+            monkeypatch.delenv("D2S_MAC_MEDIA_DIRECT", raising=False)
+        else:
+            monkeypatch.setenv("D2S_MAC_MEDIA_DIRECT", "0")
+        player = MacOSMediaPlayer(path, hdr=False, audio_enabled=False)
+        try:
+            player.set_playing(False)
+            player.seek(position)
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                frame = player.copy_frame()
+                if frame is None:
+                    time.sleep(0.002)
+                    continue
+                try:
+                    if frame.presentation_time + 1e-4 < position:
+                        continue
+                    return _pixel_bytes(frame)
+                finally:
+                    frame.release()
+            raise AssertionError(f"no frame available at {position:.3f}s")
+        finally:
+            player.close()
+
+    direct_pts, direct_bytes = frame_at(2.05, direct=True)
+    legacy_pts, legacy_bytes = frame_at(2.05, direct=False)
+
+    assert direct_pts == pytest.approx(2.05, abs=1e-3)
+    assert legacy_pts == pytest.approx(2.05, abs=1e-3)
+    assert direct_bytes == legacy_bytes
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="AVFoundation is macOS-only")

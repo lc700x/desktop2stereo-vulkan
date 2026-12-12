@@ -3291,7 +3291,6 @@ class MediaCaptureSource:
 
     def _grab_macos_native_frame(self, timeout: float = 0.0):
         with self._get_media_control_lock():
-            self._read_control()
             player = getattr(self, "_macos_media_player", None)
             size = (self.width, self.height)
             if (
@@ -3305,6 +3304,9 @@ class MediaCaptureSource:
             while True:
                 frame = player.copy_frame()
                 if frame is not None:
+                    backend = str(getattr(frame, "decode_backend", "") or "")
+                    if backend:
+                        self._decode_backend = backend
                     index = int(self._source_frame_index)
                     self._source_frame_index = index + 1
                     pts = float(frame.presentation_time)
@@ -3318,7 +3320,7 @@ class MediaCaptureSource:
                         "media_zero_copy": True,
                         "media_pts": pts,
                         "media_pixel_format": frame.resource_format,
-                        "media_decode_backend": self._decode_backend,
+                        "media_decode_backend": backend or self._decode_backend,
                     }
                     metrics_lock, _read_times, frame_times = self._ensure_frame_pump_metrics()
                     with metrics_lock:
