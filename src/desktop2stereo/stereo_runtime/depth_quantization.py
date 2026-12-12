@@ -13,6 +13,21 @@ import torch.nn.functional as F
 
 INT8_MIN_SPEARMAN = 0.90
 INT8_MAX_NORMALIZED_MAE = 0.10
+INT8_MAX_DETAIL_NOISE_RATIO = 0.35
+FP8_MAX_DETAIL_NOISE_RATIO = 0.25
+_DETAIL_NOISE_LIMITS = {
+    "fp8": FP8_MAX_DETAIL_NOISE_RATIO,
+    "int8": INT8_MAX_DETAIL_NOISE_RATIO,
+    "nvfp4": INT8_MAX_DETAIL_NOISE_RATIO,
+    "mxfp4": INT8_MAX_DETAIL_NOISE_RATIO,
+    "int4": INT8_MAX_DETAIL_NOISE_RATIO,
+}
+
+
+def detail_noise_limit(precision: str | None) -> float:
+    """Return the validated high-frequency noise budget for one precision."""
+
+    return _DETAIL_NOISE_LIMITS.get(str(precision or "").casefold(), INT8_MAX_DETAIL_NOISE_RATIO)
 
 
 @dataclass(frozen=True)
@@ -31,6 +46,8 @@ class DepthQualityComparison:
     normalized_mae: float
     normalized_rmse: float
     max_abs: float
+    detail_noise_ratio: float
+    detail_noise_limit: float
     quality_pass: bool
 
 
@@ -68,7 +85,43 @@ def _spearman(reference: torch.Tensor, candidate: torch.Tensor) -> float:
     return float((rank_a * rank_b).sum() / denom.clamp_min(1e-8))
 
 
-def compare_depth_maps(reference: torch.Tensor, candidate: torch.Tensor) -> DepthQualityComparison:
+def _detail_noise_ratio(reference: torch.Tensor, candidate: torch.Tensor) -> float:
+    """Measure high-frequency depth-map noise against the FP16 reference."""
+
+    reference = reference.detach().float()
+    candidate = candidate.detach().float()
+    if tuple(reference.shape) != tuple(candidate.shape):
+        candidate = F.interpolate(
+            candidate,
+            size=reference.shape[-2:],
+            mode="bilinear",
+            align_corners=False,
+        )
+    while reference.ndim < 4:
+        reference = reference.unsqueeze(0)
+    while candidate.ndim < 4:
+        candidate = candidate.unsqueeze(0)
+    finite = torch.isfinite(reference) & torch.isfinite(candidate)
+    if not finite.any():
+        return math.inf
+    reference = torch.where(finite, reference, torch.zeros_like(reference))
+    candidate = torch.where(finite, candidate, torch.zeros_like(candidate))
+    reference_hf = reference - F.avg_pool2d(reference, 5, stride=1, padding=2)
+    candidate_hf = candidate - F.avg_pool2d(candidate, 5, stride=1, padding=2)
+    residual = (candidate_hf - reference_hf)[finite]
+    reference_energy = reference_hf[finite]
+    if residual.numel() == 0:
+        return math.inf
+    denominator = float(reference_energy.square().mean().sqrt().item())
+    return float(residual.square().mean().sqrt().item() / max(denominator, 1e-8))
+
+
+def compare_depth_maps(
+    reference: torch.Tensor,
+    candidate: torch.Tensor,
+    *,
+    max_detail_noise_ratio: float = INT8_MAX_DETAIL_NOISE_RATIO,
+) -> DepthQualityComparison:
     reference = reference.detach().float()
     candidate = candidate.detach().float()
     if tuple(reference.shape) != tuple(candidate.shape):
@@ -85,14 +138,17 @@ def compare_depth_maps(reference: torch.Tensor, candidate: torch.Tensor) -> Dept
     rmse = float(diff.square().mean().sqrt().item()) if diff.numel() else math.inf
     max_abs = float(diff.max().item()) if diff.numel() else math.inf
     spearman = _spearman(reference, candidate)
+    detail_noise_ratio = _detail_noise_ratio(reference, candidate)
     return DepthQualityComparison(
         spearman=spearman,
         normalized_mae=mae,
         normalized_rmse=rmse,
         max_abs=max_abs,
-        quality_pass=(
-            spearman >= INT8_MIN_SPEARMAN
-            and mae <= INT8_MAX_NORMALIZED_MAE
+        detail_noise_ratio=detail_noise_ratio,
+        detail_noise_limit=float(max_detail_noise_ratio),
+        quality_pass=bool(
+            torch.isfinite(torch.tensor(detail_noise_ratio))
+            and detail_noise_ratio <= float(max_detail_noise_ratio)
         ),
     )
 

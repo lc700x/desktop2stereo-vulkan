@@ -20,6 +20,13 @@ from streaming.audio import (
     query_ffmpeg_wasapi_audio_devices,
 )
 from stereo_runtime.render_size import _normalize_render_scale_tier
+from stereo_runtime.gpu_capabilities import (
+    BACKEND_MIGRAPHX,
+    BACKEND_TENSORRT,
+    detect_gpu_profile,
+    precision_capabilities,
+)
+from stereo_runtime.precision import QUANTIZED_PRECISIONS, precision_setting
 from streaming.stream_calibration import automatic_peak_bitrate_mbps
 from streaming.wasapi_audio import query_soundcard_loopback_devices
 from capture.media_browser import is_disc_directory
@@ -319,6 +326,7 @@ class GUIHandlerMixin:
             self.update_coreml_visibility_based_on_model(model)
         elif "XPU" in self.device_dd.value:
             self.update_openvino_visibility_based_on_model(model)
+        self._refresh_precision_options()
         self._fit_window_to_content()
 
     def on_download_model(self, e=None):
@@ -535,6 +543,7 @@ class GUIHandlerMixin:
         self._sync_nvfruc_visibility(device_label)
         self._sync_lsfg_visibility()
         self.auto_enable_optimizers_based_on_device()
+        self._refresh_precision_options()
         self._fit_window_to_content()
 
     def _sync_nvfruc_visibility(self, device_label=None):
@@ -578,8 +587,10 @@ class GUIHandlerMixin:
         self.openvino_cb.visible = xpu
         self.openvino_cb.disabled = False
         self.recompile_openvino_cb.visible = self.openvino_cb.value if self.openvino_cb.visible else False
-        precision_visible = not (dml or mps)
+        precision_visible = cuda or xpu
         self.precision_label.visible = precision_visible
+        if hasattr(self, "precision_label_cell"):
+            self.precision_label_cell.visible = precision_visible
         self.precision_dd.visible = precision_visible
         self.acceleration_label.visible = not (dml or other)
         is_windows_or_mac = OS_NAME in ("Windows", "Darwin")
@@ -612,7 +623,10 @@ class GUIHandlerMixin:
 
     def on_precision_change(self, e):
         precision = str(self.precision_dd.value or "").upper()
-        if precision in {"FP8", "INT8"} and "CUDA" in (self.device_dd.value or ""):
+        quantized_settings = {
+            precision_setting(mode) for mode in QUANTIZED_PRECISIONS
+        }
+        if precision in quantized_settings and "CUDA" in (self.device_dd.value or ""):
             active_cb = self.migraphx_cb if devices_module.IS_ROCM else self.tensorrt_cb
             if active_cb.visible and not active_cb.disabled:
                 active_cb.value = True
@@ -621,6 +635,68 @@ class GUIHandlerMixin:
                 else:
                     self._on_trt_toggle(None)
         self.on_stereo_hot_param_change(e)
+
+    def _precision_backend_for_device(self, device_label=None):
+        device_label = device_label or self.device_dd.value or ""
+        if "CUDA" not in device_label:
+            return None
+        return BACKEND_MIGRAPHX if devices_module.IS_ROCM else BACKEND_TENSORRT
+
+    def _refresh_precision_options(self):
+        if not hasattr(self, "precision_dd"):
+            return
+        device_label = self.device_dd.value or ""
+        backend = self._precision_backend_for_device(device_label)
+        device_index = self.device_label_to_index.get(device_label, 0)
+        device_info = devices_module.DEVICES.get(device_index) or {}
+        device = device_info.get("Computing Device")
+        try:
+            profile = detect_gpu_profile(device, device_index=device_index)
+            capabilities = precision_capabilities(
+                profile,
+                backend=backend,
+                model_name=self.current_model_name,
+            )
+            options = [cap.setting for cap in capabilities if cap.available]
+            hidden = [
+                f"{cap.setting}: {cap.reason}"
+                for cap in capabilities
+                if not cap.available and cap.mode != "fp32"
+            ]
+            self._gpu_compute_profile = profile
+            self._precision_capability_map = {
+                cap.setting: cap for cap in capabilities
+            }
+        except Exception as exc:  # noqa: BLE001 - surface detection failures without killing the GUI
+            profile = None
+            options = ["FP16", "FP32"]
+            hidden = [f"capability probe failed: {type(exc).__name__}: {exc}"]
+            self._gpu_compute_profile = None
+            self._precision_capability_map = {}
+        if not options:
+            options = ["FP16"]
+        current = str(self.precision_dd.value or "").upper()
+        if current not in options:
+            current = "FP16" if "FP16" in options else "FP32"
+        tooltip_parts = []
+        if profile is not None:
+            tooltip_parts.append(
+                f"GPU: {profile.vendor.upper()} {profile.architecture} ({profile.arch_token})"
+            )
+            tooltip_parts.append(f"Backend: {backend or 'GPU'}")
+        tooltip_parts.append("Available: " + ", ".join(options))
+        if hidden:
+            tooltip_parts.append("Hidden: " + " | ".join(hidden))
+        tooltip = "; ".join(tooltip_parts)
+        self.precision_dd.options = options
+        self.precision_dd.value = current
+        self.precision_dd.tooltip = tooltip
+        self.precision_label.tooltip = tooltip
+        self.precision_dd.update()
+
+    def _gpu_inference_allowed(self):
+        label = self.device_dd.value or ""
+        return any(token in label for token in ("CUDA", "DirectML", "XPU", "MPS"))
 
     def _on_trt_toggle(self, e):
         if e is not None:

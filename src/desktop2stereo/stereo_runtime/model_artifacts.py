@@ -58,10 +58,16 @@ class ModelArtifactPaths:
     trt_fp16_path: Path
     trt_fp8_path: Path
     trt_int8_path: Path
+    trt_nvfp4_path: Path
+    trt_mxfp4_path: Path
+    trt_int4_path: Path
     migraphx_fp16_path: Path
     migraphx_fp32_path: Path
     migraphx_fp8_path: Path
     migraphx_int8_path: Path
+    migraphx_nvfp4_path: Path
+    migraphx_mxfp4_path: Path
+    migraphx_int4_path: Path
     export_height: int
     export_width: int
 
@@ -80,6 +86,12 @@ class ModelArtifactPaths:
         raise ValueError(f"unknown TensorRT dtype: {dtype_name!r}")
 
     def trt_path_for_precision(self, precision: PrecisionMode) -> Path:
+        if precision == "nvfp4":
+            return self.trt_nvfp4_path
+        if precision == "mxfp4":
+            return self.trt_mxfp4_path
+        if precision == "int4":
+            return self.trt_int4_path
         if precision == "fp8":
             return self.trt_fp8_path
         if precision == "int8":
@@ -89,6 +101,12 @@ class ModelArtifactPaths:
     def migraphx_path_for_precision(self, precision: PrecisionMode) -> Path:
         if precision == "fp32":
             return self.migraphx_fp32_path
+        if precision == "nvfp4":
+            return self.migraphx_nvfp4_path
+        if precision == "mxfp4":
+            return self.migraphx_mxfp4_path
+        if precision == "int4":
+            return self.migraphx_int4_path
         if precision == "fp8":
             return self.migraphx_fp8_path
         if precision == "int8":
@@ -111,10 +129,16 @@ class ModelArtifactPaths:
         report["trt_fp16_path"] = str(self.trt_fp16_path)
         report["trt_fp8_path"] = str(self.trt_fp8_path)
         report["trt_int8_path"] = str(self.trt_int8_path)
+        report["trt_nvfp4_path"] = str(self.trt_nvfp4_path)
+        report["trt_mxfp4_path"] = str(self.trt_mxfp4_path)
+        report["trt_int4_path"] = str(self.trt_int4_path)
         report["migraphx_fp16_path"] = str(self.migraphx_fp16_path)
         report["migraphx_fp32_path"] = str(self.migraphx_fp32_path)
         report["migraphx_fp8_path"] = str(self.migraphx_fp8_path)
         report["migraphx_int8_path"] = str(self.migraphx_int8_path)
+        report["migraphx_nvfp4_path"] = str(self.migraphx_nvfp4_path)
+        report["migraphx_mxfp4_path"] = str(self.migraphx_mxfp4_path)
+        report["migraphx_int4_path"] = str(self.migraphx_int4_path)
         return report
 
 
@@ -191,10 +215,16 @@ def artifact_paths_for_model(
         trt_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.trt",
         trt_fp8_path=root / f"{artifact_prefix}model_fp8_{export_height}x{export_width}.trt",
         trt_int8_path=root / f"{artifact_prefix}model_int8_{export_height}x{export_width}.trt",
+        trt_nvfp4_path=root / f"{artifact_prefix}model_nvfp4_{export_height}x{export_width}.trt",
+        trt_mxfp4_path=root / f"{artifact_prefix}model_mxfp4_{export_height}x{export_width}.trt",
+        trt_int4_path=root / f"{artifact_prefix}model_int4_{export_height}x{export_width}.trt",
         migraphx_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.mgx",
         migraphx_fp32_path=root / f"{artifact_prefix}model_fp32_{export_height}x{export_width}.mgx",
         migraphx_fp8_path=root / f"{artifact_prefix}model_fp8_fp32cal_{export_height}x{export_width}.mgx",
         migraphx_int8_path=root / f"{artifact_prefix}model_int8_qlinear_fp32cal_{export_height}x{export_width}.mgx",
+        migraphx_nvfp4_path=root / f"{artifact_prefix}model_nvfp4_fp32cal_{export_height}x{export_width}.mgx",
+        migraphx_mxfp4_path=root / f"{artifact_prefix}model_mxfp4_fp32cal_{export_height}x{export_width}.mgx",
+        migraphx_int4_path=root / f"{artifact_prefix}model_int4_fp32cal_{export_height}x{export_width}.mgx",
         export_height=int(export_height),
         export_width=int(export_width),
     )

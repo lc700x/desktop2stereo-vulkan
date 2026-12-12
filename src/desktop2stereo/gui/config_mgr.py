@@ -2,7 +2,11 @@
 import asyncio
 import os
 
-from stereo_runtime.precision import precision_from_settings, precision_setting
+from stereo_runtime.precision import (
+    PRECISION_SETTINGS,
+    precision_from_settings,
+    precision_setting,
+)
 from streaming.stream_calibration import automatic_peak_bitrate_mbps
 from utils import DEFAULT_PORT, OS_NAME, read_yaml
 from utils.display_info import display_identity_record, resolve_display_capture_index
@@ -411,7 +415,7 @@ class GUIConfigMixin:
         dynamic_convergence_strength = self._parse_float(self.dynamic_convergence_strength_dd.value, DEFAULTS["Dynamic Convergence Strength"])
         accelerator_values, recompile_values = self._platform_accelerator_values()
         precision_value = str(self.precision_dd.value or DEFAULTS["Precision"]).upper()
-        if precision_value not in {"FP32", "FP16", "FP8", "INT8"}:
+        if precision_value not in PRECISION_SETTINGS:
             precision_value = DEFAULTS["Precision"]
         fp16_value = precision_value == "FP16"
 
