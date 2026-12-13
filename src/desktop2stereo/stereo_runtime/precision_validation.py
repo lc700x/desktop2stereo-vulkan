@@ -63,6 +63,7 @@ class PrecisionValidation:
     available: bool
     reason: str
     classification: PrecisionClassification = "Unavailable"
+    experimental_available: bool = False
 
 
 def _profile_path() -> Path:
@@ -219,16 +220,17 @@ def precision_validation(
         return None
 
     failures: list[str] = []
+    hard_failures: list[str] = []
     if _profile_data().get("schema_version") != PRODUCTION_PROFILE_SCHEMA_VERSION:
-        failures.append(
+        hard_failures.append(
             "validation profile is not production schema "
             f"v{PRODUCTION_PROFILE_SCHEMA_VERSION}"
         )
     recorded_long_edge = entry.get("long_edge")
     if long_edge is None:
-        failures.append("runtime depth resolution was not supplied")
+        hard_failures.append("runtime depth resolution was not supplied")
     elif _number(recorded_long_edge) is None or int(float(recorded_long_edge)) != int(long_edge):
-        failures.append(
+        hard_failures.append(
             f"depth resolution mismatch: measured {recorded_long_edge!r}, runtime {int(long_edge)}"
         )
     fingerprint_error = _fingerprint_problem(
@@ -236,30 +238,32 @@ def precision_validation(
         _runtime_fingerprint(profile, backend),
     )
     if fingerprint_error:
-        failures.append(fingerprint_error)
+        hard_failures.append(fingerprint_error)
     artifact_error = _artifact_problem(candidate)
     if artifact_error:
-        failures.append(artifact_error)
+        hard_failures.append(artifact_error)
 
     status = str(candidate.get("status") or "")
     if status != "ok":
-        failures.append(f"validation status is {status or 'unknown'}")
+        hard_failures.append(f"validation status is {status or 'unknown'}")
     if not bool(candidate.get("quality_pass")):
-        failures.append("the calibrated depth noise gate did not pass")
+        hard_failures.append("the calibrated depth noise gate did not pass")
     nonfinite_count = candidate.get("nonfinite_count")
     zero_count = candidate.get("zero_count")
     if not bool(candidate.get("finite")) or (
         isinstance(nonfinite_count, int) and nonfinite_count > 0
     ):
-        failures.append("the result emitted NaN or Inf")
+        hard_failures.append("the result emitted NaN or Inf")
     if not bool(candidate.get("zero_free")) or (
         isinstance(zero_count, int) and zero_count > 0
     ):
-        failures.append("the result emitted zero-valued depth samples")
+        hard_failures.append("the result emitted zero-valued depth samples")
     if not bool(candidate.get("precision_label_pass")):
-        failures.append("the provider did not prove the requested precision was executed")
+        hard_failures.append("the provider did not prove the requested precision was executed")
     if not bool(candidate.get("gpu_only")):
-        failures.append("GPU-only inference was not proven")
+        hard_failures.append("GPU-only inference was not proven")
+
+    failures.extend(hard_failures)
 
     spearman = _number(candidate.get("spearman"))
     normalized_mae = _number(candidate.get("normalized_mae"))
@@ -303,9 +307,15 @@ def precision_validation(
             )
 
     if failures:
+        experimental_available = not hard_failures
+        reason = f"{mode.upper()} production gate failed: " + "; ".join(failures) + "."
+        if experimental_available:
+            reason += " The measured quality-valid result remains available as Experimental."
         return PrecisionValidation(
             False,
-            f"{mode.upper()} production gate failed: " + "; ".join(failures) + ".",
+            reason,
+            "Unavailable",
+            experimental_available,
         )
 
     assert fps_ratio is not None
@@ -322,4 +332,5 @@ def precision_validation(
             f"NMAE {normalized_mae:.4f}, boundary F1 {boundary_f1:.4f}."
         ),
         classification,
+        True,
     )

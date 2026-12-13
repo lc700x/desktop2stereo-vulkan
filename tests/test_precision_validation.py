@@ -135,6 +135,8 @@ def test_measured_slower_quantization_is_rejected(tmp_path, monkeypatch):
 
     assert decision is not None
     assert decision.available is False
+    assert decision.experimental_available is True
+    assert "available as Experimental" in decision.reason
     assert "FPS ratio" in decision.reason
 
 
@@ -233,6 +235,7 @@ def test_p95_and_production_labels_are_required(tmp_path, monkeypatch):
 
     assert decision is not None
     assert decision.available is False
+    assert decision.experimental_available is False
     assert "P95 latency ratio" in decision.reason
     assert "requested precision" in decision.reason
 

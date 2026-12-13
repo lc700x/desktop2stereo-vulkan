@@ -326,6 +326,16 @@ def test_measured_amd_quantized_mode_is_hidden_when_slower(monkeypatch, tmp_path
         quantization_probe=_amd_quant_probe,
     ) == ("FP16", "FP32")
 
+    assert precision_settings(
+        profile,
+        backend=BACKEND_MIGRAPHX,
+        model_name="Depth-Anything-V2-Small",
+        long_edge=518,
+        mx_module=FakeMIGraphX,
+        quantization_probe=_amd_quant_probe,
+        allow_experimental=True,
+    ) == ("INT4", "INT8", "FP8", "FP16", "FP32")
+
 
 def test_mxfp4_is_always_hidden_from_production():
     profile = _profile(

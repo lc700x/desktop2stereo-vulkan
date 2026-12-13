@@ -2078,6 +2078,7 @@ def _precision_fallback_ladder(
                 backend=_precision_capability_backend(cfg),
                 model_name=cfg.model_name,
                 long_edge=cfg.depth_resolution,
+                allow_experimental=True,
             )
             available = {capability.mode for capability in capabilities if capability.available}
     except Exception as exc:  # noqa: BLE001 - capability probing must fail closed to FP16

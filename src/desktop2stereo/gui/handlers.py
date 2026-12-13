@@ -642,9 +642,7 @@ class GUIHandlerMixin:
             return None
         return BACKEND_MIGRAPHX if devices_module.IS_ROCM else BACKEND_TENSORRT
 
-    def _refresh_precision_options(self):
-        if not hasattr(self, "precision_dd"):
-            return
+    def _precision_request_key(self):
         device_label = self.device_dd.value or ""
         backend = self._precision_backend_for_device(device_label)
         device_index = self.device_label_to_index.get(device_label, 0)
@@ -654,14 +652,80 @@ class GUIHandlerMixin:
             long_edge = int(str(getattr(self, "depth_res_dd", None).value or "").strip())
         except (TypeError, ValueError, AttributeError):
             long_edge = None
+        return (device_label, device_index, device, backend, self.current_model_name, long_edge)
+
+    def _refresh_precision_options(self):
+        """Refresh precision capabilities without blocking the Flet event loop."""
+        if not hasattr(self, "precision_dd"):
+            return
+        if getattr(self, "_startup_defer_precision", False):
+            return
+        loop = getattr(self, "_loop", None)
+        if loop is None or loop.is_closed():
+            return
+        self._precision_requested_key = self._precision_request_key()
+        task = getattr(self, "_precision_refresh_task", None)
+        if task is not None and not task.done():
+            return
+        self._precision_refresh_task = loop.create_task(
+            self._refresh_precision_options_async()
+        )
+
+    async def _refresh_precision_options_async(self):
+        try:
+            while True:
+                request = self._precision_requested_key
+                if request is None:
+                    return
+                cached = self._precision_refresh_cache.get(request)
+                if cached is None:
+                    # Let the first frame and window fit settle before importing
+                    # TensorRT/ModelOpt and probing optional accelerator runtimes.
+                    await asyncio.sleep(0.05)
+                    cached = await asyncio.to_thread(
+                        self._compute_precision_options,
+                        request,
+                    )
+                    self._precision_refresh_cache[request] = cached
+                if request != self._precision_requested_key:
+                    continue
+                self._apply_precision_options(cached)
+                return
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:  # noqa: BLE001 - surface probe failures without killing the GUI
+            if getattr(self, "_closed", False):
+                return
+            self._apply_precision_options((None, None, f"{type(exc).__name__}: {exc}"))
+        finally:
+            self._precision_refresh_task = None
+
+    def _compute_precision_options(self, request):
+        _device_label, device_index, device, backend, model_name, long_edge = request
         try:
             profile = detect_gpu_profile(device, device_index=device_index)
             capabilities = precision_capabilities(
                 profile,
                 backend=backend,
-                model_name=self.current_model_name,
+                model_name=model_name,
                 long_edge=long_edge,
+                allow_experimental=True,
             )
+            return profile, capabilities, None
+        except Exception as exc:  # noqa: BLE001 - probe failures are reported to the UI
+            return None, None, f"{type(exc).__name__}: {exc}"
+
+    def _apply_precision_options(self, result):
+        if getattr(self, "_closed", False) or not hasattr(self, "precision_dd"):
+            return
+        profile, capabilities, error = result
+        if error or capabilities is None:
+            options = ["FP16", "FP32"]
+            available = ["FP16 [Recommended]", "FP32 [Compatibility]"]
+            hidden = [f"capability probe failed: {error or 'unknown error'}"]
+            self._gpu_compute_profile = None
+            self._precision_capability_map = {}
+        else:
             options = [cap.setting for cap in capabilities if cap.available]
             available = [
                 f"{cap.setting} [{cap.classification}]"
@@ -677,13 +741,6 @@ class GUIHandlerMixin:
             self._precision_capability_map = {
                 cap.setting: cap for cap in capabilities
             }
-        except Exception as exc:  # noqa: BLE001 - surface detection failures without killing the GUI
-            profile = None
-            options = ["FP16", "FP32"]
-            available = ["FP16 [Recommended]", "FP32 [Compatibility]"]
-            hidden = [f"capability probe failed: {type(exc).__name__}: {exc}"]
-            self._gpu_compute_profile = None
-            self._precision_capability_map = {}
         if not options:
             options = ["FP16"]
             available = ["FP16 [Recommended]"]
@@ -695,11 +752,11 @@ class GUIHandlerMixin:
             tooltip_parts.append(
                 f"GPU: {profile.vendor.upper()} {profile.architecture} ({profile.arch_token})"
             )
-            tooltip_parts.append(f"Backend: {backend or 'GPU'}")
+            tooltip_parts.append(f"Backend: {self._precision_backend_for_device() or 'GPU'}")
         tooltip_parts.append("Available: " + ", ".join(available))
         tooltip_parts.append(
-            "Production policy: FP16 is the default; quantized modes require an exact "
-            "measured quality and latency pass for this GPU, model, runtime, and depth resolution."
+            "Production policy: FP16 is the default; measured quality-valid modes that "
+            "miss the production speed/quality threshold remain selectable as Experimental."
         )
         if hidden:
             tooltip_parts.append("Hidden: " + " | ".join(hidden))
@@ -708,7 +765,7 @@ class GUIHandlerMixin:
         self.precision_dd.value = current
         self.precision_dd.tooltip = tooltip
         self.precision_label.tooltip = tooltip
-        self.precision_dd.update()
+        self._safe_update(self.precision_dd, self.precision_label)
 
     def _gpu_inference_allowed(self):
         label = self.device_dd.value or ""

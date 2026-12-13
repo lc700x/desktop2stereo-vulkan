@@ -327,6 +327,7 @@ class GUIBuilderMixin:
             self.antialiasing_label, self.stereo_preset_label, self.parallax_budget_label,
             self.scene_reset_label, self.edge_dilation_label, self.mask_feather_label, self.hole_fill_mode_label,
             self.depth_separation_label, self.parallel_inference_label,
+            self.precision_label,
             self.acceleration_label, self.computing_device_label, self.capture_tool_label,
             self.target_fps_label, self.render_policy_label, self.render_fixed_label,
             self.render_min_dimension_label, self.run_mode_label, self.xr_headset_label,
@@ -437,10 +438,6 @@ class GUIBuilderMixin:
         self.precision_label = ft.Text(
             "Precision:", size=FONT_SIZE, tooltip=precision_tooltip
         )
-        self.precision_label_cell = ft.Container(
-            content=self.precision_label,
-            width=S(130),
-        )
         self.precision_dd = CompactDropdown(
             options=["FP16", "FP32"],
             value="FP16",
@@ -455,10 +452,6 @@ class GUIBuilderMixin:
         self.parallel_inference_label = ft.Text(
             "Parallel Inference:", size=FONT_SIZE,
             tooltip=parallel_inference_tooltip,
-        )
-        self.parallel_inference_label_cell = ft.Container(
-            content=self.parallel_inference_label,
-            width=S(130),
         )
         self.parallel_inference_dd = CompactDropdown(
             options=self._parallel_inference_options(),
@@ -598,10 +591,10 @@ class GUIBuilderMixin:
         self.cross_eyed_cb = ft.Checkbox(scale=SCALE, visual_density=ft.VisualDensity.COMPACT,
             label="Cross Eyed", value=False, on_change=self.on_stereo_hot_param_change)
         stereo_row4 = ft.Row([
-            self.parallel_inference_label_cell, self.parallel_inference_dd,
+            self.parallel_inference_label, self.parallel_inference_dd,
             ft.Container(width=S(25)), self.cross_eyed_cb,
         ], spacing=1)
-        precision_row = ft.Row([self.precision_label_cell, self.precision_dd], spacing=1)
+        precision_row = ft.Row([self.precision_label, self.precision_dd], spacing=1)
 
         self.color_brightness_label = ft.Text("Color Brightness:", size=FONT_SIZE, width=S(130))
         self.color_brightness_dd = CompactDropdown(
@@ -1829,6 +1822,7 @@ class GUIBuilderMixin:
             if saved_label:
                 self.device_dd.value = saved_label
             self.on_device_change(None)
+            self._refresh_precision_options()
             saved_capture_tool = self._config.get(
                 "Capture Tool", DEFAULTS["Capture Tool"]
             )
