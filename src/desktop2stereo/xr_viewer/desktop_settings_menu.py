@@ -799,7 +799,7 @@ def _button_row_group(key: str) -> str | None:
         return screen_group
     if key in {"depth:toggle_stereo", "depth:toggle_cross_eyed"}:
         return "depth_stereo"
-    if key in {"glow:surround", "glow:glow", "glow:veil", "glow:off"}:
+    if key in {"glow:surround", "glow:glow", "glow:veil", "glow:veil2", "glow:off"}:
         return "glow_modes"
     if key.startswith("room:model:"):
         return "room_models"

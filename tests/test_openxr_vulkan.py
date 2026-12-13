@@ -6805,7 +6805,7 @@ def test_rocm_glow_prewarm_does_not_auto_enable_visual_glow() -> None:
 
 @pytest.mark.parametrize(
     ("mode", "mode_value"),
-    (("glow", 1), ("veil", 2), ("surround", 3)),
+    (("glow", 1), ("veil", 2), ("surround", 3), ("veil2", 4)),
 )
 def test_projection_glow_maps_supported_modes(mode: str, mode_value: int) -> None:
     presenter = OpenXrVulkanPresenter()
@@ -6820,6 +6820,29 @@ def test_projection_glow_maps_supported_modes(mode: str, mode_value: int) -> Non
     assert state is not None
     assert state[0] == mode_value
     assert np.frombuffer(state[1], dtype="<f4")[3] == pytest.approx(mode_value)
+    if mode == "veil2":
+        params = np.frombuffer(state[1], dtype="<f4")
+        assert params[17] == pytest.approx(1.0)
+        assert params[18:20] == pytest.approx((1.0, 1.0))
+
+
+def test_veil2_uses_live_shader_and_per_eye_screen_source() -> None:
+    shader = (APP_ROOT / "shaders" / "d2s_projection_veil_live_frag.frag").read_text(
+        encoding="utf-8"
+    )
+    vertex = (APP_ROOT / "shaders" / "d2s_projection_glow_vert.vert").read_text(
+        encoding="utf-8"
+    )
+    submit = inspect.getsource(VulkanProjectionScreenPass.submit_stereo_glow)
+    composer = inspect.getsource(OpenXrVulkanPresenter._render_vulkan_projection_composer)
+
+    assert "mode == 2 || mode == 4" in shader
+    assert "sight_uv(world_position)" in shader
+    assert "state.reserved.z" in shader
+    assert "layout(location = 2) out vec3 world_position;" in vertex
+    assert 'item.get("veil_live_source", source) if veil2 else source' in submit
+    assert 'projection_draw["veil_live_source"] = source' in composer
+    assert 'draw["wait_semaphore"] = None' in composer
 
 
 def test_projection_glow_uses_reduced_surround_density_and_stable_order() -> None:
@@ -6871,7 +6894,8 @@ def test_veil_glow_restores_ab924_ray_falloff_and_front_geometry() -> None:
 
     assert "const float beam = 1.0;" in veil_fragment
     assert "textureLod(glow_texture, sample_uv, 0.0).rgb" in veil_fragment
-    assert "float front_depth = max(max(head_z + 0.55, screen_distance + 0.35), 0.75);" in veil_front
+    assert "screen_distance * 4.0" in veil_front
+    assert "int(round(state.head_mode.w)) == 4" in veil_front
     assert "abs(head_x) + 0.65" in veil_front
     assert "abs(head_y) + 0.65" in veil_front
     assert "front_half_width + screen.size_curve.w" in veil_front

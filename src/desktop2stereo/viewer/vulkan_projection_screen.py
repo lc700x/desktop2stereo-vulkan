@@ -140,6 +140,7 @@ class VulkanProjectionScreenPass:
         self.glow_pipeline = None
         self.glow_curved_pipeline = None
         self.veil_pipeline = None
+        self.veil2_pipeline = None
         self.surround_pipeline = None
         self.laser_pipeline = None
         self.controller_proxy_pipeline = None
@@ -312,6 +313,9 @@ class VulkanProjectionScreenPass:
         )
         glow_fragment_module = self._create_shader_module(
             shader_root / "d2s_projection_glow_frag.spv"
+        )
+        veil2_fragment_module = self._create_shader_module(
+            shader_root / "d2s_projection_veil_live_frag.spv"
         )
         glow_vertex_module = self._create_shader_module(
             shader_root / "d2s_projection_glow_vert.spv"
@@ -972,8 +976,18 @@ class VulkanProjectionScreenPass:
                 pName="main",
             ),
         ]
+        veil2_stages = [
+            glow_stages[0],
+            vk.VkPipelineShaderStageCreateInfo(
+                sType=vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                stage=vk.VK_SHADER_STAGE_FRAGMENT_BIT,
+                module=veil2_fragment_module,
+                pName="main",
+            ),
+        ]
         def create_glow_pipeline(
-            topology: int, *, additive: bool, maximum: bool = False
+            topology: int, *, additive: bool, maximum: bool = False,
+            stages: list[Any] | None = None,
         ) -> Any:
             blend = vk.VkPipelineColorBlendAttachmentState(
                 blendEnable=vk.VK_TRUE,
@@ -1016,8 +1030,8 @@ class VulkanProjectionScreenPass:
                 [
                     vk.VkGraphicsPipelineCreateInfo(
                         sType=vk.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-                        stageCount=len(glow_stages),
-                        pStages=glow_stages,
+                        stageCount=len(stages or glow_stages),
+                        pStages=stages or glow_stages,
                         pVertexInputState=vk.VkPipelineVertexInputStateCreateInfo(
                             sType=vk.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
                         ),
@@ -1071,6 +1085,11 @@ class VulkanProjectionScreenPass:
         )
         self.veil_pipeline = create_glow_pipeline(
             vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, additive=False
+        )
+        self.veil2_pipeline = create_glow_pipeline(
+            vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            additive=False,
+            stages=veil2_stages,
         )
         self.surround_pipeline = create_glow_pipeline(
             # The four shell patches share their corner boundaries. Additive
@@ -2059,15 +2078,16 @@ class VulkanProjectionScreenPass:
                 or not isinstance(push_constants, (bytes, bytearray))
                 or not isinstance(params, (bytes, bytearray))
                 or len(params) != 96
-                or mode not in {1, 2, 3}
+                or mode not in {1, 2, 3, 4}
             ):
                 return int(wait_for_timeline)
             eye_index = int(item["eye_index"])
             descriptor_index = (
                 eye_index * 3 + int(item["frame_slot"])
             ) % self._DESCRIPTOR_COUNT
+            veil2 = mode == 4
             glow_draw = self._prepare_draw(
-                source,
+                item.get("veil_live_source", source) if veil2 else source,
                 item["target"],
                 array_layer=int(item["array_layer"]),
                 eye_index=eye_index,
@@ -2083,6 +2103,8 @@ class VulkanProjectionScreenPass:
             if not clear_target:
                 glow_draw["target_old_layout"] = self.vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
             glow_draw["pipeline_layout"] = self.glow_pipeline_layout
+            if veil2:
+                glow_draw["wait_semaphore"] = item.get("wait_semaphore")
             if mode == 1:
                 # Both paths are explicit triangle lists. Flat screens use
                 # the beta3 8-rectangle mesh; curved screens use the segmented
@@ -2093,8 +2115,10 @@ class VulkanProjectionScreenPass:
                     if bool(item.get("glow_curved", False))
                     else self._GLOW_FLAT_VERTEX_COUNT
                 )
-            elif mode == 2:
+            elif mode in {2, 4}:
                 glow_draw["pipeline"] = self.veil_pipeline
+                if veil2:
+                    glow_draw["pipeline"] = self.veil2_pipeline
                 glow_draw["vertex_count"] = (
                     self._VEIL_CURVED_VERTEX_COUNT
                     if bool(item.get("glow_curved", False))
@@ -2104,12 +2128,18 @@ class VulkanProjectionScreenPass:
                 glow_draw["pipeline"] = self.surround_pipeline
                 glow_draw["vertex_count"] = self._SURROUND_VERTEX_COUNT
             prepared.append(glow_draw)
+        wait_semaphores = [
+            item.get("wait_semaphore") for item in draws
+            if int(item.get("glow_mode", 0)) == 4
+            and item.get("wait_semaphore") is not None
+        ]
         timeline = self.context.submit_on(
             "graphics",
             lambda command_buffer: [
                 self._record_draw(command_buffer, draw) for draw in prepared
             ],
             wait_for_timeline=int(wait_for_timeline),
+            wait_semaphore=wait_semaphores,
         )
         for draw in prepared:
             self.glow_descriptor_timelines[draw["descriptor_index"]] = int(timeline)
@@ -4149,6 +4179,8 @@ class VulkanProjectionScreenPass:
                 self.vk.vkDestroyPipeline(self.context.device, self.glow_curved_pipeline, None)
             if self.veil_pipeline is not None:
                 self.vk.vkDestroyPipeline(self.context.device, self.veil_pipeline, None)
+            if self.veil2_pipeline is not None:
+                self.vk.vkDestroyPipeline(self.context.device, self.veil2_pipeline, None)
             if self.surround_pipeline is not None:
                 self.vk.vkDestroyPipeline(
                     self.context.device, self.surround_pipeline, None
@@ -4274,6 +4306,7 @@ class VulkanProjectionScreenPass:
         self.glow_pipeline = None
         self.glow_curved_pipeline = None
         self.veil_pipeline = None
+        self.veil2_pipeline = None
         self.surround_pipeline = None
         self.laser_pipeline = None
         self.controller_proxy_pipeline = None

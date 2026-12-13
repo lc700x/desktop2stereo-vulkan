@@ -441,7 +441,7 @@ class RuntimeCallbacks:
                     "0": "off",
                     "screen": "glow",
                 }.get(mode, mode)
-                if mode not in {"off", "surround", "glow", "veil"}:
+                if mode not in {"off", "surround", "glow", "veil", "veil2"}:
                     return False
                 from gui.config import save_yaml
                 from stereo_runtime.hot_reload import read_yaml

@@ -414,6 +414,24 @@ def test_settings_menu_persists_default_environment_glow_mode(tmp_path) -> None:
     }
 
 
+def test_settings_menu_persists_veil2_mode(tmp_path) -> None:
+    callbacks = _callbacks(0.6)
+    callbacks.context.base_dir = str(tmp_path)
+    settings_path = tmp_path / "settings.yaml"
+    settings_path.write_text("Environment Model: Default\n", encoding="utf-8")
+
+    assert callbacks.on_openxr_controller_shortcut(
+        "persist_openxr_glow_mode",
+        environment="Default",
+        mode="veil2",
+    ) is True
+
+    from stereo_runtime.hot_reload import read_yaml
+
+    settings = read_yaml(str(settings_path))
+    assert settings["OpenXR Glow Modes"] == {"Default": "veil2"}
+
+
 def test_settings_menu_persists_default_environment_glow_transparency(tmp_path) -> None:
     callbacks = _callbacks(0.6)
     callbacks.context.base_dir = str(tmp_path)

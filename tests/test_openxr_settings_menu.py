@@ -239,7 +239,7 @@ def test_glow_tab_is_visible_only_for_default_environment():
     }
     menu.set_tab("glow")
     assert {
-        "glow:surround", "glow:glow", "glow:veil", "glow:off",
+        "glow:surround", "glow:glow", "glow:veil", "glow:veil2", "glow:off",
         "glow:transparency", "reset:glow_modes", "reset:glow_transparency",
     } <= {control.key for control in menu.controls(show_glow=True)}
     transparency = next(
@@ -1136,7 +1136,9 @@ def test_glow_mode_resets_have_consistent_spacing_from_controls_and_card_edges()
 
     modes = [
         pixel_rect(controls[key].rect)
-        for key in ("glow:surround", "glow:glow", "glow:veil", "glow:off")
+        for key in (
+            "glow:surround", "glow:glow", "glow:veil", "glow:veil2", "glow:off"
+        )
     ]
     mode_reset = pixel_rect(controls["reset:glow_modes"].rect)
     mode_card = pixel_rect(groups["glow_modes"].rect)

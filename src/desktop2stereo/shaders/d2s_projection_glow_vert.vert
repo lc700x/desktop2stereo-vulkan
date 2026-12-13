@@ -19,6 +19,7 @@ layout(set = 0, binding = 1, std430) readonly buffer GlowState {
 
 layout(location = 0) out vec2 texture_uv;
 layout(location = 1) out vec2 effect_uv;
+layout(location = 2) out vec3 world_position;
 
 const int GLOW_SEGMENTS = 64;
 const int GLOW_BAND_SEGMENTS = 48;
@@ -171,8 +172,21 @@ vec3 veil_front(float u, float v) {
     float head_y = dot(local_head, screen.up.xyz);
     float head_z = dot(local_head, screen_forward());
     float screen_distance = abs(head_z);
-    float front_depth = max(max(head_z + 0.55, screen_distance + 0.35), 0.75);
-    float front_half_width = max(screen.size_curve.x, abs(head_x) + 0.65);
+    float far_depth = (state.reserved.y > 0.5 && screen.size_curve.z > 0.00001)
+        ? screen_distance * 4.0
+        : screen_distance + 0.35;
+    float front_depth = max(max(head_z + 0.55, far_depth), 0.75);
+    float side_anchor = int(round(state.head_mode.w)) == 4
+        ? clamp(state.reserved.x, 0.0, 1.0)
+        : 0.0;
+    float curved_edge_x = screen.size_curve.x;
+    if (screen.size_curve.z > 0.00001) {
+        float arc_radius = screen.size_curve.x / screen.size_curve.z;
+        curved_edge_x = arc_radius * sin(screen.size_curve.z);
+    }
+    float front_half_width = max(
+        mix(screen.size_curve.x, curved_edge_x, side_anchor), abs(head_x) + 0.65
+    );
     float front_half_height = max(screen.size_curve.y, abs(head_y) + 0.65);
     return screen.center.xyz
         + screen.right.xyz * ((u * 2.0 - 1.0) * front_half_width + screen.size_curve.w)
@@ -361,7 +375,7 @@ void main() {
             texture_uv = vec2(u, v);
             effect_uv = vec2(inner_flag, 0.0);
         }
-    } else if (mode == 2) {
+    } else if (mode == 2 || mode == 4) {
         int quad = gl_VertexIndex / 6;
         bool high_s;
         bool high_t;
@@ -425,5 +439,6 @@ void main() {
         position = shell_surface(side, radial_t, along, texture_uv);
         effect_uv = vec2(radial_t, 0.0);
     }
+    world_position = position;
     gl_Position = screen.view_projection * vec4(position, 1.0);
 }

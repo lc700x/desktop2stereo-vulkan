@@ -3108,7 +3108,7 @@ class OpenXrVulkanPresenter(
             "screen": "glow",
         }.get(mode, mode) if mode in {
             "off", "none", "false", "0", "screen", "surround",
-            "glow", "veil",
+            "glow", "veil", "veil2",
         } else "off"
 
     def _apply_filament_glow_profile_fields(self, values: dict[str, Any]) -> None:
@@ -3179,7 +3179,7 @@ class OpenXrVulkanPresenter(
             self._set_filament_glow_mode(override_mode)
 
     def _cycle_filament_glow_mode(self) -> None:
-        modes = ("surround", "glow", "veil", "off")
+        modes = ("surround", "glow", "veil", "veil2", "off")
         current = self._normalize_filament_glow_mode(self._filament_glow_mode)
         if current not in modes:
             current = (
@@ -3215,6 +3215,7 @@ class OpenXrVulkanPresenter(
             "surround": "Surround Glow",
             "glow": "Glow",
             "veil": "Veil",
+            "veil2": "Veil 2",
             "off": "Off",
         }[next_mode]
         self._preset_name_overlay = label
@@ -9696,7 +9697,7 @@ class OpenXrVulkanPresenter(
         if key == "glow:edge_softening":
             self._set_screen_edge_softening(not self._screen_edge_softening)
             return
-        if key in {"glow:surround", "glow:glow", "glow:veil", "glow:off"}:
+        if key in {"glow:surround", "glow:glow", "glow:veil", "glow:veil2", "glow:off"}:
             if not self._filament_glow_environment_enabled:
                 return
             self._set_filament_glow_mode(
@@ -12946,7 +12947,7 @@ class OpenXrVulkanPresenter(
     ) -> bytes:
         """Offset each Veil endpoint by its eye position to align both ray images."""
         if (
-            self._normalize_filament_glow_mode(self._filament_glow_mode) != "veil"
+            self._normalize_filament_glow_mode(self._filament_glow_mode) not in {"veil", "veil2"}
             or len(views) < 2
             or not 0 <= int(eye_index) < 2
         ):
@@ -13033,6 +13034,7 @@ class OpenXrVulkanPresenter(
         mode_value = {
             "glow": 1,
             "veil": 2,
+            "veil2": 4,
             "surround": 3,
         }.get(mode)
         if mode_value is None:
@@ -13070,6 +13072,7 @@ class OpenXrVulkanPresenter(
             float(screen_width) + glow_range * 2.0,
             float(screen_height) + glow_range * 2.0,
         )
+        crop_uv = self._screen_crop_uv()
         values = np.asarray(
             (
                 float(head[0]), float(head[1]), float(head[2]), float(mode_value),
@@ -13083,12 +13086,12 @@ class OpenXrVulkanPresenter(
                 float(screen_height) * 0.5,
                 max(0.0, float(self._veil_intensity)),
                 min(1.0, max(0.0, float(self._veil_alpha))),
-                0.0,
-                0.0,
-                float(self._screen_edge_softening),
-                0.0,
-                0.0,
-                0.0,
+                crop_uv[0],
+                crop_uv[1],
+                1.0 if mode == "veil2" else float(self._screen_edge_softening),
+                1.0 if mode == "veil2" else 0.0,
+                crop_uv[2],
+                crop_uv[3],
                 max(0.0, float(self._filament_glow_shell_radius)),
                 max(0.0, float(self._filament_glow_shell_height)),
                 screen_long,
@@ -13544,7 +13547,12 @@ class OpenXrVulkanPresenter(
         for eye_index, source in enumerate(source_inputs):
             # The screen Quad copy already owns the source image. Re-preparing
             # it here would signal the same external semaphore twice.
-            wait_semaphore = None if skip_screen else prepare_source(frame.frame_id, eye_index)
+            veil2_source_needed = bool(glow_state is not None and glow_state[0] == 4)
+            wait_semaphore = (
+                None
+                if skip_screen and not veil2_source_needed
+                else prepare_source(frame.frame_id, eye_index)
+            )
             draw_prepare_started = time.perf_counter()
             target_eye, image_index, array_layer, target_rect = (
                 self._projection_target_for_eye(
@@ -13595,6 +13603,9 @@ class OpenXrVulkanPresenter(
                 )
             if glow_source is not None and glow_state is not None:
                 projection_draw["glow_source"] = glow_source
+                projection_draw["veil_live_source"] = source
+                if glow_state[0] == 4:
+                    projection_draw["wait_semaphore"] = wait_semaphore
                 projection_draw["glow_push_constants"] = (
                     self._veil_eye_alignment_push_constants(
                         screen_push_constants, views, eye_index
@@ -13741,6 +13752,9 @@ class OpenXrVulkanPresenter(
                     ),
                     clear_target=clear_glow_target and panorama_source is None,
                 )
+                if glow_state is not None and glow_state[0] == 4:
+                    for draw in projection_draws:
+                        draw["wait_semaphore"] = None
                 surround_active = True
                 self._last_vulkan_projection_glow_error = None
                 if self._on_breakdown_inc is not None:
@@ -17376,7 +17390,7 @@ class OpenXrVulkanPresenter(
         self._passthrough_glow_quad_active = False
         glow_requires_projection = bool(
             glow_state is not None
-            and self._filament_glow_mode in {"glow", "veil"}
+            and self._filament_glow_mode in {"glow", "veil", "veil2"}
         )
         passthrough_quad_screen = self._passthrough_backdrop
         controller_depth_overlay = self._controller_overlay_requires_projection_screen()

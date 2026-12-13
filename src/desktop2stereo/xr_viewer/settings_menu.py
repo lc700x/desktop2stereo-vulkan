@@ -583,40 +583,28 @@ class OpenXrSettingsMenu:
                 "glow_modes", _CONTENT_PANEL_LEFT, _PAGE_CONTENT_TOP,
                 _CONTENT_PANEL_WIDTH, 280,
             )
-            glow_column_width = (_CONTENT_WIDTH - _MENU_CONTROL_GAP) // 2
-            for key, label, box in (
-                (
-                    "glow:surround", "Surround Glow",
-                    (
-                        _CONTENT_LEFT, _PAGE_CONTENT_TOP + 56,
-                        glow_column_width, _MENU_CHOICE_CONTROL_HEIGHT,
-                    ),
-                ),
-                (
-                    "glow:glow", "Glow",
-                    (
-                        _CONTENT_LEFT + glow_column_width + _MENU_CONTROL_GAP,
-                        _PAGE_CONTENT_TOP + 56,
-                        glow_column_width, _MENU_CHOICE_CONTROL_HEIGHT,
-                    ),
-                ),
-                (
-                    "glow:veil", "Veil",
-                    (
-                        _CONTENT_LEFT, _PAGE_CONTENT_TOP + 136,
-                        glow_column_width, _MENU_CHOICE_CONTROL_HEIGHT,
-                    ),
-                ),
-                (
-                    "glow:off", "OFF",
-                    (
-                        _CONTENT_LEFT + glow_column_width + _MENU_CONTROL_GAP,
-                        _PAGE_CONTENT_TOP + 136,
-                        glow_column_width, _MENU_CHOICE_CONTROL_HEIGHT,
-                    ),
-                ),
-            ):
-                add_button(key, label, box, group="glow_modes")
+            glow_column_width = (
+                _CONTENT_WIDTH - 2 * _MENU_CONTROL_GAP
+            ) // 3
+            glow_modes = (
+                ("glow:surround", "Surround Glow"),
+                ("glow:glow", "Glow"),
+                ("glow:veil", "Veil"),
+                ("glow:veil2", "Veil 2"),
+                ("glow:off", "OFF"),
+            )
+            for index, (key, label) in enumerate(glow_modes):
+                column = index % 3
+                row = index // 3
+                x = _CONTENT_LEFT + column * (
+                    glow_column_width + _MENU_CONTROL_GAP
+                )
+                y = _PAGE_CONTENT_TOP + 56 + row * 80
+                add_button(
+                    key, label,
+                    (x, y, glow_column_width, _MENU_CHOICE_CONTROL_HEIGHT),
+                    group="glow_modes",
+                )
             add_button(
                 "reset:glow_modes", "Reset",
                 (
