@@ -4,6 +4,7 @@ import subprocess
 from utils import OS_NAME
 from utils.display_info import enumerate_displays
 from utils.screen_resolution_policy import classify_input_resolution
+from utils.win32_handles import detach_win32_handle
 
 from . import devices as devices_module
 
@@ -33,7 +34,13 @@ def get_primary_monitor_index():
     try:
         import win32api, win32con
         primary_monitor_handle = win32api.MonitorFromPoint((0, 0), win32con.MONITOR_DEFAULTTOPRIMARY)
-        primary_monitor_info = win32api.GetMonitorInfo(primary_monitor_handle)
+        try:
+            primary_monitor_info = win32api.GetMonitorInfo(primary_monitor_handle)
+        finally:
+            # HMONITOR is a non-owning user32 handle. pywin32 wraps it as a
+            # PyHANDLE and tries CloseHandle() during garbage collection, which
+            # raises c0000008 and crashes interpreter shutdown on Windows.
+            detach_win32_handle(primary_monitor_handle)
         primary_rect = primary_monitor_info["Monitor"]
         primary_left, primary_top, _, _ = primary_rect
         import mss

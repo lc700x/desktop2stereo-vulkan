@@ -355,6 +355,20 @@ class RocmVulkanImageImporter:
             ctypes.c_void_p,
         ]
         lib.hipMemcpy2DToArrayAsync.restype = ctypes.c_int
+        copy_from_array = getattr(lib, "hipMemcpy2DFromArrayAsync", None)
+        if copy_from_array is not None:
+            copy_from_array.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.c_int,
+                ctypes.c_void_p,
+            ]
+            copy_from_array.restype = ctypes.c_int
         sync_copy = getattr(lib, "hipMemcpy2DToArray", None)
         if sync_copy is not None:
             sync_copy.argtypes = [
@@ -497,6 +511,61 @@ class RocmVulkanImageImporter:
         self._slots[key] = _HipSlot(target, external_memory, array)
         target.close_export_handle()
         return target.resource
+
+    def copy_tensor_from_vulkan(
+        self,
+        target: VulkanExportableImage,
+        tensor: Any,
+        *,
+        stream: int | None = None,
+    ) -> None:
+        """Copy an imported Vulkan image into a HIP tensor on the GPU."""
+        self.register_slot(target)
+        if getattr(tensor, "device", None) is None or str(tensor.device.type) != "cuda":
+            raise RocmVulkanInteropError("ROCm Vulkan copy-out requires a HIP tensor")
+        if getattr(tensor, "dtype", None) is None or str(tensor.dtype) != "torch.uint8":
+            raise RocmVulkanInteropError(
+                "ROCm Vulkan copy-out requires torch.uint8 RGBA tensor"
+            )
+        if getattr(tensor, "ndim", 0) != 3 or tuple(tensor.shape) != (
+            target.height,
+            target.width,
+            4,
+        ):
+            raise RocmVulkanInteropError(
+                "ROCm Vulkan copy-out requires HxWx4 tensor matching target"
+            )
+        if not bool(tensor.is_contiguous()):
+            raise RocmVulkanInteropError(
+                "ROCm Vulkan copy-out requires a contiguous tensor"
+            )
+        copy_from_array = getattr(self._hip, "hipMemcpy2DFromArrayAsync", None)
+        if copy_from_array is None:
+            raise RocmVulkanInteropError(
+                "hipMemcpy2DFromArrayAsync is unavailable"
+            )
+        if stream is None:
+            import torch
+
+            stream = int(
+                torch.cuda.current_stream(device=tensor.device).cuda_stream
+            )
+        slot = self._slots[id(target)]
+        row_bytes = int(target.width) * 4
+        self._check(
+            copy_from_array(
+                ctypes.c_void_p(int(tensor.data_ptr())),
+                row_bytes,
+                slot.array,
+                0,
+                0,
+                row_bytes,
+                int(target.height),
+                self._HIP_MEMCPY_DEVICE_TO_DEVICE,
+                ctypes.c_void_p(int(stream)),
+            ),
+            "hipMemcpy2DFromArrayAsync",
+        )
 
     def copy_tensor(
         self,
@@ -734,6 +803,62 @@ class RocmVulkanImageImporter:
                 ),
                 "hipMemcpyAsync(buffer)",
             )
+
+    def copy_buffer_to_tensor(
+        self, target: Any, tensor: Any, *, stream: int | None = None
+    ) -> None:
+        """Copy an imported Vulkan buffer into a contiguous HIP tensor."""
+        self.register_buffer(target)
+        if (
+            getattr(tensor, "device", None) is None
+            or str(tensor.device.type) != "cuda"
+        ):
+            raise RocmVulkanInteropError(
+                "HIP Vulkan buffer copy-out requires a HIP tensor"
+            )
+        if str(getattr(tensor, "dtype", "")) != "torch.uint8":
+            raise RocmVulkanInteropError(
+                "HIP Vulkan buffer copy-out requires torch.uint8"
+            )
+        if not bool(tensor.is_contiguous()):
+            raise RocmVulkanInteropError(
+                "HIP Vulkan buffer copy-out requires a contiguous tensor"
+            )
+        byte_count = int(tensor.numel()) * int(tensor.element_size())
+        if byte_count > int(getattr(target, "size", 0)):
+            raise RocmVulkanInteropError(
+                "HIP tensor does not fit in the Vulkan buffer"
+            )
+        if stream is None:
+            import torch
+
+            stream = int(torch.cuda.current_stream(device=tensor.device).cuda_stream)
+        slot = self._buffer_slots[id(target)]
+        async_memcpy = getattr(self._hip, "hipMemcpyAsync", None)
+        if async_memcpy is not None:
+            self._check(
+                async_memcpy(
+                    ctypes.c_void_p(int(tensor.data_ptr())),
+                    slot.pointer,
+                    byte_count,
+                    self._HIP_MEMCPY_DEVICE_TO_DEVICE,
+                    ctypes.c_void_p(int(stream)),
+                ),
+                "hipMemcpyAsync(buffer copy-out)",
+            )
+            return
+        sync_memcpy = getattr(self._hip, "hipMemcpy", None)
+        if sync_memcpy is None:
+            raise RocmVulkanInteropError("HIP device copy API is unavailable")
+        self._check(
+            sync_memcpy(
+                ctypes.c_void_p(int(tensor.data_ptr())),
+                slot.pointer,
+                byte_count,
+                self._HIP_MEMCPY_DEVICE_TO_DEVICE,
+            ),
+            "hipMemcpy(buffer copy-out)",
+        )
 
     def synchronize(self, *, stream=None) -> None:
         if stream is None:

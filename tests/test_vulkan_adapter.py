@@ -1,12 +1,25 @@
 from __future__ import annotations
 
 import json
+import os
 import runpy
 import sys
 import types
 from pathlib import Path
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _restore_vulkan_loader_environment():
+    names = ("VK_DRIVER_FILES", "VK_ICD_FILENAMES")
+    original = {name: os.environ.get(name) for name in names}
+    yield
+    for name, value in original.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
 
 
 def _adapter_module():

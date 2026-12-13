@@ -84,6 +84,6 @@ def test_dragging_the_keyboard_does_not_spin_it():
 
     desired = before[:3, 3] + np.asarray((0.4, 0.2, 0.3)) - presenter._head_position_w
     radial = after[:3, 3] - presenter._head_position_w
-    assert np.linalg.norm(radial) == pytest.approx(1.1)
+    assert np.linalg.norm(radial) == pytest.approx(presenter._keyboard_panel_distance)
     assert radial / np.linalg.norm(radial) == pytest.approx(desired / np.linalg.norm(desired))
     assert after[:3, :3] == pytest.approx(before[:3, :3], abs=1e-9)

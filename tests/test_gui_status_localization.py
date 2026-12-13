@@ -73,7 +73,7 @@ def test_main_menu_actions_use_theme_colors_for_all_interaction_states():
         assert set(style.color) == expected_states
         assert style.side is None
         assert style.elevation == 0
-        assert style.shape.radius == S(7)
+        assert style.shape.radius == S(10)
         assert style.text_style.weight == ft.FontWeight.W_600
 
     assert primary.bgcolor[states.DEFAULT] == color("primary")

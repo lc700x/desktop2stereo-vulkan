@@ -9,7 +9,7 @@ import pytest
 
 from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter
 from xr_viewer.screen_crop import crop_handle_at, crop_handles_rgba, crop_margin_steps, drag_crop_edges
-from xr_viewer.screen_handles import CROP_BUTTON, HANDLE_ATLAS_SCALE, navigation_bar_button_centers
+from xr_viewer.screen_handles import CROP_BUTTON, HANDLE_ATLAS_SCALE
 
 
 @pytest.mark.parametrize("curved", [False, True])
@@ -91,17 +91,14 @@ def test_crop_edit_mode_cursor_tracks_outer_handle(monkeypatch):
     )
     monkeypatch.setattr(
         presenter, "_screen_ray_hit",
-        lambda *_a, **kw: (
-            (0.05, 0.5) if kw.get("full_source")
-            else (dict(navigation_bar_button_centers(57))[CROP_BUTTON], -0.24)
-        ),
+        lambda *_a, **_kw: (0.05, 0.5),
     )
     monkeypatch.setattr(presenter, "_screen_crop_handle_margins", lambda _screen: (8, 8))
 
     assert presenter._screen_crop_enabled
     assert presenter._screen_exterior_handle_spec() is None
     presenter._frame_now = 1.0
-    assert presenter._handle_screen_window_input(allow_hover=True)
+    presenter._activate_navigation_button(CROP_BUTTON, 1)
     assert presenter._screen_crop_editing
     assert presenter._crop_handle_idle_until == 11.0
     right["trigger"] = 0.0

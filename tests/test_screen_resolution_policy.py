@@ -100,6 +100,17 @@ def test_projection_oversample_increases_minified_screen_quality_without_inventi
     assert already_upscaled.quality_size == (2432, 1520)
 
 
+def test_projection_oversampling_caps_at_source_just_past_two_x_boundary():
+    plan = build_projection_screen_sampling_plan(
+        1920, 1200, 961, 601, oversample=2.0
+    )
+
+    assert plan.quality_size == (1920, 1200)
+    assert plan.mode == "native_mip"
+    assert plan.filter_scale == pytest.approx(1.0)
+    assert plan.upscale_scale == pytest.approx(1.0)
+
+
 def test_projection_plan_keeps_native_mode_across_small_pose_footprint_jitter():
     for footprint_width in (1893, 1918, 1975):
         plan = build_projection_screen_sampling_plan(

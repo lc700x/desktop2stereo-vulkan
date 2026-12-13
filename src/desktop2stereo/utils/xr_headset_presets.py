@@ -73,7 +73,7 @@ XR_HEADSET_PRESETS = tuple(sorted((
     # geometric-mean scale of about 1.25.
     XRHeadsetPreset("PICO Neo3", "vr", "PICO Neo3", 1.5, 4, 1.25),
     # PICO lists 3840x3552 per eye, but not a default OpenXR eye buffer.
-    XRHeadsetPreset("PICO Space Pro", "vr", "PICO Space Pro", 1.5, 8),
+    XRHeadsetPreset("Pico Space Pro", "vr", "PICO Space Pro", 1.5, 8),
     XRHeadsetPreset("HTC VIVE XR Elite", "vr", "HTC VIVE XR Elite", 20.0, 4),
     XRHeadsetPreset("HTC VIVE Focus 3 / Vision", "vr", "HTC VIVE Focus 3 / Vision", 1.5, 4),
     XRHeadsetPreset("HTC VIVE Pro / Cosmos", "vr", "HTC VIVE Pro / Cosmos", 1.5, 2),
@@ -111,7 +111,7 @@ _PRESET_ALIASES = {
     "Pico 4 / 4 Ultra": "PICO 4 / PICO 4 Ultra",
     "PICO 4 / PICO 4 Ultra": "PICO 4 / PICO 4 Ultra",
     "Pico Neo 3": "PICO Neo3",
-    "Pico Space Pro": "PICO Space Pro",
+    "Pico Space Pro": "Pico Space Pro",
     "YVR1": "YVR 1",
     "YVR2": "YVR 2",
     "Play for Dream MR": "Play For Dream MR",
@@ -170,9 +170,10 @@ def detect_xr_headset_preset(value: str | bytes | None) -> XRHeadsetPreset | Non
 
 def controller_model_for_xr_headset(headset_key: str | None) -> str | None:
     key = resolve_xr_headset_preset(headset_key).key
+    key_folded = key.casefold()
     if key.startswith("Meta Quest"):
         return "QUEST"
-    if key.startswith("PICO"):
+    if key_folded.startswith("pico"):
         return "PICO"
     if key == "Valve Index":
         return "INDEX"

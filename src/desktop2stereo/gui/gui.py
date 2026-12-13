@@ -15,6 +15,7 @@ ensure_vendored_flet_view()
 
 import flet as ft
 from utils import VERSION, OS_NAME, bootstrap_settings
+from utils.process_exit import finish_process
 from .builders import GUIBuilderMixin
 from .handlers import GUIHandlerMixin
 from .config_mgr import GUIConfigMixin
@@ -364,4 +365,8 @@ async def _async_main(page: ft.Page):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        exit_code = main()
+    except SystemExit as exc:
+        exit_code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    finish_process(exit_code)

@@ -123,6 +123,7 @@ def test_windows_scripts_are_preserved_as_crlf_bytes() -> None:
             ".git" not in path.parts
             and "..python3" not in path.parts
             and ".scratch" not in path.parts
+            and ".tmp" not in path.parts
             and "outputs" not in path.parts
         )
     ]

@@ -13,7 +13,7 @@ from viewer.vulkan_descriptors import (
     VulkanStorageBuffer,
     create_descriptor_set_layout,
 )
-from viewer.vulkan_resources import VulkanTransientImage
+from viewer.vulkan_resources import VulkanImageResource, VulkanTransientImage
 
 
 class VulkanProjectionScreenPass:
@@ -45,7 +45,8 @@ class VulkanProjectionScreenPass:
     _QUALITY_SLOT_COUNT = 3
     _DEFAULT_MIP_LOD_BIAS = -0.35
     _DEFAULT_MAX_MIP_LOD = 0.35
-    _DEFAULT_RCAS_SHARPNESS = 0.25
+    _DEFAULT_RCAS_SHARPNESS = 0.5
+    _MINIFY_AREA_THRESHOLD = 1.25
 
     def __init__(
         self,
@@ -111,6 +112,8 @@ class VulkanProjectionScreenPass:
         self.quality_images: dict[tuple[int, int, int], list[VulkanTransientImage]] = {}
         self.mip_slot_timelines = [0] * self._QUALITY_SLOT_COUNT
         self.mip_images: dict[tuple[int, int, int], list[VulkanTransientImage]] = {}
+        self.last_quality_sources: tuple[VulkanImageResource, VulkanImageResource] | None = None
+        self.last_quality_source_timeline = 0
         self._quality_chain_oom_active: bool = False
         self._max_quality_pixels: int = 16 * 1024 * 1024
         self._mip_recording_templates: dict[
@@ -782,6 +785,28 @@ class VulkanProjectionScreenPass:
                 ),
             ),
         ]
+        # The preview loads existing targets, so transparent tool textures must
+        # retain their source alpha. The projected screen path keeps the shader
+        # default (preserve_source_alpha=false) and remains opaque.
+        overlay_specialization_data = vk.ffi.new("uint32_t[]", [0, 1])
+        overlay_stages = [
+            stages[0],
+            vk.VkPipelineShaderStageCreateInfo(
+                sType=vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                stage=vk.VK_SHADER_STAGE_FRAGMENT_BIT,
+                module=fragment_module,
+                pName="main",
+                pSpecializationInfo=vk.VkSpecializationInfo(
+                    mapEntryCount=2,
+                    pMapEntries=[
+                        vk.VkSpecializationMapEntry(constantID=0, offset=0, size=4),
+                        vk.VkSpecializationMapEntry(constantID=1, offset=4, size=4),
+                    ],
+                    dataSize=8,
+                    pData=overlay_specialization_data,
+                ),
+            ),
+        ]
         self.pipeline, self.underlay_pipeline = vk.vkCreateGraphicsPipelines(
             self.context.device,
             None,
@@ -871,8 +896,8 @@ class VulkanProjectionScreenPass:
             [
                 vk.VkGraphicsPipelineCreateInfo(
                     sType=vk.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-                    stageCount=len(stages),
-                    pStages=stages,
+                    stageCount=len(overlay_stages),
+                    pStages=overlay_stages,
                     pVertexInputState=vk.VkPipelineVertexInputStateCreateInfo(
                         sType=vk.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
                     ),
@@ -1881,6 +1906,7 @@ class VulkanProjectionScreenPass:
                 source_crop_uv=tuple(
                     item.get("source_crop_uv", (0.0, 0.0, 1.0, 1.0))
                 ),
+                content_fit_ratio=float(item.get("content_fit_ratio", 1.0)),
                 source_ready_in_submission=True,
                 edge_softening=bool(item.get("edge_softening", False)),
                 descriptor_set=self.preview_descriptor_sets[descriptor_index],
@@ -2126,8 +2152,6 @@ class VulkanProjectionScreenPass:
             target, array_layer, overlay=not bool(clear_target)
         )
         return {
-            "source": source,
-            "transition_source": bool(transition_source),
             "target": target,
             "array_layer": int(array_layer),
             "target_rect": self._normalize_target_rect(target, target_rect),
@@ -2647,6 +2671,7 @@ class VulkanProjectionScreenPass:
         quality_height: int,
         wait_for_timeline: int = 0,
         extra_wait_semaphores: list[Any] | tuple[Any, ...] = (),
+        allow_direct_quad: bool = True,
     ) -> int | None:
         """Generate per-eye Quad textures through the configured quality chain."""
         if mode == "native_mip":
@@ -2671,6 +2696,7 @@ class VulkanProjectionScreenPass:
             final_copy=True,
             wait_for_timeline=wait_for_timeline,
             extra_wait_semaphores=extra_wait_semaphores,
+            allow_direct_quad=allow_direct_quad,
         )
 
     def try_submit_stereo_quality_mip(
@@ -2686,6 +2712,7 @@ class VulkanProjectionScreenPass:
         final_copy: bool = False,
         wait_for_timeline: int = 0,
         extra_wait_semaphores: list[Any] | tuple[Any, ...] = (),
+        allow_direct_quad: bool = True,
     ) -> int | None:
         """Match Filament's quality chain before the final curved-screen draw."""
         if mode == "native_mip":
@@ -2740,7 +2767,7 @@ class VulkanProjectionScreenPass:
         )
         # The Quad copy has no scale, crop or color conversion at this extent.
         # Let RCAS write straight into the acquired eye images in that case.
-        direct_quad = final_copy and use_rcas and all(
+        direct_quad = final_copy and use_rcas and allow_direct_quad and all(
             (int(item["target"].width), int(item["target"].height)) == (quality_width, quality_height)
             and item.get("target_rect") in (None, (0, 0, quality_width, quality_height))
             for item in draws
@@ -2971,6 +2998,14 @@ class VulkanProjectionScreenPass:
         self.quality_slot_timelines[frame_slot] = int(timeline)
         if not direct_quad:
             self.mip_slot_timelines[frame_slot] = int(timeline)
+            self.last_quality_sources = (
+                mip_images[frame_slot].resource,
+                mip_images[self._QUALITY_SLOT_COUNT + frame_slot].resource,
+            )
+            self.last_quality_source_timeline = int(timeline)
+        else:
+            self.last_quality_sources = None
+            self.last_quality_source_timeline = 0
         self._last_submit_timeline = int(timeline)
         return int(timeline)
 
@@ -3265,7 +3300,7 @@ class VulkanProjectionScreenPass:
         footprint_y = float(source.height) / float(target.height)
         if mode == "upscale_easu":
             mode_value, filter_value = 2.0, float(scale)
-        elif max(footprint_x, footprint_y) >= 2.0:
+        elif max(footprint_x, footprint_y) >= self._MINIFY_AREA_THRESHOLD:
             mode_value, filter_value = -footprint_x, footprint_y
         else:
             mode_value, filter_value = 1.0, float(scale)
@@ -3747,6 +3782,8 @@ class VulkanProjectionScreenPass:
             target, array_layer, overlay=overlay
         )
         return {
+            "source": source,
+            "transition_source": bool(transition_source),
             "target": target,
             "array_layer": int(array_layer),
             "target_rect": self._normalize_target_rect(target, target_rect),

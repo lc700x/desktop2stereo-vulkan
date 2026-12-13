@@ -1,6 +1,8 @@
 import platform
 import re
 
+from utils.win32_handles import detach_win32_handle
+
 
 OS_NAME = platform.system()
 
@@ -133,15 +135,20 @@ def _get_device_name_from_mss_monitor(monitor_index):
         tl, tt, tr, tb = target['left'], target['top'], target['left'] + target['width'], target['top'] + target['height']
 
     monitors = win32api.EnumDisplayMonitors()
-    for hmon, hdc, rect in monitors:
-        if rect[0] == tl and rect[1] == tt:
-            mi = win32api.GetMonitorInfo(hmon)
-            return mi['Device']
-    # Fallback: match by overlap
-    for hmon, hdc, rect in monitors:
-        if rect[0] <= tl < rect[2] and rect[1] <= tt < rect[3]:
-            mi = win32api.GetMonitorInfo(hmon)
-            return mi['Device']
+    try:
+        for hmon, _hdc, rect in monitors:
+            if rect[0] == tl and rect[1] == tt:
+                mi = win32api.GetMonitorInfo(hmon)
+                return mi['Device']
+        # Fallback: match by overlap
+        for hmon, _hdc, rect in monitors:
+            if rect[0] <= tl < rect[2] and rect[1] <= tt < rect[3]:
+                mi = win32api.GetMonitorInfo(hmon)
+                return mi['Device']
+    finally:
+        for hmon, hdc, _rect in monitors:
+            detach_win32_handle(hmon)
+            detach_win32_handle(hdc)
     return win32api.EnumDisplayDevices(None, 0).DeviceName
 
 

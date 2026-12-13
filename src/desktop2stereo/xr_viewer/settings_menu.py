@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
-from theme_tokens import MOONLIGHT_BLUE_COLORS
+from theme_tokens import MOONLIGHT_BLUE_COLORS, MOONLIGHT_BLUE_RADII
 
 SETTINGS_MENU_TEXTURE_SIZE = (1024, 832)
 SETTINGS_MENU_WORLD_SIZE = (0.95, 0.77)
@@ -25,11 +25,7 @@ OPENXR_MENU_COLORS.update(
         "destructive_text": MOONLIGHT_BLUE_COLORS["action_destructive_text"],
     }
 )
-OPENXR_MENU_RADII = {
-    "panel": 28,
-    "group": 16,
-    "control": 14,
-}
+OPENXR_MENU_RADII = dict(MOONLIGHT_BLUE_RADII)
 _GRID = 8
 _MENU_GROUP_PADDING = 16
 _MENU_GROUP_GAP = 16
@@ -181,7 +177,7 @@ PICTURE_DEFAULTS = {
     "vulkan_projection_min_lod": 0.0,
     "vulkan_projection_max_lod": 0.35,
     "vulkan_projection_mip_lod_bias": -0.35,
-    "vulkan_projection_rcas_sharpness": 0.25,
+    "vulkan_projection_rcas_sharpness": 0.5,
 }
 
 

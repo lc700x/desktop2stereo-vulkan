@@ -8,6 +8,7 @@ the existing action queue. The floating launcher uses the same Flet window.
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 import math
 import multiprocessing
@@ -17,11 +18,21 @@ import subprocess
 import threading
 import time
 from ctypes import wintypes
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 from gui.localization import gettext_for, normalize_locale
+from gui.ui_components import (
+    action_button_style,
+    make_environment_preview_card,
+    make_semantic_slider,
+    make_stateful_tile,
+)
+from gui.ui_components import (
+    navigation_button_style as shared_navigation_button_style,
+)
 
 from .settings_menu import (
     _MENU_CONTROL_GAP,
@@ -62,12 +73,22 @@ _FLET_GROUP_PADDING = round(_MENU_GROUP_PADDING * _FLET_LAYOUT_SCALE)
 _FLET_SPACING = round(_MENU_GROUP_GAP * _FLET_LAYOUT_SCALE)
 _FLET_INNER_SPACING = round(_MENU_CONTROL_GAP * _FLET_LAYOUT_SCALE)
 _FLET_TITLE_HEIGHT = round(_MENU_TITLE_HEIGHT * _FLET_LAYOUT_SCALE)
+_FLET_CONTENT_WIDTH = (
+    _FLET_PANEL_SIZE[0]
+    - _FLET_SIDEBAR_WIDTH
+    - 3 * _FLET_OUTER_PADDING
+    - _FLET_SPACING
+)
 _FLET_BUTTON_PADDING_X = 8
 _FLET_BUTTON_PADDING_Y = 4
 _FLET_BUTTON_HEIGHT = 40
 _FLET_SECONDARY_BUTTON_HEIGHT = _FLET_BUTTON_HEIGHT
 _FLET_STEP_BUTTON_SIZE = round(64 * _FLET_LAYOUT_SCALE / 8.0) * 8
+_FLET_ENVIRONMENT_CARD_HEIGHT = 120
+_FLET_ENVIRONMENT_CARD_WIDTH = 160
+_FLET_ENVIRONMENT_COLUMNS = 3
 _FLET_FONT_ASSETS_DIR = Path(__file__).resolve().parent / "fonts"
+_ENVIRONMENTS_ROOT = Path(__file__).resolve().parent / "environments"
 
 
 class _JobObjectBasicLimitInformation(ctypes.Structure):
@@ -253,6 +274,94 @@ def _reset_button_width_for_group(group_key: str) -> int:
     return _compact_flet_dimension(120)
 
 
+@lru_cache(maxsize=64)
+def _environment_preview_png(key: str) -> bytes:
+    """Return a stable square-cropped PNG for one environment preview card."""
+    from PIL import Image, ImageDraw, ImageOps
+
+    width, height = 320, 180
+    safe_key = Path(str(key)).name
+    preview = None
+    for filename in ("preview.jpg", "preview.png"):
+        path = _ENVIRONMENTS_ROOT / safe_key / filename
+        if not path.is_file():
+            continue
+        try:
+            with Image.open(path) as source:
+                preview = ImageOps.fit(
+                    source.convert("RGB"),
+                    (width, height),
+                    method=Image.Resampling.LANCZOS,
+                    centering=(0.5, 0.5),
+                )
+            break
+        except (OSError, ValueError):
+            continue
+
+    if preview is None:
+        preview = Image.new("RGB", (width, height), _menu_color("surface"))
+        draw = ImageDraw.Draw(preview)
+        draw.ellipse(
+            (width * 0.18, height * 0.15, width * 0.82, height * 0.95),
+            fill=_menu_color("surface_container"),
+        )
+        draw.line(
+            (width * 0.28, height * 0.62, width * 0.72, height * 0.62),
+            fill=_menu_color("outline"),
+            width=4,
+        )
+
+    buffer = BytesIO()
+    preview.save(buffer, format="PNG", compress_level=3)
+    return buffer.getvalue()
+
+
+@lru_cache(maxsize=16)
+def _curvature_preview_png(depth: int, color_token: str) -> bytes:
+    """Draw the same curvature silhouette used by the in-headset shape cards."""
+    from PIL import Image, ImageDraw
+
+    scale = 4
+    width, height = 96, 48
+    image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    center_x = width * scale / 2
+    half_span = 31 * scale
+    arc_y = 14 * scale
+    points = []
+    for index in range(33):
+        fraction = index / 32.0
+        x = center_x - half_span + 2 * half_span * fraction
+        y = arc_y + max(0, int(depth)) * scale * (
+            1.0 - (2.0 * fraction - 1.0) ** 2
+        )
+        points.append((x, y))
+    draw.line(
+        points,
+        fill=_menu_color(color_token),
+        width=3 * scale,
+        joint="curve",
+    )
+    image = image.resize((width, height), Image.Resampling.LANCZOS)
+    buffer = BytesIO()
+    image.save(buffer, format="PNG", compress_level=3)
+    return buffer.getvalue()
+
+
+def _png_data_uri(data: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+
+
+@lru_cache(maxsize=64)
+def _environment_preview_src(key: str) -> str:
+    return _png_data_uri(_environment_preview_png(key))
+
+
+@lru_cache(maxsize=16)
+def _curvature_preview_src(depth: int, color_token: str) -> str:
+    return _png_data_uri(_curvature_preview_png(depth, color_token))
+
+
 def _flet_icon_for_control(ft: Any, control: Any) -> Any | None:
     icon_name = {
         "rotate_left": "ROTATE_LEFT",
@@ -286,45 +395,8 @@ def _action_button_colors(
 
 
 def _navigation_button_style(ft: Any, active: bool) -> Any:
-    state = ft.ControlState
-    return ft.ButtonStyle(
-        bgcolor={
-            state.DEFAULT: (
-                _menu_color("selection_container")
-                if active else _menu_color("surface")
-            ),
-            state.HOVERED: _menu_color("surface_container_high"),
-            state.FOCUSED: _menu_color("surface_container_high"),
-            state.PRESSED: _menu_color("primary"),
-            state.DISABLED: _menu_color("surface_container"),
-        },
-        color={
-            state.DEFAULT: _menu_color("selection_text"),
-            state.HOVERED: _menu_color("selection_text"),
-            state.FOCUSED: _menu_color("selection_text"),
-            state.PRESSED: _menu_color("primary_state_text"),
-            state.DISABLED: _menu_color("text_disabled"),
-        },
-        icon_color={
-            state.DEFAULT: (
-                _menu_color("selection_text") if active else _menu_color("text_primary")
-            ),
-            state.HOVERED: _menu_color("primary_hover"),
-            state.FOCUSED: _menu_color("primary_hover"),
-            state.PRESSED: _menu_color("primary_state_text"),
-            state.DISABLED: _menu_color("text_disabled"),
-        },
-        padding=ft.Padding.symmetric(
-            horizontal=_FLET_BUTTON_PADDING_X,
-            vertical=_FLET_BUTTON_PADDING_Y,
-        ),
-        elevation=0,
-        text_style=ft.TextStyle(size=14, weight=ft.FontWeight.W_600),
-        shape=ft.RoundedRectangleBorder(
-            radius=OPENXR_MENU_RADII["control"],
-        ),
-        alignment=ft.Alignment.CENTER_LEFT,
-    )
+    del ft
+    return shared_navigation_button_style(active)
 
 
 def _make_step_button_style(ft: Any, *, placement: bool = False) -> Any:
@@ -738,6 +810,19 @@ def _button_row_group(key: str) -> str | None:
     return None
 
 
+def _shape_group_items(items: list[Any]) -> tuple[list[Any], list[Any]]:
+    """Split curvature presets from the optional custom-curvature slider."""
+    presets = [
+        item for item in items
+        if str(item.key).startswith("screen:type:")
+    ]
+    detail_items = [
+        item for item in items
+        if not str(item.key).startswith("screen:type:")
+    ]
+    return presets, detail_items
+
+
 def _run_flet_desktop_settings_app(
     snapshots: Any,
     actions: Any,
@@ -830,6 +915,7 @@ def _run_flet_desktop_settings_app(
             expand=True,
             scroll=ft.ScrollMode.AUTO,
             spacing=_FLET_SPACING,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
         )
         body = ft.Container(
             content=body_content,
@@ -1160,32 +1246,17 @@ def _run_flet_desktop_settings_app(
                 active = _control_is_selected(key, values)
                 destructive = key == "runtime:stop"
                 enabled = bool(control.enabled)
-                state = ft.ControlState
-                background, text_color, hover_color, pressed_color = (
-                    _action_button_colors(active, destructive, enabled)
-                )
                 button_height = _button_height_for_key(key)
                 button_width = (
                     width if width is not None
                     else _FLET_SIDEBAR_CONTROL_WIDTH if destructive
                     else None
                 )
-                state_text_colors = {
-                    state.DEFAULT: text_color,
-                    state.HOVERED: (
-                        _menu_color("destructive_text")
-                        if destructive else _menu_color("primary_state_text")
-                    ),
-                    state.FOCUSED: (
-                        _menu_color("destructive_text")
-                        if destructive else _menu_color("primary_state_text")
-                    ),
-                    state.PRESSED: (
-                        _menu_color("destructive_text")
-                        if destructive else _menu_color("primary_state_text")
-                    ),
-                    state.DISABLED: _menu_color("text_disabled"),
-                }
+                variant = (
+                    "danger" if destructive
+                    else "primary" if active
+                    else "surface"
+                )
                 return ft.FilledButton(
                     content=ft.Text(
                         translate(str(control.label)),
@@ -1199,29 +1270,14 @@ def _run_flet_desktop_settings_app(
                     width=button_width,
                     height=button_height,
                     expand=expand,
-                    style=ft.ButtonStyle(
-                        bgcolor={
-                            state.DEFAULT: background,
-                            state.HOVERED: hover_color,
-                            state.FOCUSED: hover_color,
-                            state.PRESSED: pressed_color,
-                            state.DISABLED: _menu_color("surface_container_high"),
-                        },
-                        color=state_text_colors,
-                        icon_color=state_text_colors,
+                    style=action_button_style(
+                        variant,
+                        radius=OPENXR_MENU_RADII["control"],
                         padding=ft.Padding.symmetric(
                             horizontal=_FLET_BUTTON_PADDING_X,
                             vertical=_FLET_BUTTON_PADDING_Y,
                         ),
-                        elevation=0,
-                        text_style=ft.TextStyle(
-                            size=14,
-                            weight=ft.FontWeight.W_600,
-                        ),
-                        shape=ft.RoundedRectangleBorder(
-                            radius=OPENXR_MENU_RADII["control"],
-                        ),
-                        alignment=ft.Alignment.CENTER,
+                        text_size=14,
                     ),
                 )
 
@@ -1304,15 +1360,12 @@ def _run_flet_desktop_settings_app(
                     text_align=ft.TextAlign.RIGHT,
                     color=_menu_color("text_secondary"),
                 )
-                slider = ft.Slider(
+                slider = make_semantic_slider(
+                    "primary",
                     value=current,
-                    min=float(control.minimum),
-                    max=float(control.maximum),
+                    minimum=float(control.minimum),
+                    maximum=float(control.maximum),
                     divisions=_slider_divisions(control),
-                    active_color=_menu_color("primary"),
-                    inactive_color=_menu_color("track"),
-                    thumb_color=_menu_color("text_primary"),
-                    overlay_color=_menu_color("primary_hover_container"),
                     on_change=queue_slider(
                         key,
                         value_label,
@@ -1376,6 +1429,85 @@ def _run_flet_desktop_settings_app(
                     spacing=_FLET_INNER_SPACING,
                 )
 
+            def curvature_tile(control: Any) -> Any:
+                key = str(control.key)
+                selected = _control_is_selected(key, values)
+                depth = {
+                    "screen:type:flat": 0,
+                    "screen:type:subtle": 7,
+                    "screen:type:medium": 13,
+                    "screen:type:deep": 20,
+                    "screen:type:custom": 13,
+                }.get(key, 13)
+                icon_token = "primary_state_text" if selected else "text_primary"
+                content = ft.Column(
+                    controls=[
+                        ft.Image(
+                            src=_curvature_preview_src(depth, icon_token),
+                            width=48,
+                            height=24,
+                            fit=ft.BoxFit.CONTAIN,
+                        ),
+                        ft.Text(
+                            translate(str(control.label)),
+                            size=13,
+                            weight=ft.FontWeight.W_600,
+                            color=_menu_color("text_primary"),
+                            max_lines=1,
+                            no_wrap=True,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                    ],
+                    spacing=4,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    alignment=ft.MainAxisAlignment.CENTER,
+                )
+                return make_stateful_tile(
+                    content,
+                    selected=selected,
+                    enabled=bool(control.enabled),
+                    on_click=queue_button(key),
+                    width=_compact_flet_dimension(120),
+                    height=_compact_flet_dimension(80),
+                    padding=ft.Padding.symmetric(horizontal=4, vertical=4),
+                    tooltip=translate(str(control.label)),
+                )
+
+            def environment_preview_card(control: Any) -> Any:
+                key = str(control.key)
+                model_key = key.split(":", 2)[2]
+                label = translate(str(control.label))
+                return make_environment_preview_card(
+                    label=label,
+                    image_src=_environment_preview_src(model_key),
+                    selected=_control_is_selected(key, values),
+                    enabled=bool(control.enabled),
+                    on_click=queue_button(key),
+                    width=_FLET_ENVIRONMENT_CARD_WIDTH,
+                    height=_FLET_ENVIRONMENT_CARD_HEIGHT,
+                    tooltip=label,
+                )
+
+            def environment_rows(items: list[Any]) -> list[Any]:
+                rows: list[Any] = []
+                for offset in range(0, len(items), _FLET_ENVIRONMENT_COLUMNS):
+                    row_items = items[offset:offset + _FLET_ENVIRONMENT_COLUMNS]
+                    controls = [environment_preview_card(item) for item in row_items]
+                    controls.extend(
+                        ft.Container(width=_FLET_ENVIRONMENT_CARD_WIDTH)
+                        for _ in range(_FLET_ENVIRONMENT_COLUMNS - len(row_items))
+                    )
+                    rows.append(
+                        ft.Row(
+                            controls=controls,
+                            spacing=_FLET_SPACING,
+                            run_spacing=_FLET_SPACING,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        )
+                    )
+                return rows
+
             content: list[Any] = []
             for group_key, group_items in slider_key_groups.items():
                 reset_items = [
@@ -1405,34 +1537,37 @@ def _run_flet_desktop_settings_app(
                         )
                     )
 
-                screen_row = (
-                    [item for item in items if str(item.key).startswith("screen:type:")]
-                    if group_key == "screen_shape"
-                    else [item for item in items if str(item.key).startswith("screen:rotate:")]
-                    if group_key == "screen_rotation"
-                    else None
-                )
-                if screen_row is not None:
-                    button_width = (
-                        _compact_flet_dimension(96)
-                        if group_key == "screen_shape" else None
-                    )
-                    row_buttons = [
-                        make_button(
-                            item,
-                            width=button_width,
-                            expand=1 if group_key == "screen_rotation" else None,
+                if group_key == "room_models":
+                    children.extend(environment_rows(items))
+                elif group_key == "screen_shape":
+                    shape_items, shape_details = _shape_group_items(items)
+                    children.append(
+                        ft.Row(
+                            controls=[curvature_tile(item) for item in shape_items],
+                            spacing=_FLET_SPACING,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         )
-                        for item in screen_row
+                    )
+                    for item in shape_details:
+                        if str(item.kind) == "slider":
+                            children.append(render_slider(item))
+                elif group_key == "screen_rotation":
+                    rotation_items = [
+                        item for item in items
+                        if str(item.key).startswith("screen:rotate:")
                     ]
                     children.append(
                         ft.Row(
-                            controls=row_buttons,
+                            controls=[
+                                make_button(
+                                    item,
+                                    width=_compact_flet_dimension(320),
+                                )
+                                for item in rotation_items
+                            ],
                             alignment=ft.MainAxisAlignment.CENTER,
                             spacing=_FLET_SPACING,
-                            expand=group_key == "screen_rotation",
-                            wrap=group_key != "screen_rotation",
-                            run_spacing=_FLET_SPACING,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         )
                     )
                 else:
@@ -1516,15 +1651,39 @@ def _run_flet_desktop_settings_app(
                     group_titles.get(group_key)
                     or OPENXR_MENU_GROUP_LABELS.get(group_key, "")
                 )
+                group_card_height = None
+                if group_key == "screen_shape":
+                    custom_curve = any(
+                        str(item.key) == "screen:curve_half_angle_deg"
+                        for item in items
+                    )
+                    group_card_height = (
+                        2 * _FLET_GROUP_PADDING
+                        + _compact_flet_dimension(80)
+                        + _FLET_SPACING
+                        + (_compact_flet_dimension(104) + _FLET_SPACING if custom_curve else 0)
+                        + (_FLET_SECONDARY_BUTTON_HEIGHT + _FLET_SPACING if reset_items else 0)
+                    )
+                elif group_key == "room_models" and items:
+                    rows = math.ceil(len(items) / _FLET_ENVIRONMENT_COLUMNS)
+                    group_card_height = (
+                        2 * _FLET_GROUP_PADDING
+                        + rows * _FLET_ENVIRONMENT_CARD_HEIGHT
+                        + max(0, rows - 1) * _FLET_SPACING
+                    )
                 group_card = ft.Container(
                     content=ft.Column(
                         controls=children,
                         spacing=_FLET_SPACING,
+                        tight=True,
                         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                     ),
+                    width=_FLET_CONTENT_WIDTH,
+                    height=group_card_height,
                     bgcolor=_menu_color("surface_container"),
                     border_radius=OPENXR_MENU_RADII["group"],
                     padding=_FLET_GROUP_PADDING,
+                    clip_behavior=ft.ClipBehavior.HARD_EDGE,
                 )
                 group_content: Any = group_card
                 if group_title:

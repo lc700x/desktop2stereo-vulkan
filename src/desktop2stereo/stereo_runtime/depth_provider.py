@@ -1541,7 +1541,11 @@ class AutoDepthProvider:
             ))
             factories.append(("PyTorch CUDA", lambda: self._torch_provider(cfg.device)))
         elif device_type == "cuda" and getattr(torch.version, "hip", None):
-            from .providers.amd import create_migraphx_rocm_provider, is_migraphx_available
+            from .providers.amd import (
+                create_migraphx_rocm_provider,
+                create_pytorch_rocm_provider,
+                is_migraphx_available,
+            )
 
             if is_migraphx_available():
                 factories.append((
@@ -2114,6 +2118,10 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
     cfg = config if isinstance(config, DepthProviderConfig) else DepthProviderConfig(**(config or {}))
     backend = cfg.backend
     device = torch.device(cfg.device)
+    if backend == "distill_base_nvidia" and device.type == "mps":
+        # The provider config's legacy NVIDIA default must not override an
+        # explicitly requested Apple device.
+        backend = "pytorch_mps"
 
     if cfg.gpu_only and device.type == "cpu":
         raise RuntimeError("GPU-only depth inference requires a GPU compute device; CPU fallback is disabled")
