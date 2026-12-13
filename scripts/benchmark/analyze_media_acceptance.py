@@ -180,9 +180,99 @@ def summarize_run(data: dict, warmup_s: float = 10.0) -> dict:
                   "layers": dict(Counter(row["layers"] for row in paused if "layers" in row))},
         "xr_session_states": dict(Counter(row.get("session_state") for row in data.get("observations", [])
                                           if "session_state" in row)),
+        "depth_validation": data.get("depth_validation"),
         "capture_overwrites": sum(bool(row.get("overwritten")) for row in data.get("captures", [])),
         "limits": "Clock-ledger evidence only; DAC excludes remote audio transport and acoustic output. "
                   "Non-integral video/display ratios require pulldown, not uniform frame intervals.",
+    }
+
+
+def summarize_moonlight_run(data: dict, warmup_s: float = 10.0) -> dict:
+    """Summarize host-side Moonlight submissions without claiming client timing."""
+
+    moonlight = data.get("moonlight_host_only") or {}
+    submissions = [
+        row
+        for row in moonlight.get("submissions", [])
+        if isinstance(row, dict)
+        and isinstance(row.get("t"), (int, float))
+        and float(row["t"]) >= warmup_s
+    ]
+    times = [float(row["t"]) for row in submissions]
+    intervals = [(b - a) * 1000.0 for a, b in pairwise(times) if b >= a]
+    measured = bool(moonlight.get("sustained_host_run")) and len(submissions) >= 2
+    return {
+        "status": "measured" if measured else "moonlight_loopback_failed",
+        "backend": data.get("backend"),
+        "mode": data.get("mode"),
+        "gpu": data.get("gpu"),
+        "settings": data.get("settings"),
+        "rc": data.get("rc"),
+        "warmup_s": warmup_s,
+        "submission_count": len(submissions),
+        "host_submission_fps": (
+            (len(times) - 1) / (times[-1] - times[0])
+            if len(times) > 1 and times[-1] > times[0]
+            else None
+        ),
+        "submission_interval_ms": distribution(intervals),
+        "encoded_bytes_drained": moonlight.get("encoded_bytes_drained"),
+        "synthetic_bridge_handshake": moonlight.get("synthetic_bridge_handshake"),
+        "depth_validation": data.get("depth_validation"),
+        "client_timing_available": False,
+        "limits": "Host submission evidence only; client network and display timing are not measured.",
+    }
+
+
+def summarize_stream_run(data: dict, warmup_s: float = 10.0) -> dict:
+    """Summarize RTMP host submissions and the independent loopback decoder."""
+
+    submissions = [
+        row
+        for row in data.get("stream_submissions", [])
+        if isinstance(row, dict)
+        and isinstance(row.get("t"), (int, float))
+        and float(row["t"]) >= warmup_s
+    ]
+    times = [float(row["t"]) for row in submissions]
+    intervals = [(b - a) * 1000.0 for a, b in pairwise(times) if b >= a]
+    probe = ((data.get("rtmp_loopback") or {}).get("probe") or {})
+    frame_count = probe.get("frame_count")
+    probe_seconds = probe.get("probe_seconds")
+    decoded_fps = (
+        float(frame_count) / float(probe_seconds)
+        if isinstance(frame_count, (int, float))
+        and isinstance(probe_seconds, (int, float))
+        and float(probe_seconds) > 0.0
+        else None
+    )
+    measured = bool(submissions) and probe.get("ok") is True
+    return {
+        "status": "measured" if measured else "rtmp_loopback_failed",
+        "backend": data.get("backend"),
+        "mode": data.get("mode"),
+        "gpu": data.get("gpu"),
+        "settings": data.get("settings"),
+        "rc": data.get("rc"),
+        "warmup_s": warmup_s,
+        "submission_count": len(submissions),
+        "submission_interval_ms": distribution(intervals),
+        "host_submission_fps": (
+            (len(times) - 1) / (times[-1] - times[0])
+            if len(times) > 1 and times[-1] > times[0]
+            else None
+        ),
+        "decoded_frame_count": frame_count,
+        "decoded_fps": decoded_fps,
+        "probe": probe,
+        "scenario_event_count": len(data.get("scenario_events", [])),
+        "scenario_errors": data.get("scenario_errors", []),
+        "media": data.get("media"),
+        "depth_validation": data.get("depth_validation"),
+        "limits": (
+            "Loopback decoder evidence proves the local RTMP path carried decodable video; "
+            "it does not measure a remote client's network, DAC, or acoustic latency."
+        ),
     }
 
 
@@ -192,8 +282,18 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--warmup", type=float, default=10.0)
     args = parser.parse_args()
-    result = {str(path.resolve()): summarize_run(json.loads(path.read_text(encoding="utf-8")), args.warmup)
-              for path in args.inputs}
+    result = {}
+    for path in args.inputs:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mode = str(data.get("mode") or "").casefold()
+        summary = (
+            summarize_stream_run(data, args.warmup)
+            if mode == "rtmp"
+            else summarize_moonlight_run(data, args.warmup)
+            if mode == "moonlight"
+            else summarize_run(data, args.warmup)
+        )
+        result[str(path.resolve())] = summary
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.output:
         args.output.write_text(text, encoding="utf-8")

@@ -34,7 +34,7 @@ def test_rocm_uses_migraphx_when_enabled(monkeypatch, tmp_path):
     )
 
     assert config.depth_backend == "migraphx_rocm"
-    assert config.build_migraphx_graph is True
+    assert config.build_migraphx_graph is False
     assert config.use_cuda_graph is False
 
 
@@ -74,7 +74,7 @@ def test_rocm_int8_uses_fp32_source_and_migraphx(monkeypatch, tmp_path):
     assert config.depth_backend == "migraphx_rocm"
     assert config.precision == "int8"
     assert config.onnx_dtype == "fp32"
-    assert config.build_migraphx_graph is True
+    assert config.build_migraphx_graph is False
 
 
 def test_rocm_fp8_uses_fp32_source_and_migraphx(monkeypatch, tmp_path):
@@ -93,7 +93,7 @@ def test_rocm_fp8_uses_fp32_source_and_migraphx(monkeypatch, tmp_path):
     assert config.depth_backend == "migraphx_rocm"
     assert config.precision == "fp8"
     assert config.onnx_dtype == "fp32"
-    assert config.build_migraphx_graph is True
+    assert config.build_migraphx_graph is False
 
 
 def test_nvidia_fp8_uses_tensorrt_and_fp32_source(monkeypatch, tmp_path):
@@ -112,7 +112,7 @@ def test_nvidia_fp8_uses_tensorrt_and_fp32_source(monkeypatch, tmp_path):
     assert config.depth_backend == "tensorrt_native"
     assert config.precision == "fp8"
     assert config.onnx_dtype == "fp32"
-    assert config.build_trt_engine is True
+    assert config.build_trt_engine is False
 
 
 def test_nvidia_int8_uses_tensorrt_and_fp32_source(monkeypatch, tmp_path):
@@ -131,7 +131,34 @@ def test_nvidia_int8_uses_tensorrt_and_fp32_source(monkeypatch, tmp_path):
     assert config.depth_backend == "tensorrt_native"
     assert config.precision == "int8"
     assert config.onnx_dtype == "fp32"
-    assert config.build_trt_engine is True
+    assert config.build_trt_engine is False
+
+
+def test_nvidia_recompile_checkbox_is_the_only_cached_engine_rebuild_request(monkeypatch, tmp_path):
+    monkeypatch.setattr(torch.version, "hip", None)
+
+    normal = runtime_config_from_d2s_settings(
+        {
+            "Depth Model": "Distill-Any-Depth-Base",
+            "TensorRT": True,
+        },
+        cache_dir=tmp_path,
+        device="cuda",
+    )
+    forced = runtime_config_from_d2s_settings(
+        {
+            "Depth Model": "Distill-Any-Depth-Base",
+            "TensorRT": True,
+            "Recompile TensorRT": True,
+        },
+        cache_dir=tmp_path,
+        device="cuda",
+    )
+
+    assert normal.build_trt_engine is False
+    assert normal.force_rebuild_trt is False
+    assert forced.build_trt_engine is True
+    assert forced.force_rebuild_trt is True
 
 
 def test_int8_without_accelerator_falls_back_to_fp16(monkeypatch, tmp_path):

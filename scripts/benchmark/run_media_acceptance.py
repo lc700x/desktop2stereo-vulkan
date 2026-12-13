@@ -7,7 +7,9 @@ import hashlib
 import json
 import math
 import os
+import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -15,8 +17,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "src" / "desktop2stereo"
+INVOCATION_CWD = Path.cwd()
 sys.path[:0] = [str(ROOT / "src"), str(APP)]
 os.chdir(APP)
+
+
+def _cli_path(value: str | Path) -> Path:
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else INVOCATION_CWD / path
 
 
 def _file_fingerprint(path: Path):
@@ -30,7 +38,7 @@ def _file_fingerprint(path: Path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--backend", choices=["cuda", "rocm"], required=True)
-    parser.add_argument("--mode", choices=["local", "openxr", "moonlight"], required=True)
+    parser.add_argument("--mode", choices=["local", "openxr", "moonlight", "rtmp"], required=True)
     parser.add_argument(
         "--synthetic-moonlight-client",
         action="store_true",
@@ -44,6 +52,11 @@ def main():
     parser.add_argument("--model", help="Override Depth Model for this process")
     parser.add_argument("--resolution", type=int, help="Override Depth Resolution for this process")
     parser.add_argument("--environment-model", help="Override Environment Model for this process")
+    parser.add_argument(
+        "--precision",
+        choices=("FP32", "FP16", "FP8", "INT8", "NVFP4", "INT4"),
+        help="Override Precision for this process",
+    )
     parser.add_argument("--seconds", type=float, default=90)
     parser.add_argument("--media", type=Path, help="Video to test without changing saved settings")
     parser.add_argument("--start-position", type=float, default=15.0)
@@ -69,12 +82,19 @@ def main():
         help="Record CUDA stage timings; disable for an uninstrumented FPS run",
     )
     parser.add_argument("--isolate-tools", action="store_true")
+    parser.add_argument("--stream-port", type=int, default=19350)
+    parser.add_argument("--stream-key", default="")
+    parser.add_argument("--stream-probe-seconds", type=float, default=5.0)
     parser.add_argument("--set", action="append", default=[])
     args = parser.parse_args()
     if args.mode == "moonlight" and not args.synthetic_moonlight_client:
         parser.error("Moonlight host-only measurement requires --synthetic-moonlight-client")
     if args.mode != "moonlight" and args.synthetic_moonlight_client:
         parser.error("--synthetic-moonlight-client is only valid with --mode moonlight")
+    if args.stream_port < 1 or args.stream_port > 65535:
+        parser.error("--stream-port must be between 1 and 65535")
+    if args.stream_probe_seconds <= 0.0:
+        parser.error("--stream-probe-seconds must be positive")
     import torch
 
     expected_hip = args.backend == "rocm"
@@ -85,7 +105,7 @@ def main():
         os.environ[key] = value
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
-    output = Path(args.output).resolve()
+    output = _cli_path(args.output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     saved_settings_path = APP / "settings.yaml"
     saved_settings_fingerprint = _file_fingerprint(saved_settings_path)
@@ -158,6 +178,7 @@ def main():
                 "local": "Local Viewer",
                 "openxr": "OpenXR Link",
                 "moonlight": "Moonlight Streamer",
+                "rtmp": "RTMP Streamer",
             }[args.mode],
             "Capture Mode": "File",
             "TensorRT": args.backend == "cuda",
@@ -167,6 +188,25 @@ def main():
             "Parallel Inference Workers": 1,
         }
     )
+    if args.mode == "rtmp":
+        settings.update(
+            {
+                "Stream Protocol": "RTMP",
+                "Streamer Port": int(args.stream_port),
+                "Stream Key": args.stream_key or f"acceptance-{output.stem}",
+                "Video Encoder Backend": "pynv" if args.backend == "cuda" else "amd",
+                "Audio Capture Backend": "none",
+                "Stereo Mix": None,
+                "Use Stream Calibration": False,
+                "Stream Target Bitrate Mbps": 30,
+                "Stream Peak Bitrate Mbps": 40,
+            }
+        )
+    if args.precision:
+        settings["Precision"] = args.precision
+        settings["FP16"] = args.precision == "FP16"
+    if args.mode == "rtmp" and args.media is None:
+        parser.error("--media is required with --mode rtmp")
     if not args.gui_reset_defaults:
         settings["XR Headset Model"] = "Meta Quest 2"
     if args.model:
@@ -176,11 +216,11 @@ def main():
     if args.environment_model is not None:
         settings["Environment Model"] = args.environment_model
     if args.media is not None:
-        media = args.media.resolve(strict=True)
+        media = _cli_path(args.media).resolve(strict=True)
         if not media.is_file():
             parser.error("--media must name a regular file")
         settings["Media Path"] = str(media)
-    next_media = [path.resolve(strict=True) for path in args.next_media]
+    next_media = [_cli_path(path).resolve(strict=True) for path in args.next_media]
     if any(not path.is_file() for path in next_media):
         parser.error("--next-media must name regular files")
     if args.next_position and len(args.next_position) != len(next_media):
@@ -201,6 +241,8 @@ def main():
     moonlight_submissions = []
     moonlight_handshake = {}
     moonlight_sink_bytes = [0]
+    rtmp_submissions = []
+    rtmp_probe = {}
     first_presented = threading.Event()
     scenario_stop = threading.Event()
     started = time.perf_counter()
@@ -373,6 +415,36 @@ def main():
         callback_owner[0] = self
 
     RuntimeCallbacks.__init__ = init_callback
+    original_set_stream_output = RuntimeCallbacks.set_stream_output
+
+    def set_stream_output(self, stream_output):
+        if args.mode == "rtmp" and stream_output is not None:
+            for method_name in (
+                "submit_frame",
+                "submit_cuda_frame",
+                "submit_vulkan_stereo_frame",
+                "submit_native_d3d11_surface",
+            ):
+                original_submit = getattr(stream_output, method_name, None)
+                if not callable(original_submit):
+                    continue
+
+                def submit_with_evidence(*call_args, _original=original_submit, _method=method_name, **call_kwargs):
+                    result = _original(*call_args, **call_kwargs)
+                    rtmp_submissions.append(
+                        {
+                            "t": time.perf_counter() - started,
+                            "method": _method,
+                            "result": result if isinstance(result, (bool, int, float)) else None,
+                        }
+                    )
+                    first_presented.set()
+                    return result
+
+                setattr(stream_output, method_name, submit_with_evidence)
+        return original_set_stream_output(self, stream_output)
+
+    RuntimeCallbacks.set_stream_output = set_stream_output
     original_session_update = RuntimeCallbacks.capture_session_update
     def session_update(self, session, control):
         previous = self.capture_session
@@ -694,7 +766,46 @@ def main():
         ),
         flush=True,
     )
+    print(
+        "[Acceptance] effective_runtime="
+        + json.dumps(
+            {
+                "run_mode": utils.RUN_MODE,
+                "stream_mode": utils.STREAM_MODE,
+                "stream_port": utils.STREAM_PORT,
+                "settings_run_mode": settings.get("Run Mode"),
+                "settings_stream_protocol": settings.get("Stream Protocol"),
+            },
+            sort_keys=True,
+        ),
+        flush=True,
+    )
     from app_runtime.runtime_entry import run_processing_runtime
+    depth_evidence = []
+    try:
+        from stereo_runtime.depth_quantization import depth_image_stats
+        from stereo_runtime.runtime import StereoRuntime
+
+        for method_name in ("process_rgb_frame", "process_openxr_frame"):
+            original_process = getattr(StereoRuntime, method_name, None)
+            if not callable(original_process):
+                continue
+
+            def process_with_depth_evidence(self, *call_args, _original=original_process, **call_kwargs):
+                result = _original(self, *call_args, **call_kwargs)
+                depth = getattr(result, "depth", None)
+                if depth is not None and len(depth_evidence) < 60:
+                    try:
+                        stats = depth_image_stats(depth).__dict__
+                        stats["device"] = str(getattr(depth, "device", ""))
+                        depth_evidence.append(stats)
+                    except Exception as exc:  # noqa: BLE001 - report, never hide a failed validation
+                        depth_evidence.append({"error": f"{type(exc).__name__}: {exc}"})
+                return result
+
+            setattr(StereoRuntime, method_name, process_with_depth_evidence)
+    except Exception as exc:  # noqa: BLE001 - preserve the main media result if validation cannot attach
+        depth_evidence.append({"error": f"validation attachment failed: {type(exc).__name__}: {exc}"})
 
     def playback_scenario():
         while not first_presented.wait(0.1):
@@ -702,6 +813,13 @@ def main():
                 return
         revision = 0
         control_path = Path(os.environ["D2S_MEDIA_CONTROL_PATH"])
+
+        def latest_generation():
+            if presents:
+                return presents[-1].get("media_generation")
+            if rtmp_submissions:
+                return "rtmp"
+            return None
 
         def send(action, value=None):
             nonlocal revision
@@ -718,7 +836,7 @@ def main():
                         raise
                     time.sleep(0.01 * (attempt + 1))
             event = {"t": time.perf_counter() - started, "action": action,
-                     "media_generation": presents[-1]["media_generation"], "value": value}
+                     "media_generation": latest_generation(), "value": value}
             scenario_events.append(event)
             print("[Acceptance] scenario=" + json.dumps(event), flush=True)
 
@@ -733,11 +851,13 @@ def main():
                 send("play")
             if index == len(next_media):
                 return
+            if args.mode == "rtmp":
+                return
             if scenario_stop.wait(max(0.0, args.switch_after - (time.perf_counter() - video_started))):
                 return
-            generation = presents[-1]["media_generation"]
+            generation = latest_generation()
             send("open", {"path": str(next_media[index]), "mode": "File", "position": next_positions[index]})
-            while presents[-1]["media_generation"] == generation:
+            while latest_generation() == generation:
                 if scenario_stop.wait(0.1):
                     return
 
@@ -756,12 +876,82 @@ def main():
             name="SyntheticMoonlightClient",
             daemon=True,
         ).start()
+
+    def probe_rtmp_loopback():
+        if not first_presented.wait(min(30.0, max(10.0, args.seconds * 0.5))):
+            rtmp_probe.update(ok=False, error="RTMP output did not submit a frame")
+            return
+        runtime_root = APP / "streaming" / "rtmp"
+        ffmpeg = runtime_root / "ffmpeg" / "bin" / "ffmpeg.exe"
+        if not ffmpeg.is_file():
+            rtmp_probe.update(ok=False, error="bundled ffmpeg is unavailable")
+            return
+        stream_key = str(settings.get("Stream Key") or "")
+        url = f"rtmp://127.0.0.1:{int(settings.get('Streamer Port', args.stream_port))}/{stream_key}"
+        command = [
+            str(ffmpeg),
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-rtmp_live",
+            "live",
+            "-i",
+            url,
+            "-t",
+            str(float(args.stream_probe_seconds)),
+            "-map",
+            "0:v:0",
+            "-an",
+            "-f",
+            "null",
+            "-",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                check=False,
+                text=True,
+                timeout=float(args.stream_probe_seconds) + 15.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            frames = [
+                int(value)
+                for value in re.findall(r"(?m)^frame=\s*(\d+)\s*$", result.stdout)
+            ]
+            frame_count = max(frames, default=0)
+            rtmp_probe.update(
+                ok=result.returncode == 0 and frame_count > 0,
+                returncode=result.returncode,
+                frame_count=frame_count,
+                probe_seconds=float(args.stream_probe_seconds),
+                error=(result.stderr or "").strip()[-1000:] or None,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            rtmp_probe.update(ok=False, error=f"{type(exc).__name__}: {exc}")
+
+    rtmp_probe_thread = None
+    if args.mode == "rtmp":
+        rtmp_probe_thread = threading.Thread(
+            target=probe_rtmp_loopback, name="RtmpLoopbackProbe", daemon=True
+        )
+        rtmp_probe_thread.start()
     rc = None
     try:
         rc = run_processing_runtime(max_seconds=args.seconds)
     finally:
         scenario_stop.set()
-        if not presents and not moonlight_submissions and rc == 0:
+        if rtmp_probe_thread is not None:
+            rtmp_probe_thread.join(timeout=float(args.stream_probe_seconds) + 20.0)
+        if not presents and not moonlight_submissions and not rtmp_submissions and rc == 0:
+            rc = 3
+        if args.mode == "rtmp" and rc == 0 and (
+            not rtmp_submissions or rtmp_probe.get("ok") is not True
+        ):
             rc = 3
         if (
             args.mode == "moonlight"
@@ -780,13 +970,42 @@ def main():
         saved_settings_unchanged = _file_fingerprint(saved_settings_path) == saved_settings_fingerprint
         if rc == 0 and not saved_settings_unchanged:
             rc = 5
+        runtime_owner = callback_owner[0]
+        stereo_runtime = getattr(getattr(runtime_owner, "context", None), "stereo_runtime", None)
+        provider_report = {}
+        try:
+            provider_report = stereo_runtime.provider_report() if stereo_runtime is not None else {}
+        except Exception as exc:  # noqa: BLE001 - provider diagnostics are best-effort
+            provider_report = {"report_error": f"{type(exc).__name__}: {exc}"}
+        executed_precision = str(provider_report.get("executed_precision") or "").casefold()
+        requested_precision = str(args.precision or "").casefold()
+        precision_verified = None
+        if requested_precision:
+            precision_verified = bool(
+                executed_precision == requested_precision
+                and not provider_report.get("fallback_reason")
+                and provider_report.get("gpu_only") is True
+            )
+            if rc == 0 and not precision_verified:
+                rc = 6
+        depth_valid = bool(depth_evidence) and all(
+            item.get("finite") is True
+            and (item.get("nonfinite_count") or 0) == 0
+            and (item.get("zero_count") or 0) == 0
+            for item in depth_evidence
+        )
+        if rc == 0 and not depth_valid:
+            rc = 7
         output.write_text(
             json.dumps(
                 {
                     "media_sessions": media_sessions,
                     "verification": {
-                        "presentation_clock": "successful_submission_perf_counter" if args.mode == "local"
-                        else "xr_predicted_display_time_qpc_or_explicit_fallback",
+                        "presentation_clock": (
+                            "successful_submission_perf_counter" if args.mode == "local"
+                            else "rtmp_loopback_decoder_frame_count" if args.mode == "rtmp"
+                            else "xr_predicted_display_time_qpc_or_explicit_fallback"
+                        ),
                         "readback_enabled": bool(args.capture_stages),
                         "stage_events_enabled": os.environ.get("D2S_CUDA_STAGE_EVENTS"),
                     },
@@ -795,6 +1014,15 @@ def main():
                     "isolated_settings_path": str(isolated_settings_path),
                     "backend": args.backend,
                     "mode": args.mode,
+                    "provider_report": provider_report,
+                    "precision_requested": requested_precision or None,
+                    "precision_executed": executed_precision or None,
+                    "precision_verified": precision_verified,
+                    "depth_validation": {
+                        "sampled_frames": len(depth_evidence),
+                        "finite_nonzero": depth_valid,
+                        "frames": depth_evidence,
+                    },
                     "profile": "GUI Reset Defaults" if args.gui_reset_defaults else "saved settings overrides",
                     "moonlight_host_only": {
                         "synthetic_bridge_handshake": bool(moonlight_handshake.get("ok")),
@@ -809,6 +1037,11 @@ def main():
                         ),
                         "submissions": moonlight_submissions,
                     } if args.mode == "moonlight" else None,
+                    "rtmp_loopback": {
+                        "submission_count": len(rtmp_submissions),
+                        "probe": dict(rtmp_probe),
+                        "sustained_host_run": bool(rtmp_submissions) and rtmp_probe.get("ok") is True,
+                    } if args.mode == "rtmp" else None,
                     "rc": rc,
                     "gpu": torch.cuda.get_device_name(0),
                     "media": {
@@ -822,14 +1055,15 @@ def main():
                     "settings": {
                         key: settings.get(key)
                         for key in (
-                            "Depth Model", "Depth Resolution", "Stereo Quality", "Render Scale",
-                            "XR Headset Model", "Media Path",
+                            "Depth Model", "Depth Resolution", "Precision", "Stereo Quality", "Render Scale",
+                            "XR Headset Model", "Media Path", "Stream Protocol", "Streamer Port", "Stream Key",
                         )
                     },
                     "elapsed": time.perf_counter() - started,
                     "perf_counter_start": started,
                     "captures": captures,
                     "presents": presents,
+                    "stream_submissions": rtmp_submissions,
                     "observations": observations,
                     "scenario_events": scenario_events,
                     "scenario_errors": scenario_errors,

@@ -166,6 +166,30 @@ def test_duration_excludes_applied_pause_not_the_earlier_request_timestamp():
     assert result["duration_evidence"]["difference_ms"] == pytest.approx(0.0)
 
 
+def test_rtmp_loopback_requires_decoded_video_and_reports_host_cadence():
+    data = {
+        "mode": "rtmp",
+        "backend": "cuda",
+        "gpu": "test gpu",
+        "rc": 0,
+        "stream_submissions": [{"t": 10.0}, {"t": 10.02}, {"t": 12.0}],
+        "rtmp_loopback": {
+            "probe": {"ok": True, "frame_count": 120, "probe_seconds": 4.0}
+        },
+    }
+    result = analysis.summarize_stream_run(data, warmup_s=0.0)
+    assert result["status"] == "measured"
+    assert result["decoded_fps"] == 30.0
+    assert result["host_submission_fps"] == pytest.approx(1.0)
+
+
+def test_rtmp_loopback_failure_is_not_hidden():
+    result = analysis.summarize_stream_run(
+        {"mode": "rtmp", "stream_submissions": [{"t": 1.0}], "rtmp_loopback": {"probe": {"ok": False}}}
+    )
+    assert result["status"] == "rtmp_loopback_failed"
+
+
 def test_duration_uses_display_epoch_and_exact_frozen_source_clock_not_callback_delay():
     rows = frames(count=801)
     for row in rows:

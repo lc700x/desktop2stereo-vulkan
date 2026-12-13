@@ -47,6 +47,13 @@ MAX_NORMALIZED_MAE = 0.05
 MIN_BOUNDARY_F1 = 0.85
 MIN_FPS_RATIO = 1.10
 MAX_P95_RATIO = 1.05
+ACCEPTANCE_MODEL_RESOLUTIONS = {
+    "DepthPro2-L": 512,
+    "Distill-Any-Depth-Large": 512,
+    "FlashDepth-L": 512,
+    "DA3MONO-LARGE": 504,
+    "DA3-LARGE": 504,
+}
 IMPLEMENTATION_FILES = (
     "scripts/benchmark/bench_depth_precision_matrix.py",
     "src/desktop2stereo/stereo_runtime/depth_provider.py",
@@ -244,6 +251,19 @@ def _sanitize_payload(value: Any) -> Any:
     return value
 
 
+def long_edge_for_model(model_name: str, default_resolution: int | None = None) -> int:
+    """Return the measured acceptance resolution for a model.
+
+    The acceptance matrix intentionally uses a small explicit map instead of
+    silently changing every registry default.  Models not in the map retain
+    their registry resolution so older benchmark invocations stay compatible.
+    """
+
+    if model_name in ACCEPTANCE_MODEL_RESOLUTIONS:
+        return int(ACCEPTANCE_MODEL_RESOLUTIONS[model_name])
+    return int(default_resolution or 518)
+
+
 def requested_size(long_edge: int) -> tuple[int, int]:
     width = max(1, int(long_edge))
     height = max(1, round(width * 294.0 / 518.0))
@@ -256,6 +276,31 @@ def percentile(values: list[float], q: float) -> float:
     ordered = sorted(values)
     index = min(len(ordered) - 1, max(0, round((len(ordered) - 1) * q)))
     return float(ordered[index])
+
+
+def merge_timing_summaries(summaries: list[dict[str, Any]]) -> dict[str, float | int]:
+    """Merge repeat summaries conservatively for the production gate.
+
+    Raw samples are intentionally not retained in the published report.  The
+    repeat merge therefore uses the lowest throughput and the worst latency
+    percentiles, which prevents a lucky repeat from making a mode pass.
+    """
+
+    valid = [summary for summary in summaries if isinstance(summary, dict) and summary]
+    if not valid:
+        return summarize_ms([])
+    counts = sum(int(summary.get("count") or 0) for summary in valid)
+    return {
+        "count": counts,
+        "mean_ms": max(float(summary.get("mean_ms") or 0.0) for summary in valid),
+        "median_ms": max(float(summary.get("median_ms") or 0.0) for summary in valid),
+        "p90_ms": max(float(summary.get("p90_ms") or 0.0) for summary in valid),
+        "p95_ms": max(float(summary.get("p95_ms") or 0.0) for summary in valid),
+        "p99_ms": max(float(summary.get("p99_ms") or 0.0) for summary in valid),
+        "min_ms": min(float(summary.get("min_ms") or 0.0) for summary in valid),
+        "max_ms": max(float(summary.get("max_ms") or 0.0) for summary in valid),
+        "fps": min(float(summary.get("fps") or 0.0) for summary in valid),
+    }
 
 
 def summarize_ms(values: list[float]) -> dict[str, float | int]:
@@ -546,7 +591,10 @@ def _provider_for(
         onnx_dtype="fp32" if source_onnx == fp32 else "fp16",
         precision=precision,
         calibration_dir=samples_dir,
-        build_engine=True,
+        # Build only a missing graph (or an explicitly invalidated one).
+        # Setting build_engine=True unconditionally recreates a valid TensorRT
+        # engine on every repeat and makes FPS comparisons meaningless.
+        build_engine=not engine_path.is_file(),
         force_rebuild=bool(
             args.force_rebuild
             or (
@@ -806,28 +854,63 @@ def _run_mode(
             return run, depths, provider
 
         timings: list[float] = []
-        for _ in range(max(0, int(args.warmup))):
+        warmup_seconds = float(getattr(args, "warmup_seconds", 0.0) or 0.0)
+        duration_seconds = float(getattr(args, "duration_seconds", 0.0) or 0.0)
+
+        def warmup_once() -> None:
             frames = [
                 _read_rgb(sample_paths[0], long_edge, frame)
                 for frame in range(run["temporal_frames"])
             ]
-            for result, depth in _iter_depth(provider, frames, antialias_strength=antialias_strength):
-                _sync()
-            del frames, result, depth
-        measured_start = time.perf_counter()
-        for _ in range(max(1, int(args.iters))):
+            try:
+                for _result, _depth in _iter_depth(
+                    provider, frames, antialias_strength=antialias_strength
+                ):
+                    _sync()
+            finally:
+                del frames
+
+        if warmup_seconds > 0.0:
+            warmup_deadline = time.perf_counter() + warmup_seconds
+            while time.perf_counter() < warmup_deadline:
+                warmup_once()
+        else:
+            for _ in range(max(0, int(args.warmup))):
+                warmup_once()
+
+        def measure_once() -> None:
             frames = [
                 _read_rgb(sample_paths[0], long_edge, frame)
                 for frame in range(run["temporal_frames"])
             ]
             iteration_start = time.perf_counter()
-            for result, depth in _iter_depth(provider, frames, antialias_strength=antialias_strength):
-                _sync()
-                timings.append((time.perf_counter() - iteration_start) * 1000.0 / len(frames))
-                iteration_start = time.perf_counter()
-            del frames, result, depth
+            try:
+                for _result, _depth in _iter_depth(
+                    provider, frames, antialias_strength=antialias_strength
+                ):
+                    _sync()
+                    timings.append((time.perf_counter() - iteration_start) * 1000.0 / len(frames))
+                    iteration_start = time.perf_counter()
+            finally:
+                del frames
+
+        measured_start = time.perf_counter()
+        if duration_seconds > 0.0:
+            deadline = measured_start + duration_seconds
+            while time.perf_counter() < deadline:
+                measure_once()
+        else:
+            for _ in range(max(1, int(args.iters))):
+                measure_once()
         run["timings"] = summarize_ms(timings)
         run["measured_seconds"] = time.perf_counter() - measured_start
+        run["measurement_protocol"] = {
+            "warmup_seconds": warmup_seconds,
+            "warmup_iterations": 0 if warmup_seconds > 0.0 else max(0, int(args.warmup)),
+            "duration_seconds": duration_seconds,
+            "iteration_budget": 0 if duration_seconds > 0.0 else max(1, int(args.iters)),
+            "temporal_frames": run["temporal_frames"],
+        }
         run["peak_vram_mb"] = _peak_vram_mb()
         run["vram_measurement"] = "device_used_delta"
         run["provider"] = _mode_report(provider, precision)
@@ -838,6 +921,80 @@ def _run_mode(
         run["peak_vram_mb"] = _peak_vram_mb()
         run["vram_measurement"] = "device_used_delta"
         return run, [], provider
+
+
+def _merge_mode_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Reduce two steady-state repeats to one conservative production row."""
+
+    if not runs:
+        return {"status": "failed", "error": "no repeated measurement was produced"}
+    if len(runs) == 1:
+        return runs[0]
+    merged = dict(runs[0])
+    merged["timings"] = merge_timing_summaries(
+        [run.get("timings") or {} for run in runs]
+    )
+    merged["measured_seconds"] = sum(float(run.get("measured_seconds") or 0.0) for run in runs)
+    merged["build_load_ms"] = max(float(run.get("build_load_ms") or 0.0) for run in runs)
+    merged["peak_vram_mb"] = max(
+        (float(run["peak_vram_mb"]) for run in runs if run.get("peak_vram_mb") is not None),
+        default=None,
+    )
+    merged["status"] = "ok" if all(run.get("status") == "ok" for run in runs) else (
+        "quality_failed"
+        if any(run.get("status") == "quality_failed" for run in runs)
+        else "failed"
+    )
+    merged["quality_gate_pass"] = all(bool(run.get("quality_gate_pass")) for run in runs)
+    merged["precision_label_pass"] = all(bool(run.get("precision_label_pass")) for run in runs)
+    merged["error"] = next((run.get("error") for run in runs if run.get("error")), None)
+    protocol = dict(merged.get("measurement_protocol") or {})
+    protocol["repeats"] = len(runs)
+    merged["measurement_protocol"] = protocol
+    merged["repeats"] = runs
+    return merged
+
+
+def _run_mode_repeated(
+    *,
+    platform: str,
+    spec: Any,
+    paths: Any,
+    root: Path,
+    precision: str,
+    long_edge: int,
+    samples_dir: Path,
+    sample_paths: list[Path],
+    args: argparse.Namespace,
+) -> tuple[dict[str, Any], list[Any], Any | None]:
+    """Run the configured number of independent steady-state measurements."""
+
+    repeat_count = max(1, int(getattr(args, "repeats", 1) or 1))
+    runs: list[dict[str, Any]] = []
+    reference_depths: list[Any] | None = None
+    for repeat_index in range(repeat_count):
+        run, depths, provider = _run_mode(
+            platform=platform,
+            spec=spec,
+            paths=paths,
+            root=root,
+            precision=precision,
+            long_edge=long_edge,
+            samples_dir=samples_dir,
+            sample_paths=sample_paths,
+            args=args,
+        )
+        run["repeat_index"] = repeat_index
+        runs.append(run)
+        if depths and reference_depths is None:
+            reference_depths = depths
+        if provider is not None:
+            try:
+                provider.close()
+            except Exception:  # noqa: BLE001, S110 - cleanup must not mask measurement
+                pass
+    merged = _merge_mode_runs(runs)
+    return merged, reference_depths or [], None
 
 
 def _display_gamma_for_spec(spec: Any) -> float:
@@ -896,6 +1053,8 @@ def _precision_availability(
     platform: str,
     spec: Any,
     args: argparse.Namespace,
+    *,
+    long_edge: int | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     from stereo_runtime.gpu_capabilities import detect_gpu_profile, precision_capabilities
 
@@ -904,7 +1063,7 @@ def _precision_availability(
         profile,
         backend=BACKENDS[platform],
         model_name=spec.name,
-        long_edge=int(spec.default_resolution),
+        long_edge=int(long_edge or spec.default_resolution),
         include_unmeasured=True,
     )
     available = [cap.mode for cap in caps if cap.available]
@@ -924,7 +1083,10 @@ def run_platform(args: argparse.Namespace) -> int:
     state["benchmark_config"] = {
         "implementation_sha256": implementation_sha256,
         "warmup": int(args.warmup),
+        "warmup_seconds": float(args.warmup_seconds),
         "measured_iterations": int(args.iters),
+        "duration_seconds": float(args.duration_seconds),
+        "repeats": int(args.repeats),
         "temporal_frames": int(args.temporal_frames),
         "sample_count_per_model": 3,
         "quality_gate": {
@@ -956,10 +1118,12 @@ def run_platform(args: argparse.Namespace) -> int:
     _write_state(state_path, state)
 
     for index, spec in enumerate(specs, 1):
-        long_edge = int(spec.default_resolution)
+        long_edge = long_edge_for_model(spec.name, int(spec.default_resolution))
         key = f"{slug(spec.name)}:{long_edge}"
         print(f"[{args.platform} {index}/{len(specs)}] {spec.name} @ {long_edge}", flush=True)
-        available_modes, unavailable_reasons = _precision_availability(args.platform, spec, args)
+        available_modes, unavailable_reasons = _precision_availability(
+            args.platform, spec, args, long_edge=long_edge
+        )
         requested_modes = [item.strip() for item in args.precisions.split(",") if item.strip()]
         modes = available_modes
         requested_unavailable: list[str] = []
@@ -1060,7 +1224,7 @@ def run_platform(args: argparse.Namespace) -> int:
             if mode not in {"fp16", "fp32"} and "fp16" not in modes:
                 continue
             print(f"  {mode}", flush=True)
-            run, depths, provider = _run_mode(
+            run, depths, provider = _run_mode_repeated(
                 platform=args.platform,
                 spec=spec,
                 paths=paths,
@@ -1256,7 +1420,10 @@ def _runtime_validation_profile(states: list[dict[str, Any]], rows: list[dict[st
             "accelerator_version": accelerator_version,
             "implementation_sha256": benchmark.get("implementation_sha256"),
             "benchmark_warmup": benchmark.get("warmup"),
+            "benchmark_warmup_seconds": benchmark.get("warmup_seconds"),
             "benchmark_iterations": benchmark.get("measured_iterations"),
+            "benchmark_duration_seconds": benchmark.get("duration_seconds"),
+            "benchmark_repeats": benchmark.get("repeats"),
         }
 
     platforms: dict[str, Any] = {}
@@ -1328,6 +1495,77 @@ def _runtime_validation_profile(states: list[dict[str, Any]], rows: list[dict[st
         },
         "platforms": platforms,
     }
+
+
+def _precision_rank(precision: str) -> int:
+    order = ("int4", "int8", "fp8", "nvfp4")
+    return order.index(precision) if precision in order else len(order)
+
+
+def _winner_for_model(platform: str, model: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Choose the fastest measured passing quantized row, else FP16."""
+
+    by_precision = {
+        str(row.get("precision")): row
+        for row in rows
+        if row.get("platform") == platform and row.get("model") == model
+    }
+    baseline = by_precision.get("fp16") or {}
+    candidates = [
+        row
+        for precision, row in by_precision.items()
+        if precision in QUANTIZED and _accelerated_mode_passes(row, baseline)
+    ]
+    candidates.sort(
+        key=lambda row: (
+            -float(row.get("fps") or 0.0),
+            float(row.get("p95_ms") or math.inf),
+            -float(row.get("spearman") or 0.0),
+            float(row.get("normalized_mae") or math.inf),
+            float(row.get("peak_vram_mb") or math.inf),
+            float(row.get("artifact_size_bytes") or math.inf),
+            _precision_rank(str(row.get("precision"))),
+        )
+    )
+    winner = candidates[0] if candidates else baseline
+    winner_precision = "fp16" if not candidates else str(winner.get("precision"))
+    return {
+        "platform": platform,
+        "model": model,
+        "long_edge": winner.get("long_edge"),
+        "winner": winner_precision,
+        "baseline": "fp16",
+        "candidate_precisions": sorted(
+            precision for precision in by_precision if precision in QUANTIZED
+        ),
+        "qualified_precisions": sorted(str(row.get("precision")) for row in candidates),
+        "winner_fps": winner.get("fps"),
+        "winner_p95_ms": winner.get("p95_ms"),
+        "winner_spearman": winner.get("spearman"),
+        "winner_normalized_mae": winner.get("normalized_mae"),
+        "winner_boundary_f1": winner.get("boundary_f1"),
+        "winner_peak_vram_mb": winner.get("peak_vram_mb"),
+        "winner_artifact_size_bytes": winner.get("artifact_size_bytes"),
+        "reason": (
+            "fastest precision passing finite/nonzero, GPU-only, quality, FPS, and P95 gates"
+            if candidates
+            else "no quantized mode passed all production gates; FP16 remains selected"
+        ),
+    }
+
+
+def _precision_selection_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for platform in sorted({str(row.get("platform")) for row in rows if row.get("platform")}):
+        models = sorted(
+            {
+                str(row.get("model"))
+                for row in rows
+                if row.get("platform") == platform and row.get("model")
+            }
+        )
+        result.extend(_winner_for_model(platform, model, rows) for model in models)
+    return result
 
 
 def _speed_order_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1440,7 +1678,28 @@ def merge_reports(args: argparse.Namespace) -> int:
             rows.append(row)
     acceptance_focus = _acceptance_focus_rows(rows)
     speed_order = _speed_order_rows(rows)
+    precision_selection = _precision_selection_rows(rows)
     runtime_profile = _runtime_validation_profile(states, rows)
+    (out_dir / "precision_selection.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "selection_policy": {
+                    "baseline": "fp16",
+                    "minimum_fps_ratio": MIN_FPS_RATIO,
+                    "maximum_p95_ratio": MAX_P95_RATIO,
+                    "minimum_spearman": MIN_SPEARMAN,
+                    "maximum_normalized_mae": MAX_NORMALIZED_MAE,
+                    "minimum_boundary_f1": MIN_BOUNDARY_F1,
+                },
+                "selections": precision_selection,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     (out_dir / "gpu_precision_validation.json").write_text(
         json.dumps(runtime_profile, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -1451,6 +1710,7 @@ def merge_reports(args: argparse.Namespace) -> int:
                 "states": states,
                 "rows": rows,
                 "acceptance_focus": acceptance_focus,
+                "precision_selection": precision_selection,
                 "speed_order": speed_order,
             },
             indent=2,
@@ -1638,9 +1898,36 @@ def merge_reports(args: argparse.Namespace) -> int:
     lines.extend(
         [
             "",
+            "## Production precision selection",
+            "",
+            (
+                "Each model selects the fastest quantized mode that passes finite/nonzero, "
+                "GPU-only, requested-precision, quality, FPS, and P95 gates. If no quantized "
+                "mode passes, FP16 remains the production selection."
+            ),
+            "",
+            "| Platform | Model | Resolution | Winner | Qualified modes | FPS | P95 ms | Spearman | NMAE | VRAM MB |",
+            "|---|---|---:|---|---|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for item in precision_selection:
+        lines.append(
+            f"| {item['platform']} | {item['model']} | {item['long_edge'] or 'n/a'} | "
+            f"{str(item['winner']).upper()} | {', '.join(str(mode).upper() for mode in item['qualified_precisions']) or 'none'} | "
+            f"{_fmt(item.get('winner_fps'), 2)} | {_fmt(item.get('winner_p95_ms'), 2)} | "
+            f"{_fmt(item.get('winner_spearman'))} | {_fmt(item.get('winner_normalized_mae'))} | "
+            f"{_fmt(item.get('winner_peak_vram_mb'), 1)} |"
+        )
+    lines.extend(
+        [
+            "",
             "## Speed-order acceptance",
             "",
-            "Required order: `INT4 > INT8 > FP8 > FP16` using measured mean FPS.",
+            (
+                "Requested order: `INT4 > INT8 > FP8 > FP16` using measured mean FPS. This is "
+                "observational; production selection remains fail-closed when a faster lower "
+                "precision does not pass the validity and quality gates."
+            ),
             "",
             "| Platform | Model | FP16 FPS | FP8 FPS | INT8 FPS | INT4 FPS | Ordered |",
             "|---|---|---:|---:|---:|---:|---|",
@@ -1740,7 +2027,20 @@ def main() -> int:
     parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE_DIR))
     parser.add_argument("--samples-dir", default=str(ROOT / "samples"))
     parser.add_argument("--warmup", type=int, default=10)
+    parser.add_argument(
+        "--warmup-seconds",
+        type=float,
+        default=0.0,
+        help="Wall-clock warmup duration; overrides iteration warmup when positive",
+    )
     parser.add_argument("--iters", type=int, default=50)
+    parser.add_argument(
+        "--duration-seconds",
+        type=float,
+        default=0.0,
+        help="Wall-clock steady-state measurement duration; overrides --iters when positive",
+    )
+    parser.add_argument("--repeats", type=int, default=1, help="Independent steady-state repeats")
     parser.add_argument("--temporal-frames", type=int, default=8)
     parser.add_argument("--depth-antialias-strength", type=float, default=2.0)
     parser.add_argument("--precisions", default="", help="comma-separated mode filter, e.g. fp16,int8,fp8")
@@ -1756,6 +2056,10 @@ def main() -> int:
         return merge_reports(args)
     if not args.platform:
         parser.error("--platform is required unless --merge is used")
+    if args.warmup_seconds < 0.0 or args.duration_seconds < 0.0:
+        parser.error("--warmup-seconds and --duration-seconds must be nonnegative")
+    if args.repeats < 1:
+        parser.error("--repeats must be at least 1")
     if args.doctor:
         return _doctor(args)
     return run_platform(args)

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from .model_artifacts import artifact_paths_for_model
 from .model_registry import ModelRegistry
-from .precision import PrecisionMode, QUANTIZED_PRECISIONS, precision_from_settings
+from .precision import QUANTIZED_PRECISIONS, PrecisionMode, precision_from_settings
 
 if TYPE_CHECKING:
     from .depth_provider import DepthProviderConfig
@@ -404,13 +404,13 @@ def runtime_config_from_d2s_settings(
         device=device,
         onnx_dtype=onnx_dtype,
         precision=precision,
-        build_trt_engine=bool(settings.get("TensorRT", False)) or (
-            precision in QUANTIZED_PRECISIONS and depth_backend == "tensorrt_native"
-        ),
+        # ``TensorRT``/``MIGraphX`` select the backend; only the explicit
+        # recompile checkbox authorizes replacing a cached graph.  Providers
+        # still build automatically when the expected graph is missing, so a
+        # normal launch must not recompile a valid engine on every startup.
+        build_trt_engine=bool(settings.get("Recompile TensorRT", False)),
         force_rebuild_trt=bool(settings.get("Recompile TensorRT", False)),
-        build_migraphx_graph=bool(settings.get("MIGraphX", False)) or (
-            precision in QUANTIZED_PRECISIONS and depth_backend == "migraphx_rocm"
-        ),
+        build_migraphx_graph=bool(settings.get("Recompile MIGraphX", False)),
         force_rebuild_migraphx=bool(settings.get("Recompile MIGraphX", False)),
         use_cuda_graph=(
             _to_bool(cuda_graph_setting)
@@ -510,7 +510,7 @@ def _output_quality_disabled(settings: dict[str, Any]) -> bool:
     """
     try:
         from utils.run_mode import normalize_run_mode
-    except Exception:
+    except Exception:  # noqa: BLE001 - optional settings compatibility probe
         return False
     return normalize_run_mode(str(settings.get("Run Mode", "") or "")) in {
         "OpenXR Link", "Moonlight Streamer", "RTMP Streamer", "MJPEG Streamer",
@@ -537,7 +537,7 @@ def _depth_export_size_from_settings(
     depth_resolution = _optional_int_setting(settings, "Depth Resolution", "depth_resolution")
     if is_zipdepth and explicit_height is None and explicit_width is None:
         short_side = depth_resolution if depth_resolution is not None else 384
-        return max(1, int(short_side)), max(1, int(round(short_side * 518 / 294)))
+        return max(1, int(short_side)), max(1, round(short_side * 518 / 294))
     width = explicit_width if explicit_width is not None else depth_resolution
     if width is None:
         width = int(default_width)
@@ -722,7 +722,7 @@ def preset_for_runtime_mode(mode: str) -> str:
         raise ValueError(f"unknown runtime mode: {mode!r}") from exc
 
 
-def depth_provider_config_from_runtime(config: StereoRuntimeConfig) -> "DepthProviderConfig":
+def depth_provider_config_from_runtime(config: StereoRuntimeConfig) -> DepthProviderConfig:
     from .depth_provider import DepthProviderConfig
 
     backend = config.depth_backend
@@ -828,7 +828,7 @@ def openxr_render_config_from_snapshot(
     )
 
 
-def stereo_config_from_runtime(config: StereoRuntimeConfig) -> "StereoConfig":
+def stereo_config_from_runtime(config: StereoRuntimeConfig) -> StereoConfig:
     from .presets import normalize_preset, stereo_config_for_preset
 
     preset = normalize_preset(config.stereo_preset or preset_for_runtime_mode(config.mode))

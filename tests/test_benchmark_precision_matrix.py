@@ -40,6 +40,29 @@ def test_accelerated_mode_requires_valid_gpu_output_and_faster_than_fp16():
     assert not benchmark._accelerated_mode_passes(_row(precision="int8", fps=120.0, status="quality_failed"), baseline)
 
 
+def test_acceptance_resolution_is_model_specific():
+    benchmark = _benchmark_module()
+    assert benchmark.long_edge_for_model("DA3-LARGE", 518) == 504
+    assert benchmark.long_edge_for_model("DA3MONO-LARGE", 518) == 504
+    assert benchmark.long_edge_for_model("Distill-Any-Depth-Large", 518) == 512
+    assert benchmark.long_edge_for_model("DepthPro2-L", 518) == 512
+    assert benchmark.long_edge_for_model("FlashDepth-L", 518) == 512
+    assert benchmark.long_edge_for_model("unmapped-model", 518) == 518
+
+
+def test_fastest_qualified_quantized_mode_wins_with_fp16_fallback():
+    benchmark = _benchmark_module()
+    rows = [
+        {"platform": "nvidia", "model": "DA3-LARGE", **_row(precision="fp16", fps=100.0)},
+        {"platform": "nvidia", "model": "DA3-LARGE", **_row(precision="int8", fps=120.0)},
+        {"platform": "nvidia", "model": "DA3-LARGE", **_row(precision="fp8", fps=130.0)},
+    ]
+    winner = benchmark._winner_for_model("nvidia", "DA3-LARGE", rows)
+    assert winner["winner"] == "fp8"
+    assert winner["qualified_precisions"] == ["fp8", "int8"]
+    assert benchmark._winner_for_model("nvidia", "missing", rows)["winner"] == "fp16"
+
+
 def test_acceptance_ledger_marks_slower_quantized_mode_as_rejected():
     benchmark = _benchmark_module()
     rows = [
