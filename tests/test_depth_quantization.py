@@ -65,21 +65,25 @@ def test_quality_gate_accepts_close_ranking_and_rejects_large_error():
     bad_comparison = compare_depth_maps(reference, bad)
 
     assert close_comparison.quality_pass is True
-    assert close_comparison.spearman >= 0.90
-    assert bad_comparison.quality_pass is False
+    assert close_comparison.production_quality_pass is True
+    assert close_comparison.spearman >= 0.98
+    assert close_comparison.boundary_f1 >= 0.85
+    assert bad_comparison.production_quality_pass is False
 
 
 def test_depth_noise_gate_rejects_grainy_map_but_keeps_smooth_scale_shift():
     torch.manual_seed(0)
     reference = torch.linspace(0.05, 0.95, 32 * 64).reshape(1, 1, 32, 64)
-    smooth = reference * 1.08 + 0.01
+    smooth = reference * 1.04 + 0.005
     noisy = reference + torch.randn_like(reference) * 0.08
 
     smooth_comparison = compare_depth_maps(reference, smooth)
     noisy_comparison = compare_depth_maps(reference, noisy)
 
     assert smooth_comparison.quality_pass is True
+    assert smooth_comparison.production_quality_pass is True
     assert noisy_comparison.quality_pass is False
+    assert noisy_comparison.production_quality_pass is False
     assert noisy_comparison.detail_noise_ratio > smooth_comparison.detail_noise_ratio
 
 
@@ -111,11 +115,12 @@ def test_validation_requires_valid_depth_quality_and_any_fps_gain():
     reference = torch.linspace(0.01, 1.0, 128).reshape(1, 1, 8, 16)
     comparison = compare_depth_maps(reference, reference * 0.99)
 
-    accepted = validation_report(stats=stats, comparison=comparison, fp32_fps=60.0, int8_fps=61.0)
+    accepted = validation_report(stats=stats, comparison=comparison, fp32_fps=60.0, int8_fps=67.0)
     rejected = validation_report(stats=stats, comparison=comparison, fp32_fps=60.0, int8_fps=60.0)
 
     assert accepted["accepted"] is True
-    assert accepted["quantized_fps"] == 61.0
+    assert accepted["quantized_fps"] == 67.0
+    assert accepted["fps_ratio"] >= 1.10
     assert rejected["accepted"] is False
 
 

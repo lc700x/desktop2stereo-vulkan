@@ -1888,6 +1888,8 @@ class PrecisionFallbackProvider:
             self._activate_fallback(exc)
             return getattr(self._active, "predict_profile")(rgb)
 
+        fallback = None
+        fallback_result = None
         try:
             fallback = self._fallback_factory()
             fallback_result = fallback.predict_profile(rgb)
@@ -1905,16 +1907,26 @@ class PrecisionFallbackProvider:
                 and fallback_stats.zero_count == 0
                 and primary_stats.finite
                 and primary_stats.zero_count == 0
-                and comparison.quality_pass
+                and comparison.production_quality_pass
             )
-        except Exception:
-            return primary_result
+        except Exception as exc:
+            reason = (
+                f"{str(active_precision).upper()} self-validation could not complete safely: "
+                f"{type(exc).__name__}: {exc}"
+            )
+            if fallback is None:
+                raise RuntimeError(reason) from exc
+            self._install_fallback(fallback, reason)
+            if fallback_result is not None:
+                return fallback_result
+            return fallback.predict_profile(rgb)
 
         if not valid:
             reason = (
                 f"{str(active_precision).upper()} self-validation failed: "
                 f"Spearman={comparison.spearman:.4f}, "
                 f"NMAE={comparison.normalized_mae:.4f}, "
+                f"boundaryF1={comparison.boundary_f1:.4f}, "
                 f"noise={comparison.detail_noise_ratio:.4f}; "
                 f"falling back to {self._fallback_precision.upper()}"
             )
@@ -2059,6 +2071,7 @@ def _precision_fallback_ladder(
                 profile,
                 backend=_precision_capability_backend(cfg),
                 model_name=cfg.model_name,
+                long_edge=cfg.depth_resolution,
             )
             available = {capability.mode for capability in capabilities if capability.available}
     except Exception as exc:  # noqa: BLE001 - capability probing must fail closed to FP16

@@ -26,6 +26,7 @@ BACKEND_MIGRAPHX = "migraphx_rocm"
 PRECISION_DISPLAY_ORDER: tuple[PrecisionMode, ...] = (
     "int4",
     "nvfp4",
+    "mxfp4",
     "int8",
     "fp8",
     "fp16",
@@ -39,6 +40,7 @@ class PrecisionCapability:
     available: bool
     reason: str
     source: ArchitectureSource
+    classification: str = "Unavailable"
 
     @property
     def setting(self) -> PrecisionSetting:
@@ -184,29 +186,74 @@ def _model_allowed(model_name: str | None, backend: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _default_classification(mode: PrecisionMode) -> str:
+    return {
+        "fp32": "Compatibility",
+        "fp16": "Recommended",
+        "fp8": "Recommended",
+        "int8": "Model-specific",
+        "nvfp4": "Experimental",
+        "int4": "Experimental",
+    }.get(mode, "Unavailable")
+
+
 def precision_capabilities(
     profile: GpuComputeProfile,
     *,
     backend: str | None = None,
     model_name: str | None = None,
+    long_edge: int | None = None,
+    include_unmeasured: bool = False,
     trt_module: Any | None = None,
     mx_module: Any | None = None,
     quantization_probe: Callable[[PrecisionMode], tuple[bool, str]] | None = None,
 ) -> tuple[PrecisionCapability, ...]:
-    """Resolve every precision mode to an availability decision with a reason."""
+    """Resolve every precision mode to a fail-closed production decision.
+
+    Normal GUI and runtime calls expose quantized modes only when the bundled
+    measured profile matches the exact GPU, runtime, model, and depth
+    resolution. ``include_unmeasured=True`` is reserved for benchmark and
+    developer inspection and deliberately bypasses the measured profile gate so
+    hardware-supported modes can still be tested or revalidated.
+    """
 
     capabilities: dict[PrecisionMode, PrecisionCapability] = {
-        "fp32": PrecisionCapability("fp32", True, "Always available for depth inference.", "architecture"),
+        "fp32": PrecisionCapability(
+            "fp32",
+            True,
+            "FP32 compatibility mode is available for depth inference.",
+            "architecture",
+            "Compatibility",
+        ),
         "fp16": PrecisionCapability(
             "fp16",
             profile.vendor != "cpu",
-            "GPU FP16 is required for this build." if profile.vendor == "cpu" else "GPU FP16 is supported.",
+            (
+                "GPU FP16 is required for this build."
+                if profile.vendor == "cpu"
+                else "FP16 is the default production precision."
+            ),
             "cpu" if profile.vendor == "cpu" else "architecture",
+            "Recommended",
         ),
-        "fp8": PrecisionCapability("fp8", False, "FP8 is not supported on this GPU.", "architecture"),
-        "int8": PrecisionCapability("int8", False, "INT8 is not supported on this GPU.", "architecture"),
-        "nvfp4": PrecisionCapability("nvfp4", False, "NVFP4 requires a native FP4 backend.", "architecture"),
-        "int4": PrecisionCapability("int4", False, "INT4 requires a native INT4 backend.", "architecture"),
+        "fp8": PrecisionCapability(
+            "fp8", False, "FP8 is not supported on this GPU.", "architecture"
+        ),
+        "int8": PrecisionCapability(
+            "int8", False, "INT8 is not supported on this GPU.", "architecture"
+        ),
+        "nvfp4": PrecisionCapability(
+            "nvfp4", False, "NVFP4 requires a measured Blackwell TensorRT path.", "architecture"
+        ),
+        "mxfp4": PrecisionCapability(
+            "mxfp4",
+            False,
+            "MXFP4 remains hidden until TensorRT and MIGraphX have a validated block-scale runtime path.",
+            "runtime",
+        ),
+        "int4": PrecisionCapability(
+            "int4", False, "INT4 requires a measured native low-bit backend.", "architecture"
+        ),
     }
     if profile.vendor == "cpu":
         return tuple(capabilities[mode] for mode in PRECISION_DISPLAY_ORDER)
@@ -215,7 +262,12 @@ def precision_capabilities(
     if not model_allowed:
         for mode in ("fp8", "int8", "nvfp4", "int4"):
             current = capabilities[mode]
-            capabilities[mode] = PrecisionCapability(current.mode, False, model_reason, "model")
+            capabilities[mode] = PrecisionCapability(
+                current.mode,
+                False,
+                model_reason,
+                "model",
+            )
         return tuple(capabilities[mode] for mode in PRECISION_DISPLAY_ORDER)
 
     if backend == BACKEND_TENSORRT and profile.vendor == "nvidia":
@@ -311,25 +363,52 @@ def precision_capabilities(
                 "runtime",
             )
 
-    # Measured profiles are authoritative for quality and speed. This gate is
-    # fail-closed for any model/precision that was benchmarked and did not beat
-    # its FP16 baseline; unmeasured combinations remain runtime-probed.
+    for mode, capability in tuple(capabilities.items()):
+        if not capability.available:
+            continue
+        capabilities[mode] = PrecisionCapability(
+            capability.mode,
+            capability.available,
+            capability.reason,
+            capability.source,
+            _default_classification(mode),
+        )
+
+    if include_unmeasured:
+        return tuple(capabilities[mode] for mode in PRECISION_DISPLAY_ORDER)
+
+    # Production is fail-closed. Only exact measured passes survive; an absent
+    # profile entry is not permission to execute an unvalidated graph.
     from .precision_validation import precision_validation
 
-    for mode, capability in tuple(capabilities.items()):
+    for mode in ("fp8", "int8", "nvfp4", "int4"):
+        capability = capabilities[mode]
         if not capability.available:
             continue
         validation = precision_validation(
             profile,
             model_name=model_name,
             mode=mode,
+            backend=backend,
+            long_edge=long_edge,
         )
-        if validation is not None and not validation.available:
+        if validation is None:
             capabilities[mode] = PrecisionCapability(
                 mode,
                 False,
+                (
+                    "No production validation record exists for this exact GPU, model, "
+                    "runtime, and depth resolution; FP16 remains the safe default."
+                ),
+                "runtime",
+            )
+        else:
+            capabilities[mode] = PrecisionCapability(
+                mode,
+                validation.available,
                 validation.reason,
                 "runtime",
+                validation.classification,
             )
     return tuple(capabilities[mode] for mode in PRECISION_DISPLAY_ORDER)
 
@@ -339,6 +418,8 @@ def precision_settings(
     *,
     backend: str | None,
     model_name: str | None,
+    long_edge: int | None = None,
+    include_unmeasured: bool = False,
     trt_module: Any | None = None,
     mx_module: Any | None = None,
     quantization_probe: Callable[[PrecisionMode], tuple[bool, str]] | None = None,
@@ -349,6 +430,8 @@ def precision_settings(
             profile,
             backend=backend,
             model_name=model_name,
+            long_edge=long_edge,
+            include_unmeasured=include_unmeasured,
             trt_module=trt_module,
             mx_module=mx_module,
             quantization_probe=quantization_probe,

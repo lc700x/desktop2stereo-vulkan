@@ -42,8 +42,11 @@ BACKENDS = {"nvidia": "tensorrt_native", "amd": "migraphx_rocm"}
 TEMPORAL_FAMILIES = {"video-depth-anything", "metric-video-depth-anything", "flashdepth"}
 PRECISION_ORDER = ("fp32", "fp16", "int8", "fp8", "nvfp4", "int4")
 QUANTIZED = frozenset(("int8", "fp8", "nvfp4", "int4"))
-MIN_SPEARMAN = 0.90
-MAX_NORMALIZED_MAE = 0.10
+MIN_SPEARMAN = 0.98
+MAX_NORMALIZED_MAE = 0.05
+MIN_BOUNDARY_F1 = 0.85
+MIN_FPS_RATIO = 1.10
+MAX_P95_RATIO = 1.05
 IMPLEMENTATION_FILES = (
     "scripts/benchmark/bench_depth_precision_matrix.py",
     "src/desktop2stereo/stereo_runtime/depth_provider.py",
@@ -104,10 +107,29 @@ def _cleanup_model_artifacts(paths: Any, cache_dir: Path) -> None:
 
 
 def _accelerated_mode_passes(row: dict[str, Any], baseline: dict[str, Any]) -> bool:
-    """A deployed accelerated mode must be valid, accurate, GPU-only, and faster."""
+    """A production accelerated mode must be valid, accurate, GPU-only, and faster."""
 
     baseline_fps = baseline.get("fps")
     candidate_fps = row.get("fps")
+    baseline_p95 = baseline.get("p95_ms")
+    candidate_p95 = row.get("p95_ms")
+    spearman = row.get("spearman")
+    normalized_mae = row.get("normalized_mae")
+    boundary_f1 = row.get("boundary_f1")
+    fps_ratio = (
+        float(candidate_fps) / float(baseline_fps)
+        if isinstance(baseline_fps, (int, float))
+        and isinstance(candidate_fps, (int, float))
+        and float(baseline_fps) > 0.0
+        else None
+    )
+    p95_ratio = (
+        float(candidate_p95) / float(baseline_p95)
+        if isinstance(baseline_p95, (int, float))
+        and isinstance(candidate_p95, (int, float))
+        and float(baseline_p95) > 0.0
+        else None
+    )
     return bool(
         row.get("status") == "ok"
         and row.get("quality_pass") is True
@@ -116,9 +138,16 @@ def _accelerated_mode_passes(row: dict[str, Any], baseline: dict[str, Any]) -> b
         and (row.get("zero_count") or 0) == 0
         and row.get("precision_label_pass") is True
         and row.get("gpu_only") is True
-        and isinstance(baseline_fps, (int, float))
-        and isinstance(candidate_fps, (int, float))
-        and float(candidate_fps) > float(baseline_fps)
+        and isinstance(spearman, (int, float))
+        and float(spearman) >= MIN_SPEARMAN
+        and isinstance(normalized_mae, (int, float))
+        and float(normalized_mae) <= MAX_NORMALIZED_MAE
+        and isinstance(boundary_f1, (int, float))
+        and float(boundary_f1) >= MIN_BOUNDARY_F1
+        and fps_ratio is not None
+        and fps_ratio >= MIN_FPS_RATIO
+        and p95_ratio is not None
+        and p95_ratio <= MAX_P95_RATIO
     )
 
 
@@ -132,8 +161,18 @@ def _mode_acceptance_label(row: dict[str, Any] | None, baseline: dict[str, Any])
         return status
     baseline_fps = baseline.get("fps")
     candidate_fps = row.get("fps")
-    if isinstance(baseline_fps, (int, float)) and isinstance(candidate_fps, (int, float)) and candidate_fps <= baseline_fps:
+    if (
+        isinstance(baseline_fps, (int, float))
+        and isinstance(candidate_fps, (int, float))
+        and candidate_fps <= baseline_fps
+    ):
         return "slower"
+    if (
+        isinstance(baseline_fps, (int, float))
+        and isinstance(candidate_fps, (int, float))
+        and candidate_fps < baseline_fps * MIN_FPS_RATIO
+    ):
+        return "below-production-gain"
     return "ok" if _accelerated_mode_passes(row, baseline) else "rejected"
 
 
@@ -612,20 +651,36 @@ def _quality(reference: Any, candidate: Any, precision: str) -> dict[str, Any]:
     rmse = float(safe_diff.square().mean().sqrt().item())
     spearman = float(_spearman(reference, candidate))
     normalized_mae = mae / scale
+    boundary_f1 = _boundary_f1(reference, candidate)
     detail_noise_ratio = float(_detail_noise_ratio(reference, candidate))
+    fidelity_pass = bool(
+        math.isfinite(spearman)
+        and spearman >= MIN_SPEARMAN
+        and math.isfinite(normalized_mae)
+        and normalized_mae <= MAX_NORMALIZED_MAE
+    )
+    noise_pass = bool(
+        math.isfinite(detail_noise_ratio)
+        and detail_noise_ratio <= noise_limit
+    )
+    boundary_pass = bool(
+        math.isfinite(boundary_f1)
+        and boundary_f1 >= MIN_BOUNDARY_F1
+    )
+    production_pass = bool(fidelity_pass and noise_pass and boundary_pass)
     return {
         "spearman": spearman,
         "normalized_mae": normalized_mae,
         "normalized_rmse": rmse / scale,
-        "boundary_f1": _boundary_f1(reference, candidate),
+        "boundary_f1": boundary_f1,
         "max_abs": float(safe_diff.max().item()),
         "detail_noise_ratio": detail_noise_ratio,
         "detail_noise_limit": noise_limit,
-        "fidelity_pass": bool(spearman >= MIN_SPEARMAN and normalized_mae <= MAX_NORMALIZED_MAE),
-        "quality_pass": bool(
-            math.isfinite(detail_noise_ratio)
-            and detail_noise_ratio <= noise_limit
-        ),
+        "fidelity_pass": fidelity_pass,
+        "noise_pass": noise_pass,
+        "boundary_pass": boundary_pass,
+        "quality_pass": production_pass,
+        "production_quality_pass": production_pass,
     }
 
 
@@ -845,7 +900,13 @@ def _precision_availability(
     from stereo_runtime.gpu_capabilities import detect_gpu_profile, precision_capabilities
 
     profile = detect_gpu_profile("cuda", device_index=0)
-    caps = precision_capabilities(profile, backend=BACKENDS[platform], model_name=spec.name)
+    caps = precision_capabilities(
+        profile,
+        backend=BACKENDS[platform],
+        model_name=spec.name,
+        long_edge=int(spec.default_resolution),
+        include_unmeasured=True,
+    )
     available = [cap.mode for cap in caps if cap.available]
     reasons = {cap.mode: cap.reason for cap in caps if not cap.available}
     return [mode for mode in PRECISION_ORDER if mode in available], reasons
@@ -867,13 +928,17 @@ def run_platform(args: argparse.Namespace) -> int:
         "temporal_frames": int(args.temporal_frames),
         "sample_count_per_model": 3,
         "quality_gate": {
+            "min_spearman": MIN_SPEARMAN,
+            "max_normalized_mae": MAX_NORMALIZED_MAE,
+            "min_boundary_f1": MIN_BOUNDARY_F1,
+            "min_fps_ratio": MIN_FPS_RATIO,
+            "max_p95_ratio": MAX_P95_RATIO,
             "detail_noise_limits": {
                 "fp8": 0.25,
                 "int8": 0.35,
                 "nvfp4": 0.35,
                 "int4": 0.35,
             },
-            "fidelity_metrics_are_diagnostic": True,
         },
     }
     specs = _selected_specs(args)
@@ -1097,6 +1162,7 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
                     "p99_ms": None,
                     "build_load_ms": None,
                     "peak_vram_mb": None,
+                    "artifact_path": None,
                     "artifact_size_bytes": None,
                     "finite": None,
                     "nonfinite_count": None,
@@ -1129,6 +1195,7 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
                 "p99_ms": (run.get("timings") or {}).get("p99_ms"),
                 "build_load_ms": run.get("build_load_ms"),
                 "peak_vram_mb": run.get("peak_vram_mb"),
+                "artifact_path": run.get("artifact_path"),
                 "artifact_size_bytes": run.get("artifact_size_bytes"),
                 "finite": all(stat.get("finite") for stat in run.get("stats", [])) if run.get("stats") else None,
                 "nonfinite_count": sum(stat.get("nonfinite_count", 0) for stat in run.get("stats", [])),
@@ -1151,50 +1218,114 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _runtime_validation_profile(states: list[dict[str, Any]], rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build the compact profile consumed by the GUI runtime capability gate."""
+    """Build the fail-closed profile consumed by GUI and runtime gates."""
 
-    architectures: dict[str, str] = {}
-    for state in states:
-        platform = str(state.get("_platform") or "")
-        environment = state.get("environment") or {}
+    environment_by_platform = {
+        str(state.get("_platform") or ""): state
+        for state in states
+        if state.get("_platform")
+    }
+
+    def architecture_for(platform: str, environment: dict[str, Any]) -> str | None:
         if platform == "nvidia":
             capability = environment.get("gpu_capability") or ()
             if len(capability) >= 2:
-                architectures[platform] = f"sm_{int(capability[0])}{int(capability[1])}"
-        elif platform == "amd":
+                return f"sm_{int(capability[0])}{int(capability[1])}"
+            token = str(environment.get("gcn_arch") or "")
+            return token if token.startswith("sm_") else None
+        if platform == "amd":
             token = str(environment.get("gcn_arch") or "").split(":", 1)[0]
-            if token:
-                architectures[platform] = token
+            return token or None
+        return None
+
+    def fingerprint_for(platform: str, architecture: str) -> dict[str, Any]:
+        state = environment_by_platform.get(platform, {})
+        environment = state.get("environment") or {}
+        benchmark = state.get("benchmark_config") or {}
+        accelerator = "tensorrt" if platform == "nvidia" else "migraphx"
+        accelerator_version = environment.get(accelerator)
+        return {
+            "vendor": platform,
+            "arch_token": architecture,
+            "device_name": environment.get("gpu"),
+            "torch_version": environment.get("torch"),
+            "torch_cuda": environment.get("torch_cuda"),
+            "torch_hip": environment.get("torch_hip"),
+            "backend": BACKENDS.get(platform),
+            "accelerator": accelerator,
+            "accelerator_version": accelerator_version,
+            "implementation_sha256": benchmark.get("implementation_sha256"),
+            "benchmark_warmup": benchmark.get("warmup"),
+            "benchmark_iterations": benchmark.get("measured_iterations"),
+        }
 
     platforms: dict[str, Any] = {}
     for row in rows:
         platform = str(row.get("platform") or "")
         model = row.get("model")
         precision = row.get("precision")
-        architecture = architectures.get(platform)
-        if not platform or not model or not precision or not architecture:
+        if not platform or not model or not precision:
             continue
-        model_entry = (
+        state = environment_by_platform.get(platform, {})
+        environment = state.get("environment") or {}
+        architecture = architecture_for(platform, environment)
+        if not architecture:
+            continue
+        architecture_entry = (
             platforms.setdefault(platform, {})
-            .setdefault(architecture, {"models": {}})
-            ["models"]
-            .setdefault(str(model), {})
+            .setdefault(
+                architecture,
+                {
+                    "fingerprint": fingerprint_for(platform, architecture),
+                    "models": {},
+                },
+            )
+        )
+        model_entry = architecture_entry["models"].setdefault(
+            str(model),
+            {
+                "family": row.get("family"),
+                "long_edge": int(row.get("long_edge") or 0),
+                "fingerprint": architecture_entry["fingerprint"],
+            },
         )
         zero_count = row.get("zero_count")
         model_entry[str(precision)] = {
             "status": row.get("status"),
             "fps": row.get("fps"),
             "mean_ms": row.get("mean_ms"),
+            "median_ms": row.get("median_ms"),
+            "p90_ms": row.get("p90_ms"),
             "p95_ms": row.get("p95_ms"),
+            "p99_ms": row.get("p99_ms"),
+            "build_load_ms": row.get("build_load_ms"),
+            "peak_vram_mb": row.get("peak_vram_mb"),
+            "artifact_path": row.get("artifact_path"),
+            "artifact_size_bytes": row.get("artifact_size_bytes"),
             "quality_pass": bool(row.get("quality_pass")),
             "finite": bool(row.get("finite")),
             "zero_free": zero_count == 0 if zero_count is not None else False,
+            "nonfinite_count": row.get("nonfinite_count"),
+            "zero_count": zero_count,
+            "spearman": row.get("spearman"),
+            "normalized_mae": row.get("normalized_mae"),
+            "normalized_rmse": row.get("normalized_rmse"),
+            "boundary_f1": row.get("boundary_f1"),
+            "detail_noise_ratio": row.get("detail_noise_ratio"),
             "precision_label_pass": bool(row.get("precision_label_pass")),
             "gpu_only": bool(row.get("gpu_only")),
+            "cpu_fallback_rejected": bool(row.get("cpu_fallback_rejected")),
         }
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "source": "Desktop2Stereo GPU precision matrix benchmark",
+        "quality_policy": {
+            "min_spearman": MIN_SPEARMAN,
+            "max_normalized_mae": MAX_NORMALIZED_MAE,
+            "min_boundary_f1": MIN_BOUNDARY_F1,
+            "min_fps_ratio": MIN_FPS_RATIO,
+            "max_p95_ratio": MAX_P95_RATIO,
+        },
         "platforms": platforms,
     }
 
@@ -1419,8 +1550,10 @@ def merge_reports(args: argparse.Namespace) -> int:
             f"{sum(1 for item in speed_order if item['ordered'] is not None)}"
         ),
         (
-            "- Depth-map quality gate: high-frequency noise ratio <= 0.25 for FP8 and <= 0.35 for "
-            "INT8/INT4/NVFP4 against FP16; Spearman/NMAE/RMSE/Boundary F1 are diagnostic only."
+            "- Production quality gate: Spearman >= 0.98, normalized MAE <= 0.05, "
+            "boundary F1 >= 0.85, high-frequency noise ratio <= 0.25 for FP8 and <= 0.35 "
+            "for INT8/INT4/NVFP4; production speed requires >= 1.10x FP16 FPS and "
+            "P95 latency <= 1.05x FP16."
         ),
         "- Benchmark protocol: "
         + "; ".join(

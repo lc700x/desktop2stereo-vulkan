@@ -651,13 +651,23 @@ class GUIHandlerMixin:
         device_info = devices_module.DEVICES.get(device_index) or {}
         device = device_info.get("Computing Device")
         try:
+            long_edge = int(str(getattr(self, "depth_res_dd", None).value or "").strip())
+        except (TypeError, ValueError, AttributeError):
+            long_edge = None
+        try:
             profile = detect_gpu_profile(device, device_index=device_index)
             capabilities = precision_capabilities(
                 profile,
                 backend=backend,
                 model_name=self.current_model_name,
+                long_edge=long_edge,
             )
             options = [cap.setting for cap in capabilities if cap.available]
+            available = [
+                f"{cap.setting} [{cap.classification}]"
+                for cap in capabilities
+                if cap.available
+            ]
             hidden = [
                 f"{cap.setting}: {cap.reason}"
                 for cap in capabilities
@@ -670,11 +680,13 @@ class GUIHandlerMixin:
         except Exception as exc:  # noqa: BLE001 - surface detection failures without killing the GUI
             profile = None
             options = ["FP16", "FP32"]
+            available = ["FP16 [Recommended]", "FP32 [Compatibility]"]
             hidden = [f"capability probe failed: {type(exc).__name__}: {exc}"]
             self._gpu_compute_profile = None
             self._precision_capability_map = {}
         if not options:
             options = ["FP16"]
+            available = ["FP16 [Recommended]"]
         current = str(self.precision_dd.value or "").upper()
         if current not in options:
             current = "FP16" if "FP16" in options else "FP32"
@@ -684,7 +696,11 @@ class GUIHandlerMixin:
                 f"GPU: {profile.vendor.upper()} {profile.architecture} ({profile.arch_token})"
             )
             tooltip_parts.append(f"Backend: {backend or 'GPU'}")
-        tooltip_parts.append("Available: " + ", ".join(options))
+        tooltip_parts.append("Available: " + ", ".join(available))
+        tooltip_parts.append(
+            "Production policy: FP16 is the default; quantized modes require an exact "
+            "measured quality and latency pass for this GPU, model, runtime, and depth resolution."
+        )
         if hidden:
             tooltip_parts.append("Hidden: " + " | ".join(hidden))
         tooltip = "; ".join(tooltip_parts)
