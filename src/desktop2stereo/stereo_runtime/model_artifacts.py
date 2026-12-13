@@ -562,7 +562,11 @@ def ensure_migraphx_graph(
 ) -> Path:
     graph_path = Path(graph_path)
     onnx_path = Path(onnx_path)
-    stabilize_attention = model_spec.family == "depth-pro-2"
+    stabilize_attention = model_spec.family in {
+        "depth-pro-2",
+        "infinidepth",
+        "moge-3",
+    }
     cache_invalidated = False
     if stabilize_attention and onnx_path.is_file():
         from .onnx_compat import normalize_onnx_transpose_perms, stabilize_onnx_attention_for_migraphx

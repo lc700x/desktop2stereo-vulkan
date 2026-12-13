@@ -12,6 +12,7 @@ sys.path.insert(0, str(APP_ROOT))
 from stereo_runtime.depth_onnx_provider import (
     DistillPreprocessor,
     ModelOnnxPreprocessor,
+    _dtype_from_onnx_name,
     _preprocess_distill_rgb,
     estimate_depth_onnx_cuda,
 )
@@ -64,6 +65,14 @@ def test_normalize_depth_uses_beta_percentile_bounds():
 
     assert float(normalized.min()) == pytest.approx(MIN_DEPTH_RESPONSE, rel=1e-5)
     assert float(normalized.max()) == 1.0
+
+
+def test_onnx_name_precision_ignores_internal_stabilization_suffixes():
+    fallback = torch.bfloat16
+
+    assert _dtype_from_onnx_name(Path("model_fp16_294x518_attnfp32.onnx"), fallback) is torch.float16
+    assert _dtype_from_onnx_name(Path("model_int8_qlinear_fp32cal_294x518.onnx"), fallback) is fallback
+    assert _dtype_from_onnx_name(Path("model_fp32_294x518.onnx"), fallback) is torch.float32
 
 
 def test_nvidia_provider_falls_back_when_onnx_missing(monkeypatch, tmp_path):

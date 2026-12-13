@@ -50,11 +50,14 @@ def _input_size_from_artifact_name(path: Path) -> tuple[int, int] | None:
 
 
 def _dtype_from_onnx_name(path: Path, fallback: torch.dtype) -> torch.dtype:
-    name = path.name.lower()
-    if "fp32" in name:
-        return torch.float32
-    if "fp16" in name:
+    # Match precision as a standalone filename token. Stabilization suffixes
+    # such as ``attnfp32`` and calibration suffixes such as ``fp32cal`` describe
+    # internal graph precision, not the model input/output contract.
+    tokens = set(path.stem.casefold().replace("-", "_").split("_"))
+    if "fp16" in tokens:
         return torch.float16
+    if "fp32" in tokens:
+        return torch.float32
     return fallback
 
 

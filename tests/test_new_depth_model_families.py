@@ -10,7 +10,11 @@ from gui.config import (
 )
 from stereo_runtime.depth_provider import AutoDepthProvider, DepthProfileResult, DepthProviderConfig
 from stereo_runtime.model_artifacts import _model_cache_is_complete, artifact_paths_for_model
-from stereo_runtime.model_impl.custom_models import _flashdepth_config, _moge_point_map_to_depth
+from stereo_runtime.model_impl.custom_models import (
+    _convert_inference_parameters_to_buffers,
+    _flashdepth_config,
+    _moge_point_map_to_depth,
+)
 from stereo_runtime.model_registry import ModelRegistry
 from stereo_runtime.new_model_providers import _torch_compile_kwargs, create_family_provider
 
@@ -28,6 +32,20 @@ def test_non_rocm_flashdepth_compile_keeps_default_backend(monkeypatch):
     monkeypatch.setattr(torch.version, "hip", None)
 
     assert _torch_compile_kwargs("flashdepth") == {}
+
+
+
+def test_moge_inference_parameters_become_state_dict_buffers():
+    module = torch.nn.Linear(2, 3)
+    expected_state = {name: value.detach().clone() for name, value in module.state_dict().items()}
+
+    _convert_inference_parameters_to_buffers(module)
+
+    assert list(module.parameters()) == []
+    assert set(module.buffers()) == {module.weight, module.bias}
+    assert set(module.state_dict()) == set(expected_state)
+    for name, value in module.state_dict().items():
+        assert torch.equal(value, expected_state[name])
 
 
 def test_gui_parser_uses_canonical_model_size_words():

@@ -587,7 +587,11 @@ class MIGraphXDepthProvider:
                 precision=self.precision,
                 calibration_data=calibration_data,
                 force=self.force_rebuild or cache_invalidated,
-                stabilize_attention=self.model_family == "depth-pro-2",
+                stabilize_attention=self.model_family in {
+                    "depth-pro-2",
+                    "infinidepth",
+                    "moge-3",
+                },
             )
         if not self.graph_path.exists():
             raise FileNotFoundError(f"MIGraphX graph not found: {self.graph_path}")

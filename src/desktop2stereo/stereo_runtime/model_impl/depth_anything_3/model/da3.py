@@ -170,20 +170,37 @@ class DepthAnything3Net(nn.Module):
         if "sky" not in output:
             return output
         non_sky_mask = compute_sky_mask(output.sky, threshold=0.3)
-        if non_sky_mask.sum() <= 10:
-            return output
-        if (~non_sky_mask).sum() <= 10:
-            return output
-        
-        non_sky_depth = output.depth[non_sky_mask]
-        if non_sky_depth.numel() > 100000:
-            idx = torch.randint(0, non_sky_depth.numel(), (100000,), device=non_sky_depth.device)
-            sampled_depth = non_sky_depth[idx]
-        else:
-            sampled_depth = non_sky_depth
-        non_sky_max = torch.quantile(sampled_depth, 0.99)
+        flat_depth = output.depth.reshape(output.depth.shape[0], -1)
+        flat_mask = non_sky_mask.reshape(output.depth.shape[0], -1)
+        sample_count = min(3840, int(flat_depth.shape[1]))
+        sample_indices = torch.linspace(
+            0,
+            flat_depth.shape[1] - 1,
+            sample_count,
+            device=flat_depth.device,
+            dtype=torch.long,
+        )
+        sampled_depth = flat_depth.index_select(1, sample_indices).float()
+        sampled_mask = flat_mask.index_select(1, sample_indices)
+        valid = sampled_mask & torch.isfinite(sampled_depth)
+        masked_depth = torch.where(
+            valid,
+            sampled_depth,
+            torch.full_like(sampled_depth, float("inf")),
+        )
+        sorted_depth = torch.sort(masked_depth, dim=1).values
+        valid_count = valid.sum(dim=1)
+        quantile_index = (
+            (valid_count.clamp_min(1) - 1).float() * 0.99
+        ).floor().to(torch.long)
+        non_sky_max = sorted_depth.gather(1, quantile_index[:, None]).squeeze(1)
+        fallback_max = flat_depth.float().amax(dim=1)
+        non_sky_max = torch.where(valid_count > 0, non_sky_max, fallback_max)
+        non_sky_max = non_sky_max.reshape((-1,) + (1,) * (output.depth.dim() - 1)).to(output.depth.dtype)
 
-        # Set sky regions to maximum depth and high confidence
+        # Set sky regions to maximum depth and high confidence. torch.where is
+        # exportable and avoids the dynamic boolean-index branch that made the
+        # ONNX/TensorRT graph diverge from official PyTorch inference.
         output.depth, _ = set_sky_regions_to_max_depth(
             output.depth, None, non_sky_mask, max_depth=non_sky_max
         )

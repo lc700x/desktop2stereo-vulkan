@@ -40,6 +40,67 @@ def quantization_available(precision: str = _FP8_PRECISION) -> tuple[bool, str]:
     return True, "ModelOpt FP8 Q/DQ generation is available."
 
 
+def _sanitize_qdq_axes(model: object) -> int:
+    """Force an explicit axis 0 on per-tensor Q/DQ nodes.
+
+    ModelOpt can emit ``axis=1`` on a scalar scale for DA3 graphs. ONNX treats
+    a scalar scale as per-tensor quantization, but TensorRT validates the
+    scalar as rank 0 and rejects the node because axis 1 is out of range.
+    Removing the attribute is not sufficient: opset 19 defaults axis to 1.
+    Per-channel scales keep their axis unchanged.
+    """
+
+    import onnx
+
+    scale_dims: dict[str, tuple[int, ...]] = {}
+    for initializer in model.graph.initializer:
+        scale_dims[str(initializer.name)] = tuple(int(value) for value in initializer.dims)
+    for node in model.graph.node:
+        if node.op_type != "Constant":
+            continue
+        for attribute in node.attribute:
+            if attribute.name == "value" and attribute.HasField("t"):
+                scale_dims[str(node.output[0])] = tuple(int(value) for value in attribute.t.dims)
+
+    changed = 0
+    for node in model.graph.node:
+        if node.op_type not in {"QuantizeLinear", "DequantizeLinear"} or len(node.input) < 2:
+            continue
+        dims = scale_dims.get(str(node.input[1]))
+        if dims is None or int(np.prod(dims, dtype=np.int64)) != 1:
+            continue
+        current_axis = next(
+            (int(onnx.helper.get_attribute_value(attribute)) for attribute in node.attribute if attribute.name == "axis"),
+            None,
+        )
+        if current_axis == 0:
+            continue
+        kept = [attribute for attribute in node.attribute if attribute.name != "axis"]
+        del node.attribute[:]
+        node.attribute.extend(kept)
+        node.attribute.extend([onnx.helper.make_attribute("axis", 0)])
+        changed += 1
+    return changed
+
+
+def _sanitize_quantized_qdq_axes(path: Path, *, use_external_data: bool) -> None:
+    """Rewrite invalid scalar Q/DQ axes in a quantized ONNX artifact."""
+
+    import onnx
+
+    model = onnx.load(str(path), load_external_data=use_external_data)
+    if not _sanitize_qdq_axes(model):
+        return
+    onnx.save_model(
+        model,
+        str(path),
+        save_as_external_data=use_external_data,
+        all_tensors_to_one_file=True,
+        location=f"{path.name}.data",
+        size_threshold=1024,
+    )
+
+
 def _calibration_payload(
     source: Path,
     calibration_data: list[torch.Tensor] | tuple[torch.Tensor, ...],
@@ -116,6 +177,7 @@ def quantize_onnx_fp8(
         raise FP8QuantizationUnavailableError(
             f"ModelOpt did not create the expected FP8 ONNX artifact: {target}"
         )
+    _sanitize_quantized_qdq_axes(target, use_external_data=use_external_data)
     return target
 
 
@@ -170,4 +232,5 @@ def quantize_onnx_int8_modelopt(
         raise FP8QuantizationUnavailableError(
             f"ModelOpt did not create the expected INT8 ONNX artifact: {target}"
         )
+    _sanitize_quantized_qdq_axes(target, use_external_data=use_external_data)
     return target

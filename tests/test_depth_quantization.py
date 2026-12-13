@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import numpy as np
 import pytest
 import torch
 from stereo_runtime.depth_provider import (
@@ -33,6 +34,7 @@ from stereo_runtime.migraphx_quantization import (
 )
 from stereo_runtime.model_artifacts import artifact_paths_for_model
 from stereo_runtime.onnx_fp4_quantization import quantization_available
+from stereo_runtime.onnx_fp8_quantization import _sanitize_qdq_axes
 from stereo_runtime.providers.nvidia.tensorrt_native import _resolve_build_precision
 
 
@@ -180,6 +182,42 @@ def test_precision_fallback_switches_after_bad_quantized_quality():
 
     assert torch.equal(result.depth, reference)
     assert "INT8 self-validation failed" in provider.info.fallback_reason
+
+
+def test_qdq_axis_sanitizer_forces_axis_zero_only_for_scalar_scales(tmp_path):
+    import pytest
+
+    pytest.importorskip("onnx")
+
+    from onnx import TensorProto, helper, numpy_helper
+
+    scalar_scale = numpy_helper.from_array(np.array(0.125, dtype=np.float32), name="scalar_scale")
+    vector_scale = numpy_helper.from_array(np.array([0.1, 0.2, 0.3], dtype=np.float32), name="vector_scale")
+    nodes = [
+        helper.make_node("QuantizeLinear", ["input", "scalar_scale"], ["scalar_q"], axis=1),
+        helper.make_node("DequantizeLinear", ["scalar_q", "scalar_scale"], ["scalar_out"], axis=1),
+        helper.make_node("QuantizeLinear", ["input", "vector_scale"], ["vector_q"], axis=1),
+        helper.make_node("DequantizeLinear", ["vector_q", "vector_scale"], ["vector_out"], axis=1),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "qdq_axes",
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3, 2, 2])],
+        [
+            helper.make_tensor_value_info("scalar_out", TensorProto.FLOAT, [1, 3, 2, 2]),
+            helper.make_tensor_value_info("vector_out", TensorProto.FLOAT, [1, 3, 2, 2]),
+        ],
+        initializer=[scalar_scale, vector_scale],
+    )
+    model = helper.make_model(graph)
+
+    assert _sanitize_qdq_axes(model) == 2
+    for node in model.graph.node[:2]:
+        axis = next(attribute for attribute in node.attribute if attribute.name == "axis")
+        assert axis.i == 0
+    for node in model.graph.node[2:]:
+        axis = next(attribute for attribute in node.attribute if attribute.name == "axis")
+        assert axis.i == 1
 
 
 def test_float32_source_detection_rejects_half_precision_graph_io(tmp_path):

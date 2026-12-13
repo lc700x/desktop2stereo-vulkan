@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -23,12 +25,34 @@ from .model_impl.custom_models import (
     normalize_imagenet,
     predict_flashdepth,
     predict_moge_3_depth,
+    predict_moge_3_depth_core,
     resolve_spec,
 )
 from .model_registry import FAMILY_INPUT_MULTIPLE, DepthModelSpec
 from .output import ensure_bchw
 
 FAMILY_PATCH_SIZE = FAMILY_INPUT_MULTIPLE
+
+
+def _prepare_torch_compile_environment() -> None:
+    """Make the Windows MSVC toolchain visible to Inductor when needed."""
+    if os.name != "nt" or shutil.which("cl"):
+        return
+    try:
+        from torch.utils.cpp_extension import _get_vc_env
+
+        vc_env = _get_vc_env("x64")
+    except Exception:  # noqa: BLE001 - compile will surface a precise failure later
+        return
+    for source, target in (
+        ("path", "PATH"),
+        ("include", "INCLUDE"),
+        ("lib", "LIB"),
+        ("libpath", "LIBPATH"),
+    ):
+        value = vc_env.get(source)
+        if value:
+            os.environ[target] = value
 
 
 def _torch_compile_kwargs(family: str) -> dict[str, Any]:
@@ -176,11 +200,15 @@ class _FamilyProvider:
         if self._model is None:
             self._model = self._load()
         if self.device.type == "cuda":
-            parameter_devices = {parameter.device.type for parameter in self._model.parameters()}
-            if parameter_devices and parameter_devices != {"cuda"}:
+            tensor_devices = {
+                tensor.device.type
+                for tensor in (*self._model.parameters(), *self._model.buffers())
+                if tensor is not None
+            }
+            if tensor_devices and tensor_devices != {"cuda"}:
                 raise RuntimeError(
-                    "GPU-only depth inference requires every model parameter on CUDA; "
-                    f"observed {sorted(parameter_devices)}"
+                    "GPU-only depth inference requires every model tensor on CUDA; "
+                    f"observed {sorted(tensor_devices)}"
                 )
         return self._model
 
@@ -237,8 +265,20 @@ class _FamilyProvider:
             try:
                 if self._compiled_predictor is None:
                     model_for_compile = model
+                    _prepare_torch_compile_environment()
+                    if self.family == "moge-3":
+                        compiled_callable = lambda tensor: predict_moge_3_depth_core(
+                            model_for_compile,
+                            tensor,
+                            target_resolution=self.depth_resolution,
+                        )
+                    else:
+                        compiled_callable = lambda tensor: self._predict_model(
+                            model_for_compile,
+                            tensor,
+                        )
                     self._compiled_predictor = torch.compile(
-                        lambda tensor: self._predict_model(model_for_compile, tensor),
+                        compiled_callable,
                         dynamic=False,
                         fullgraph=False,
                         **_torch_compile_kwargs(self.family),

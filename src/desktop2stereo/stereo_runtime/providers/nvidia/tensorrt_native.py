@@ -141,8 +141,9 @@ def _tensorrt_needs_attention_stabilization(model_id: str, model_name: str) -> b
     return any(
         token in key
         for token in (
-            "moge3-g",
-            "moge-3-g",
+            "infinidepth",
+            "moge3-",
+            "moge-3-",
             "moge-3-vitg",
         )
     )
@@ -705,6 +706,7 @@ def build_native_tensorrt_engine(
     calibration_cache_path: str | Path | None = None,
     workspace_gb: int = 4,
     force: bool = False,
+    stabilize_sensitive_layers: bool = False,
 ) -> Path:
     onnx_path = Path(onnx_path)
     engine_path = Path(engine_path)
@@ -808,11 +810,36 @@ def build_native_tensorrt_engine(
         raise RuntimeError("TensorRT ONNX parse failed: " + "; ".join(errors))
 
     config = builder.create_builder_config()
+    if stabilize_sensitive_layers:
+        stabilized_layers = 0
+        # Force only the QK score MatMul and its Softmax. These are the two
+        # numerically sensitive attention boundaries; forcing every MatMul
+        # prevents TensorRT tactical fusion and can make large engines take
+        # hours to build. The remaining attention/projection MatMuls stay FP16.
+        for layer_index in range(network.num_layers):
+            layer = network.get_layer(layer_index)
+            is_score_matmul = (
+                layer.type == trt.LayerType.MATRIX_MULTIPLY
+                and str(layer.name).endswith("/attn/MatMul")
+            )
+            if layer.type != trt.LayerType.SOFTMAX and not is_score_matmul:
+                continue
+            layer.precision = trt.float32
+            stabilized_layers += 1
+        if stabilized_layers:
+            print(
+                f"[TensorRT] forced {stabilized_layers} sensitive attention layers to FP32",
+                flush=True,
+            )
     if precision == "fp16":
         config.set_flag(trt.BuilderFlag.FP16)
         # Allow TF32 for layers that cannot remain safely in FP16. This keeps
         # the requested FP16 fast path while avoiding all-NaN attention tails.
         config.set_flag(trt.BuilderFlag.TF32)
+        # Stabilized ONNX graphs use explicit FP32 attention-score casts. Honor
+        # those constraints so TensorRT does not silently execute them in FP16.
+        if hasattr(trt.BuilderFlag, "OBEY_PRECISION_CONSTRAINTS"):
+            config.set_flag(trt.BuilderFlag.OBEY_PRECISION_CONSTRAINTS)
     elif precision == "fp8":
         if not hasattr(trt.BuilderFlag, "FP8"):
             raise RuntimeError(
@@ -946,6 +973,7 @@ class DistillAnyDepthBaseNativeTensorRt:
         self._last_raw_output_stats: _TensorRtOutputStats | None = None
         self._frame_count = 0
         self._raw_output_validation_interval = 60
+        self._safe_fp32_engine_attempted = False
         self.depth_resolution = max(1, int(depth_resolution))
         self.local_files_only = bool(local_files_only)
         self.force_download = bool(force_download)
@@ -1151,6 +1179,9 @@ class DistillAnyDepthBaseNativeTensorRt:
                 calibration_data=calibration_data,
                 calibration_cache_path=calibration_cache_path,
                 force=True,
+                stabilize_sensitive_layers=(
+                    self._attention_stabilization or self._fp16_residual_stabilization
+                ),
             )
 
         if self.build_engine or self.force_rebuild or not self.engine_path.exists():
@@ -1230,8 +1261,54 @@ class DistillAnyDepthBaseNativeTensorRt:
         self._frame_count += 1
         return frame_index < 2 or frame_index % self._raw_output_validation_interval == 0
 
+    def _activate_safe_fp32_engine(self, reason: str) -> bool:
+        if self.precision != "fp16" or self._safe_fp32_engine_attempted:
+            return False
+        self._safe_fp32_engine_attempted = True
+        safe_engine_path = self.engine_path.with_name(
+            f"{self.engine_path.stem}_fp32safe{self.engine_path.suffix}"
+        )
+        needs_build = (
+            not safe_engine_path.is_file()
+            or safe_engine_path.stat().st_mtime_ns < self.onnx_path.stat().st_mtime_ns
+        )
+        build_native_tensorrt_engine(
+            self.onnx_path,
+            safe_engine_path,
+            precision="fp32",
+            force=needs_build,
+            workspace_gb=4,
+        )
+        self.engine_path = safe_engine_path
+        self.precision = "fp32"
+        self._engine = None
+        self._cuda_graph_prepared = False
+        previous = self.info.fallback_reason
+        fallback_reason = (
+            f"FP16 TensorRT output was invalid ({reason}); using GPU FP32/TF32 engine"
+        )
+        self.info = replace(
+            self.info,
+            runtime="tensorrt-native-fp32-safe",
+            executed_precision="fp32",
+            fallback_reason=f"{previous}; {fallback_reason}" if previous else fallback_reason,
+        )
+        print(f"[TensorRT] {fallback_reason}", flush=True)
+        return True
+
     def predict_profile(self, rgb: torch.Tensor) -> DepthProfileResult:
-        result = self._predict_profile_once(rgb)
+        try:
+            result = self._predict_profile_once(rgb)
+        except RuntimeError as exc:
+            reason = str(exc)
+            if (
+                "invalid raw depth" not in reason
+                and "invalid normalized depth" not in reason
+            ):
+                raise
+            if not self._activate_safe_fp32_engine(reason):
+                raise
+            result = self._predict_profile_once(rgb)
         stats = self._last_raw_output_stats
         if stats is not None and not stats.valid:
             raise RuntimeError(

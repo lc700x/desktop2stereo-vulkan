@@ -43,8 +43,9 @@ from stereo_runtime.depth_provider import (
 )
 from stereo_runtime.depth_upsample import _upsample_depth_canonical
 from stereo_runtime.model_artifacts import artifact_paths_for_model
+from stereo_runtime.model_impl.custom_models import predict_moge_3_depth_core
 from stereo_runtime.model_registry import ModelRegistry
-from stereo_runtime.new_model_providers import _torch_compile_kwargs
+from stereo_runtime.new_model_providers import _prepare_torch_compile_environment, _torch_compile_kwargs
 from stereo_runtime.onnx_export import export_depth_model_onnx, load_model_for_dtype
 from transformers import AutoModelForDepthEstimation
 
@@ -344,16 +345,19 @@ def _run_pytorch_paths(
     model = model.cuda().eval()
     if spec.family == "da3":
         model = model.half()
-    parameter_devices = {parameter.device.type for parameter in model.parameters()}
-    if parameter_devices and parameter_devices != {"cuda"}:
+    tensors = (*model.parameters(), *model.buffers())
+    tensor_devices = {tensor.device.type for tensor in tensors if tensor is not None}
+    if tensor_devices and tensor_devices != {"cuda"}:
         raise RuntimeError(
-            "GPU-only upstream inference requires every model parameter on CUDA; "
-            f"observed {sorted(parameter_devices)}"
+            "GPU-only upstream inference requires every model tensor on CUDA; "
+            f"observed {sorted(tensor_devices)}"
         )
+    first_tensor = next((tensor for tensor in tensors if tensor is not None), None)
+    runtime_dtype = first_tensor.dtype if first_tensor is not None else torch.float16
     preprocessor = ModelOnnxPreprocessor(
         model_id=paths.model_id,
         device=torch.device("cuda"),
-        dtype=torch.float16,
+        dtype=runtime_dtype,
         fixed_input_size=(input_h, input_w),
         target_resolution=long_edge,
     )
@@ -385,8 +389,20 @@ def _run_pytorch_paths(
         result["original"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
 
     try:
+        _prepare_torch_compile_environment()
+        if spec.family == "moge-3":
+            raw_model = model.model
+
+            def compiled_forward(tensor: torch.Tensor):
+                return predict_moge_3_depth_core(
+                    raw_model,
+                    tensor,
+                    target_resolution=long_edge,
+                )
+        else:
+            compiled_forward = model
         compiled = torch.compile(
-            lambda tensor: model(tensor),
+            compiled_forward,
             dynamic=False,
             fullgraph=False,
             **_torch_compile_kwargs(spec.family),
