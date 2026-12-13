@@ -299,6 +299,31 @@ def test_build_migraphx_graph_uses_fp8_then_saves(monkeypatch, tmp_path, capsys)
     assert events[-1]["percent"] == 100.0
 
 
+def test_build_migraphx_graph_explicit_fp16_stays_fp16(monkeypatch, tmp_path):
+    calls = []
+
+    class Program:
+        def compile(self, target, offload_copy=False):
+            calls.append(("compile", target, offload_copy))
+
+    fake_mx = types.SimpleNamespace(
+        parse_onnx=lambda path: Program(),
+        get_target=lambda name: name,
+        autocast_fp8=lambda prog: calls.append("fp8"),
+        quantize_fp16=lambda prog: calls.append("fp16"),
+        save=lambda prog, path: None,
+    )
+    monkeypatch.setitem(sys.modules, "migraphx", fake_mx)
+    onnx_path = tmp_path / "model.onnx"
+    graph_path = tmp_path / "model.mgx"
+    onnx_path.write_bytes(b"onnx")
+
+    migraphx_provider.build_migraphx_graph(onnx_path, graph_path, precision="fp16")
+
+    assert "fp8" not in calls
+    assert "fp16" in calls
+
+
 def test_build_migraphx_graph_falls_back_to_fp16(monkeypatch, tmp_path):
     calls = []
 

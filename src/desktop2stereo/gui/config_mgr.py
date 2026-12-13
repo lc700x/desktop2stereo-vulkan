@@ -411,7 +411,7 @@ class GUIConfigMixin:
         dynamic_convergence_strength = self._parse_float(self.dynamic_convergence_strength_dd.value, DEFAULTS["Dynamic Convergence Strength"])
         accelerator_values, recompile_values = self._platform_accelerator_values()
         precision_value = str(self.precision_dd.value or DEFAULTS["Precision"]).upper()
-        if precision_value not in {"FP32", "FP16", "INT8"}:
+        if precision_value not in {"FP32", "FP16", "FP8", "INT8"}:
             precision_value = DEFAULTS["Precision"]
         fp16_value = precision_value == "FP16"
 

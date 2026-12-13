@@ -108,7 +108,7 @@ def test_moge_onnx_wrapper_keeps_training_mask_semantics(monkeypatch):
 
     calls = {}
 
-    def fake_predict(model, pixel_values, *, target_resolution, apply_mask=True):
+    def fake_predict(model, pixel_values, *, target_resolution, apply_mask=True, force_fp32=False):
         calls.update(
             model=model,
             pixel_values=pixel_values,

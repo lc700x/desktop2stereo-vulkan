@@ -1688,19 +1688,31 @@ class AutoDepthProvider:
 
 
 class PrecisionFallbackProvider:
-    """Use an INT8 provider when healthy and retry once in FP16 on failure."""
+    """Use a quantized provider when healthy and retry once in a safe precision."""
 
-    def __init__(self, primary, fallback_factory: Callable[[], Any]) -> None:
+    def __init__(
+        self,
+        primary,
+        fallback_factory: Callable[[], Any],
+        *,
+        primary_precision: str | None = None,
+        fallback_precision: str = "fp16",
+    ) -> None:
         self._active = primary
         self._fallback_factory = fallback_factory
         self._fallback_reason: str | None = None
+        self._primary_precision = primary_precision or str(
+            getattr(primary, "precision", "quantized")
+        )
+        self._fallback_precision = fallback_precision
+        self._self_validation_attempted = False
+        self._validation_trusted = False
 
     @property
     def info(self):
         return getattr(self._active, "info", None)
 
-    def _activate_fallback(self, exc: Exception) -> None:
-        reason = f"INT8 fallback to FP16: {type(exc).__name__}: {exc}"
+    def _install_fallback(self, fallback, reason: str) -> None:
         if self._fallback_reason == reason:
             return
         self._fallback_reason = reason
@@ -1710,7 +1722,7 @@ class PrecisionFallbackProvider:
                 close()
             except Exception:
                 pass
-        self._active = self._fallback_factory()
+        self._active = fallback
         info = getattr(self._active, "info", None)
         if info is not None and hasattr(info, "fallback_reason"):
             try:
@@ -1718,6 +1730,13 @@ class PrecisionFallbackProvider:
             except TypeError:
                 setattr(info, "fallback_reason", reason)
         print(f"[DepthBackend] {reason}", flush=True)
+
+    def _activate_fallback(self, exc: Exception) -> None:
+        reason = (
+            f"{self._primary_precision.upper()} fallback to "
+            f"{self._fallback_precision.upper()}: {type(exc).__name__}: {exc}"
+        )
+        self._install_fallback(self._fallback_factory(), reason)
 
     def _call(self, name: str, *args, **kwargs):
         try:
@@ -1729,7 +1748,8 @@ class PrecisionFallbackProvider:
             return getattr(self._active, name)(*args, **kwargs)
 
     def load(self):
-        if getattr(self._active, "precision", None) == "int8":
+        active_precision = self._primary_precision
+        if active_precision in {"int8", "fp8"}:
             from .depth_quantization import load_validation_sidecar
 
             artifact_path = getattr(self._active, "engine_path", None) or getattr(
@@ -1740,8 +1760,12 @@ class PrecisionFallbackProvider:
                 if artifact_path is not None
                 else None
             )
+            if validation is not None and validation.get("accepted") is True:
+                self._validation_trusted = True
             if validation is not None and validation.get("accepted") is False:
-                reason = validation.get("reason") or "INT8 validation gate rejected this artifact"
+                reason = validation.get("reason") or (
+                    f"{str(active_precision).upper()} validation gate rejected this artifact"
+                )
                 self._activate_fallback(RuntimeError(str(reason)))
         load = getattr(self._active, "load", None)
         if callable(load):
@@ -1749,7 +1773,61 @@ class PrecisionFallbackProvider:
         return self._active
 
     def predict_profile(self, rgb: torch.Tensor) -> DepthProfileResult:
-        return self._call("predict_profile", rgb)
+        active_precision = self._primary_precision
+        needs_self_validation = (
+            active_precision in {"int8", "fp8"}
+            and self._fallback_reason is None
+            and not self._validation_trusted
+            and not self._self_validation_attempted
+        )
+        if not needs_self_validation:
+            return self._call("predict_profile", rgb)
+
+        self._self_validation_attempted = True
+        try:
+            primary_result = getattr(self._active, "predict_profile")(rgb)
+        except Exception as exc:
+            if self._fallback_reason is not None:
+                raise
+            self._activate_fallback(exc)
+            return getattr(self._active, "predict_profile")(rgb)
+
+        try:
+            fallback = self._fallback_factory()
+            fallback_result = fallback.predict_profile(rgb)
+            from .depth_quantization import compare_depth_maps, depth_image_stats
+
+            primary_stats = depth_image_stats(primary_result.depth)
+            fallback_stats = depth_image_stats(fallback_result.depth)
+            comparison = compare_depth_maps(fallback_result.depth, primary_result.depth)
+            valid = (
+                fallback_stats.finite
+                and fallback_stats.zero_count == 0
+                and primary_stats.finite
+                and primary_stats.zero_count == 0
+                and comparison.quality_pass
+            )
+        except Exception:
+            return primary_result
+
+        if not valid:
+            reason = (
+                f"{str(active_precision).upper()} self-validation failed: "
+                f"Spearman={comparison.spearman:.4f}, "
+                f"NMAE={comparison.normalized_mae:.4f}; "
+                f"falling back to {self._fallback_precision.upper()}"
+            )
+            self._install_fallback(fallback, reason)
+            return fallback_result
+
+        close = getattr(fallback, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+        self._validation_trusted = True
+        return primary_result
 
     def predict(self, rgb: torch.Tensor) -> torch.Tensor:
         return self.predict_profile(rgb).depth
@@ -1796,7 +1874,7 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             use_torch_compile=cfg.use_torch_compile,
         )
         provider.profile_sync = bool(cfg.profile_sync)
-        if cfg.precision == "int8" and cfg.allow_precision_fallback:
+        if cfg.precision in {"int8", "fp8"} and cfg.allow_precision_fallback:
             fallback_cfg = replace(
                 cfg,
                 precision="fp16",
@@ -1805,7 +1883,12 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
                 build_engine=True,
                 allow_precision_fallback=False,
             )
-            return PrecisionFallbackProvider(provider, lambda: create_depth_provider(fallback_cfg))
+            return PrecisionFallbackProvider(
+                provider,
+                lambda: create_depth_provider(fallback_cfg),
+                primary_precision=cfg.precision,
+                fallback_precision="fp16",
+            )
         return provider
 
     if backend in {"pytorch_rocm", "rocm", "amd_rocm"}:
@@ -1911,7 +1994,7 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             depth_upsample=cfg.depth_upsample,
             depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
         )
-        if cfg.precision == "int8" and cfg.allow_precision_fallback:
+        if cfg.precision in {"int8", "fp8"} and cfg.allow_precision_fallback:
             fallback_cfg = replace(
                 cfg,
                 precision="fp16",
@@ -1920,7 +2003,12 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
                 build_engine=True,
                 allow_precision_fallback=False,
             )
-            return PrecisionFallbackProvider(provider, lambda: create_depth_provider(fallback_cfg))
+            return PrecisionFallbackProvider(
+                provider,
+                lambda: create_depth_provider(fallback_cfg),
+                primary_precision=cfg.precision,
+                fallback_precision="fp16",
+            )
         return provider
 
     ort_available = _onnxruntime_available()

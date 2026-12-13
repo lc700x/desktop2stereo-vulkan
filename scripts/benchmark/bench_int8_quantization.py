@@ -132,7 +132,7 @@ def _provider_for(
     spec = ModelRegistry.default().get(model_name)
     patch_size = 32 if spec.family in {"zipdepth", "zipdepth-npu", "depth-pro-2"} else 14
     explicit_paths: dict[str, Path] = {}
-    if platform == "nvidia" and precision == "fp16":
+    if platform == "nvidia" and precision in {"fp16", "fp8"}:
         height, width = requested_size(long_edge)
         paths = artifact_paths_for_model(
             spec.name,
@@ -140,12 +140,14 @@ def _provider_for(
             export_height=height,
             export_width=width,
         )
-        # select_existing_trt() falls back to the FP32 engine when an FP16
-        # engine is absent. Benchmarks must measure a real FP16 build, so pin
-        # the engine filename and build it from the available FP32 ONNX.
+        # select_existing_trt() can fall back to another cached dtype. Quantized
+        # benchmarks must pin the requested engine filename.
         onnx_path = paths.onnx_fp32_path if paths.onnx_fp32_path.is_file() else paths.onnx_fp16_path
         if onnx_path.is_file():
-            explicit_paths = {"onnx_path": onnx_path, "engine_path": paths.trt_fp16_path}
+            explicit_paths = {
+                "onnx_path": onnx_path,
+                "engine_path": paths.trt_path_for_precision(precision),
+            }
     return create_depth_provider(
         DepthProviderConfig(
             backend=BACKENDS[platform],
@@ -279,6 +281,47 @@ def _run_precision(
     return run, last.depth.detach(), provider
 
 
+def _validation_for_output(
+    *,
+    label: str,
+    quantized_run: dict[str, Any],
+    reference_depth: Any,
+    quantized_depth: Any,
+    fp32_run: dict[str, Any],
+):
+    from stereo_runtime.depth_quantization import (
+        DepthImageStats,
+        compare_depth_maps,
+        validation_report,
+    )
+
+    comparison = None
+    if reference_depth is not None and quantized_depth is not None:
+        comparison = compare_depth_maps(reference_depth, quantized_depth)
+    fp32_fps = (fp32_run.get("timings") or {}).get("fps")
+    quantized_fps = (quantized_run.get("timings") or {}).get("fps")
+    stats_payload = quantized_run.get("stats") or {
+        "finite": False,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": None,
+        "max_value": None,
+        "mean_value": None,
+    }
+    validation = validation_report(
+        stats=DepthImageStats(**stats_payload),
+        comparison=comparison,
+        fp32_fps=fp32_fps,
+        quantized_fps=quantized_fps,
+    )
+    validation["reason"] = (
+        None
+        if validation["accepted"]
+        else f"{label} failed validity, quality, or performance gate"
+    )
+    return comparison, validation
+
+
 def _cleanup_if_needed(cache_dir: Path, minimum_free_gb: float) -> None:
     if not cache_dir.is_dir() or minimum_free_gb <= 0:
         return
@@ -314,7 +357,7 @@ def _write_state(path: Path, state: dict[str, Any]) -> None:
 def run_platform(args) -> int:
     import torch
     from PIL import Image
-    from stereo_runtime.depth_quantization import compare_depth_maps, save_validation_sidecar, validation_report
+    from stereo_runtime.depth_quantization import save_validation_sidecar
     from stereo_runtime.model_registry import ModelRegistry
 
     out_dir = Path(args.out_dir)
@@ -355,7 +398,7 @@ def run_platform(args) -> int:
             rgb = torch.frombuffer(bytearray(resized.tobytes()), dtype=torch.uint8)
             rgb = rgb.view(height, width, 3).permute(2, 0, 1).float().div_(255.0).unsqueeze(0).cuda()
             _save_rgb_png(rgb, source_path)
-            print(f"[int8] platform={args.platform} model={spec.name} long_edge={long_edge}", flush=True)
+            print(f"[quant] platform={args.platform} model={spec.name} long_edge={long_edge}", flush=True)
 
             fp32_run, fp32_depth, fp32_provider = _run_precision(
                 platform=args.platform,
@@ -379,6 +422,17 @@ def run_platform(args) -> int:
                 warmup=args.warmup,
                 iters=args.iters,
             )
+            fp8_run, fp8_depth, fp8_provider = _run_precision(
+                platform=args.platform,
+                model_name=spec.name,
+                precision="fp8",
+                long_edge=long_edge,
+                rgb=rgb,
+                cache_dir=cache_dir,
+                samples_dir=samples_dir,
+                warmup=args.warmup,
+                iters=args.iters,
+            )
             int8_run, int8_depth, int8_provider = _run_precision(
                 platform=args.platform,
                 model_name=spec.name,
@@ -390,22 +444,26 @@ def run_platform(args) -> int:
                 warmup=args.warmup,
                 iters=args.iters,
             )
-            comparison = None
-            if fp32_depth is not None and int8_depth is not None:
-                comparison = compare_depth_maps(fp32_depth, int8_depth)
-            fp32_fps = (fp32_run.get("timings") or {}).get("fps")
-            int8_fps = (int8_run.get("timings") or {}).get("fps")
-            int8_stats = int8_run.get("stats")
-            from stereo_runtime.depth_quantization import DepthImageStats
-
-            stats = DepthImageStats(**(int8_stats or {"finite": False, "nonfinite_count": 0, "zero_count": 0, "min_value": None, "max_value": None, "mean_value": None}))
-            validation = validation_report(
-                stats=stats,
-                comparison=comparison,
-                fp32_fps=fp32_fps,
-                int8_fps=int8_fps,
+            _fp8_comparison, fp8_validation = _validation_for_output(
+                label="FP8",
+                quantized_run=fp8_run,
+                reference_depth=fp32_depth,
+                quantized_depth=fp8_depth,
+                fp32_run=fp32_run,
             )
-            validation["reason"] = None if validation["accepted"] else "INT8 failed validity, quality, or performance gate"
+            _int8_comparison, validation = _validation_for_output(
+                label="INT8",
+                quantized_run=int8_run,
+                reference_depth=fp32_depth,
+                quantized_depth=int8_depth,
+                fp32_run=fp32_run,
+            )
+            fp8_artifact = _artifact_path(fp8_provider) if fp8_provider is not None else None
+            if fp8_artifact is not None:
+                save_validation_sidecar(
+                    Path(str(fp8_artifact) + ".validation.json"),
+                    fp8_validation,
+                )
             artifact = _artifact_path(int8_provider) if int8_provider is not None else None
             if artifact is not None:
                 save_validation_sidecar(Path(str(artifact) + ".validation.json"), validation)
@@ -414,8 +472,12 @@ def run_platform(args) -> int:
                 _save_depth_png(fp32_depth, model_visual_dir / "fp32_depth.png")
             if fp16_depth is not None:
                 _save_depth_png(fp16_depth, model_visual_dir / "fp16_depth.png")
+            if fp8_depth is not None:
+                _save_depth_png(fp8_depth, model_visual_dir / "fp8_depth.png")
             if int8_depth is not None:
                 _save_depth_png(int8_depth, model_visual_dir / "int8_depth.png")
+            if fp32_depth is not None and fp8_depth is not None:
+                _save_diff_png(fp32_depth, fp8_depth, model_visual_dir / "fp8_diff.png")
             if fp32_depth is not None and int8_depth is not None:
                 _save_diff_png(fp32_depth, int8_depth, model_visual_dir / "int8_diff.png")
 
@@ -425,17 +487,19 @@ def run_platform(args) -> int:
                 "long_edge": long_edge,
                 "fp32": fp32_run,
                 "fp16": fp16_run,
+                "fp8": fp8_run,
                 "int8": int8_run,
+                "fp8_validation": fp8_validation,
                 "validation": validation,
             }
             _write_state(state_path, state)
-            for provider in (fp32_provider, fp16_provider, int8_provider):
+            for provider in (fp32_provider, fp16_provider, fp8_provider, int8_provider):
                 if provider is not None:
                     try:
                         provider.close()
                     except Exception:  # noqa: BLE001, S110 - preserve benchmark cleanup progress
                         pass
-            del fp32_depth, fp16_depth, int8_depth, rgb, image, resized
+            del fp32_depth, fp16_depth, fp8_depth, int8_depth, rgb, image, resized
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -515,15 +579,238 @@ def backfill_fp16(args) -> int:
     return 0
 
 
+def backfill_fp8(args) -> int:
+    """Add FP8 timing, validation, and depth-map evidence to existing runs."""
+    import torch
+    from PIL import Image
+    from stereo_runtime.depth_quantization import save_validation_sidecar
+
+    out_dir = Path(args.out_dir)
+    cache_dir_root = Path(args.cache_dir)
+    samples_dir = Path(args.samples_dir)
+    updated = 0
+    platforms = (args.platform,) if args.platform else ("nvidia", "amd")
+    for platform in platforms:
+        state_path = _state_path(out_dir, platform)
+        if not state_path.is_file():
+            continue
+        state = _load_state(state_path)
+        state.setdefault("runs", {})
+        state["environment"] = environment_report(platform)
+        wanted = None if args.models.strip().lower() == "all" else {
+            name.strip() for name in args.models.split(",") if name.strip()
+        }
+        for run in state["runs"].values():
+            if wanted is not None and str(run.get("model")) not in wanted:
+                continue
+            if "fp8" in run:
+                continue
+            long_edge = int(run.get("long_edge") or 0)
+            if long_edge <= 0:
+                continue
+            height, width = requested_size(long_edge)
+            try:
+                image = Image.open(samples_dir / "desktop.png").convert("RGB")
+            except (OSError, ValueError):
+                image = Image.open(samples_dir / "4K.jpg").convert("RGB")
+            resized = image.resize((width, height), Image.Resampling.BICUBIC)
+            rgb = torch.frombuffer(bytearray(resized.tobytes()), dtype=torch.uint8)
+            rgb = rgb.view(height, width, 3).permute(2, 0, 1).float().div_(255.0).unsqueeze(0).cuda()
+            print(f"[fp8] platform={platform} model={run.get('model')} long_edge={long_edge}", flush=True)
+            fp32_run, fp32_depth, fp32_provider = _run_precision(
+                platform=platform,
+                model_name=str(run.get("model")),
+                precision="fp32",
+                long_edge=long_edge,
+                rgb=rgb,
+                cache_dir=cache_dir_root / platform,
+                samples_dir=samples_dir,
+                warmup=0,
+                iters=1,
+            )
+            fp8_run, fp8_depth, provider = _run_precision(
+                platform=platform,
+                model_name=str(run.get("model")),
+                precision="fp8",
+                long_edge=long_edge,
+                rgb=rgb,
+                cache_dir=cache_dir_root / platform,
+                samples_dir=samples_dir,
+                warmup=args.warmup,
+                iters=args.iters,
+            )
+            _fp8_comparison, fp8_validation = _validation_for_output(
+                label="FP8",
+                quantized_run=fp8_run,
+                reference_depth=fp32_depth,
+                quantized_depth=fp8_depth,
+                fp32_run=run.get("fp32") or fp32_run,
+            )
+            run["fp8"] = fp8_run
+            run["fp8_validation"] = fp8_validation
+            artifact = _artifact_path(provider) if provider is not None else None
+            if artifact is not None:
+                save_validation_sidecar(
+                    Path(str(artifact) + ".validation.json"),
+                    fp8_validation,
+                )
+            visual_dir = (
+                out_dir
+                / "visuals"
+                / platform
+                / slug(str(run.get("model")))
+                / str(long_edge)
+            )
+            if fp8_depth is not None:
+                _save_depth_png(fp8_depth, visual_dir / "fp8_depth.png")
+            if fp32_depth is not None and fp8_depth is not None:
+                _save_diff_png(fp32_depth, fp8_depth, visual_dir / "fp8_diff.png")
+            _write_state(state_path, state)
+            for active_provider in (fp32_provider, provider):
+                if active_provider is not None:
+                    try:
+                        active_provider.close()
+                    except Exception:  # noqa: BLE001, S110 - preserve benchmark cleanup progress
+                        pass
+            del fp32_depth, fp8_depth, rgb, image, resized
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            _cleanup_if_needed(cache_dir_root / platform, args.minimum_free_gb)
+            updated += 1
+        _write_state(state_path, state)
+    print(f"[fp8] updated {updated} existing runs", flush=True)
+    return 0
+
+
+def run_quantized_platform(args, precision: str) -> int:
+    """Benchmark one quantized precision across the requested registry models."""
+    import torch
+    from PIL import Image
+    from stereo_runtime.depth_quantization import save_validation_sidecar
+    from stereo_runtime.model_registry import ModelRegistry
+
+    out_dir = Path(args.out_dir)
+    cache_dir = Path(args.cache_dir) / args.platform
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    samples_dir = Path(args.samples_dir)
+    state_path = _state_path(out_dir, args.platform)
+    state = _load_state(state_path)
+    state["environment"] = environment_report(args.platform)
+    state.setdefault("runs", {})
+
+    specs = ModelRegistry.default().list()
+    if args.models.strip().lower() != "all":
+        wanted = {name.strip() for name in args.models.split(",") if name.strip()}
+        specs = [spec for spec in specs if spec.name in wanted]
+    requested_models = [spec.name for spec in specs]
+    state["planned_models"] = list(
+        dict.fromkeys([*state.get("planned_models", ()), *requested_models])
+    )
+    requested_edges = [int(item) for item in args.long_edges.split(",") if item.strip()]
+    state["long_edges"] = list(dict.fromkeys([*state.get("long_edges", ()), *requested_edges]))
+    _write_state(state_path, state)
+
+    for spec in specs:
+        for long_edge in requested_edges:
+            key = f"{spec.name}|{long_edge}"
+            previous = state["runs"].get(key, {})
+            if args.resume and previous.get(f"{precision}_validation") is not None:
+                continue
+            height, width = requested_size(long_edge)
+            try:
+                image = Image.open(samples_dir / "desktop.png").convert("RGB")
+            except (OSError, ValueError):
+                image = Image.open(samples_dir / "4K.jpg").convert("RGB")
+            resized = image.resize((width, height), Image.Resampling.BICUBIC)
+            rgb = torch.frombuffer(bytearray(resized.tobytes()), dtype=torch.uint8)
+            rgb = rgb.view(height, width, 3).permute(2, 0, 1).float().div_(255.0).unsqueeze(0).cuda()
+            print(
+                f"[{precision}] platform={args.platform} model={spec.name} long_edge={long_edge}",
+                flush=True,
+            )
+            fp32_run, fp32_depth, fp32_provider = _run_precision(
+                platform=args.platform,
+                model_name=spec.name,
+                precision="fp32",
+                long_edge=long_edge,
+                rgb=rgb,
+                cache_dir=cache_dir,
+                samples_dir=samples_dir,
+                warmup=0,
+                iters=1,
+            )
+            quantized_run, quantized_depth, provider = _run_precision(
+                platform=args.platform,
+                model_name=spec.name,
+                precision=precision,
+                long_edge=long_edge,
+                rgb=rgb,
+                cache_dir=cache_dir,
+                samples_dir=samples_dir,
+                warmup=args.warmup,
+                iters=args.iters,
+            )
+            _comparison, validation = _validation_for_output(
+                label=precision.upper(),
+                quantized_run=quantized_run,
+                reference_depth=fp32_depth,
+                quantized_depth=quantized_depth,
+                fp32_run=previous.get("fp32") or fp32_run,
+            )
+            artifact = _artifact_path(provider) if provider is not None else None
+            if artifact is not None:
+                save_validation_sidecar(
+                    Path(str(artifact) + ".validation.json"),
+                    validation,
+                )
+            visual_dir = out_dir / "visuals" / args.platform / slug(spec.name) / str(long_edge)
+            if fp32_depth is not None:
+                _save_depth_png(fp32_depth, visual_dir / "fp32_depth.png")
+            if quantized_depth is not None:
+                _save_depth_png(quantized_depth, visual_dir / f"{precision}_depth.png")
+            if fp32_depth is not None and quantized_depth is not None:
+                _save_diff_png(fp32_depth, quantized_depth, visual_dir / f"{precision}_diff.png")
+
+            entry = dict(previous)
+            entry.update({
+                "model": spec.name,
+                "family": spec.family,
+                "long_edge": long_edge,
+                "fp32": previous.get("fp32") or fp32_run,
+                precision: quantized_run,
+                f"{precision}_validation": validation,
+            })
+            state["runs"][key] = entry
+            _write_state(state_path, state)
+            for active_provider in (fp32_provider, provider):
+                if active_provider is not None:
+                    try:
+                        active_provider.close()
+                    except Exception:  # noqa: BLE001, S110 - preserve benchmark cleanup progress
+                        pass
+            del fp32_depth, quantized_depth, rgb, image, resized
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            _cleanup_if_needed(cache_dir, args.minimum_free_gb)
+    _write_state(state_path, state)
+    return 0
+
+
 def _flatten_state(state: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for run in state.get("runs", {}).values():
         fp32 = run.get("fp32", {})
         fp16 = run.get("fp16", {})
+        fp8 = run.get("fp8", {})
         int8 = run.get("int8", {})
-        validation = run.get("validation", {})
+        fp8_validation = run.get("fp8_validation", {})
+        fp8_comparison = fp8_validation.get("comparison") or {}
+        validation = run.get("int8_validation") or run.get("validation") or {}
         comparison = validation.get("comparison") or {}
         int8_stats = int8.get("stats") or {}
+        fp8_stats = fp8.get("stats") or {}
         fp16_stats = fp16.get("stats") or {}
         fp32_stats = fp32.get("stats") or {}
         rows.append({
@@ -532,25 +819,36 @@ def _flatten_state(state: dict[str, Any]) -> list[dict[str, Any]]:
             "long_edge": run.get("long_edge"),
             "fp32_status": fp32.get("status"),
             "fp16_status": fp16.get("status"),
+            "fp8_status": fp8.get("status"),
             "int8_status": int8.get("status"),
             "fp32_fps": (fp32.get("timings") or {}).get("fps"),
             "fp16_fps": (fp16.get("timings") or {}).get("fps"),
+            "fp8_fps": (fp8.get("timings") or {}).get("fps"),
             "int8_fps": (int8.get("timings") or {}).get("fps"),
             "fp32_ms": (fp32.get("timings") or {}).get("mean_ms"),
             "fp16_ms": (fp16.get("timings") or {}).get("mean_ms"),
+            "fp8_ms": (fp8.get("timings") or {}).get("mean_ms"),
             "int8_ms": (int8.get("timings") or {}).get("mean_ms"),
-            "actual_input": int8.get("actual_input_size"),
+            "actual_input": int8.get("actual_input_size") or fp8.get("actual_input_size") or fp16.get("actual_input_size") or fp32.get("actual_input_size"),
             "spearman": comparison.get("spearman"),
             "normalized_mae": comparison.get("normalized_mae"),
+            "fp8_spearman": fp8_comparison.get("spearman"),
+            "fp8_normalized_mae": fp8_comparison.get("normalized_mae"),
             "fp32_nonfinite_count": fp32_stats.get("nonfinite_count"),
             "fp16_nonfinite_count": fp16_stats.get("nonfinite_count"),
             "fp16_zero_count": fp16_stats.get("zero_count"),
+            "fp8_nonfinite_count": fp8_stats.get("nonfinite_count"),
+            "fp8_zero_count": fp8_stats.get("zero_count"),
             "int8_nonfinite_count": int8_stats.get("nonfinite_count"),
             "int8_zero_count": int8_stats.get("zero_count"),
+            "fp8_validity_pass": fp8_validation.get("validity_pass"),
+            "fp8_performance_pass": fp8_validation.get("performance_pass"),
+            "fp8_accepted": fp8_validation.get("accepted"),
             "validity_pass": validation.get("validity_pass"),
             "performance_pass": validation.get("performance_pass"),
             "accepted": validation.get("accepted"),
             "int8_error": int8.get("error"),
+            "fp8_error": fp8.get("error"),
             "fp16_error": fp16.get("error"),
             "fp32_error": fp32.get("error"),
         })
@@ -597,14 +895,21 @@ def merge_reports(args) -> int:
         writer.writerows(rows)
 
     accepted = sum(1 for row in rows if row.get("accepted"))
+    accepted_fp8 = sum(1 for row in rows if row.get("fp8_accepted"))
     validity_passed = sum(1 for row in rows if row.get("validity_pass") is True)
+    fp8_validity_passed = sum(1 for row in rows if row.get("fp8_validity_pass") is True)
+    int8_evaluated = sum(1 for row in rows if row.get("int8_fps") is not None)
+    fp8_evaluated = sum(1 for row in rows if row.get("fp8_fps") is not None)
+    fp16_evaluated = sum(1 for row in rows if row.get("fp16_fps") is not None)
     fp16_validity_passed = sum(
         1
         for row in rows
-        if row.get("fp16_nonfinite_count") == 0 and row.get("fp16_zero_count") == 0
+        if row.get("fp16_nonfinite_count") == 0 and row.get("fp16_zero_count") == 0 and row.get("fp16_fps") is not None
     )
     max_nonfinite = max((int(row.get("int8_nonfinite_count") or 0) for row in rows), default=0)
     max_zeros = max((int(row.get("int8_zero_count") or 0) for row in rows), default=0)
+    max_fp8_nonfinite = max((int(row.get("fp8_nonfinite_count") or 0) for row in rows), default=0)
+    max_fp8_zeros = max((int(row.get("fp8_zero_count") or 0) for row in rows), default=0)
     max_fp16_nonfinite = max((int(row.get("fp16_nonfinite_count") or 0) for row in rows), default=0)
     max_fp16_zeros = max((int(row.get("fp16_zero_count") or 0) for row in rows), default=0)
     expected_pairs = sum(
@@ -613,110 +918,202 @@ def merge_reports(args) -> int:
         else len(state.get("runs", {}))
         for state in states
     )
+    platform_coverage: dict[str, dict[str, int]] = {}
+    for state in states:
+        platform = state["_platform"]
+        planned = (
+            len(state.get("planned_models", ())) * len(state.get("long_edges", ()))
+            if state.get("planned_models")
+            else len(state.get("runs", {}))
+        )
+        platform_rows = [row for row in rows if row["platform"] == platform]
+        platform_coverage[platform] = {
+            "planned": planned,
+            "evaluated": len(platform_rows),
+            "pending": max(0, planned - len(platform_rows)),
+            "fp8_accepted": sum(1 for row in platform_rows if row.get("fp8_accepted")),
+            "int8_accepted": sum(1 for row in platform_rows if row.get("accepted")),
+        }
+    complete = (
+        expected_pairs > 0
+        and len(rows) >= expected_pairs
+        and not any(state.get("run_status") == "partial" for state in states)
+    )
     row_by_key = {
-        (row["platform"], row["model"], row["long_edge"]): row for row in rows
+        (row["platform"], slug(str(row["model"])), row["long_edge"]): row for row in rows
     }
 
-    # Render an explicit FP32-before / INT8-after contact sheet for visual review.
-    cards = []
-    for platform in ("nvidia", "amd"):
-        visual_root = out_dir / "visuals" / platform
-        for int8_path in sorted(visual_root.glob("*/*/int8_depth.png")):
-            fp32_path = int8_path.with_name("fp32_depth.png")
-            if not fp32_path.is_file():
-                continue
-            try:
-                fp32_image = Image.open(fp32_path).convert("RGB")
-                int8_image = Image.open(int8_path).convert("RGB")
-            except OSError:
-                continue
-            fp32_image.thumbnail((240, 136))
-            int8_image.thumbnail((240, 136))
-            card = Image.new("RGB", (520, 190), "white")
-            draw = ImageDraw.Draw(card)
-            model_name = int8_path.parent.parent.name
-            long_edge = int8_path.parent.name
-            draw.text((6, 3), f"{platform}/{model_name}/{long_edge}", fill="black")
-            draw.text((8, 20), "FP32", fill="black")
-            draw.text((264, 20), "INT8", fill="black")
-            card.paste(fp32_image, (8, 36))
-            card.paste(int8_image, (264, 36))
-            row = row_by_key.get((platform, model_name, int(long_edge)))
-            if row is not None:
-                draw.text(
-                    (8, 176),
-                    (
-                        f"FP32 {_fmt(row.get('fp32_fps'), 2)} FPS | "
-                        f"INT8 {_fmt(row.get('int8_fps'), 2)} FPS | "
-                        f"Spearman {_fmt(row.get('spearman'))} | "
-                        f"NMAE {_fmt(row.get('normalized_mae'))} | "
-                        f"zeros {row.get('int8_zero_count')}"
-                    ),
-                    fill="black",
-                )
-            cards.append(card)
-    comparison_sheet = out_dir / "depth_comparison_contact_sheet.jpg"
-    if cards:
+    def build_comparison_sheet(precision: str, output_name: str, label: str) -> bool:
+        cards = []
+        for platform in ("nvidia", "amd"):
+            visual_root = out_dir / "visuals" / platform
+            for quantized_path in sorted(visual_root.glob(f"*/*/{precision}_depth.png")):
+                fp32_path = quantized_path.with_name("fp32_depth.png")
+                if not fp32_path.is_file():
+                    continue
+                try:
+                    fp32_image = Image.open(fp32_path).convert("RGB")
+                    quantized_image = Image.open(quantized_path).convert("RGB")
+                except OSError:
+                    continue
+                fp32_image.thumbnail((240, 136))
+                quantized_image.thumbnail((240, 136))
+                card = Image.new("RGB", (520, 190), "white")
+                draw = ImageDraw.Draw(card)
+                model_name = quantized_path.parent.parent.name
+                long_edge = quantized_path.parent.name
+                draw.text((6, 3), f"{platform}/{model_name}/{long_edge}", fill="black")
+                draw.text((8, 20), "FP32", fill="black")
+                draw.text((264, 20), label, fill="black")
+                card.paste(fp32_image, (8, 36))
+                card.paste(quantized_image, (264, 36))
+                row = row_by_key.get((platform, model_name, int(long_edge)))
+                if row is not None:
+                    draw.text(
+                        (8, 176),
+                        (
+                            f"FP32 {_fmt(row.get('fp32_fps'), 2)} FPS | "
+                            f"{label} {_fmt(row.get(f'{precision}_fps'), 2)} FPS | "
+                            f"Spearman {_fmt(row.get(f'{precision}_spearman'))} | "
+                            f"NMAE {_fmt(row.get(f'{precision}_normalized_mae'))} | "
+                            f"zeros {row.get(f'{precision}_zero_count')}"
+                        ),
+                        fill="black",
+                    )
+                cards.append(card)
+        if not cards:
+            return False
         columns = 2
         rows_count = math.ceil(len(cards) / columns)
         sheet = Image.new("RGB", (520 * columns, 190 * rows_count), "#dddddd")
         for index, card in enumerate(cards):
             sheet.paste(card, ((index % columns) * 520, (index // columns) * 190))
-        sheet.save(comparison_sheet, quality=90)
+        sheet.save(out_dir / output_name, quality=90)
+        return True
+
+    fp8_sheet_available = build_comparison_sheet(
+        "fp8",
+        "fp8_depth_comparison_contact_sheet.jpg",
+        "FP8",
+    )
+    int8_sheet_available = build_comparison_sheet(
+        "int8",
+        "depth_comparison_contact_sheet.jpg",
+        "INT8",
+    )
 
     lines = [
-        "# INT8 Depth Quantization Report",
+        "# FP8 and INT8 Depth Quantization Report",
         "",
-        "FP32, FP16, and INT8 depth inference were compared at requested 16:9 long edges 512 and 508.",
+        "FP32, FP16, FP8, and INT8 depth inference were compared at requested 16:9 long edges 512 and 508.",
         "Actual patch-aligned input sizes may differ and are recorded per row.",
         "",
         f"- Evaluated pairs: {len(rows)}",
         f"- Planned pairs: {expected_pairs}",
         f"- Pending/unreported pairs: {max(0, expected_pairs - len(rows))}",
-        f"- Run status: {'partial' if any(state.get('run_status') == 'partial' for state in states) else 'complete'}",
+        f"- Run status: {'complete' if complete else 'partial'}",
+        "- Platform coverage: "
+        + "; ".join(
+            f"{platform} {coverage['evaluated']}/{coverage['planned']} pairs"
+            for platform, coverage in platform_coverage.items()
+        )
+        + ".",
+        f"- Accepted FP8 results: {accepted_fp8}",
         f"- Accepted INT8 results: {accepted}",
-        f"- Structural validity: {validity_passed}/{len(rows)} evaluated INT8 maps finite with no zero values.",
-        f"- FP16 validity: {fp16_validity_passed}/{len(rows)} evaluated FP16 maps finite with no zero values.",
-        f"- Maximum observed INT8 nonfinite samples: {max_nonfinite}; maximum zero samples: {max_zeros}.",
-        f"- Maximum observed FP16 nonfinite samples: {max_fp16_nonfinite}; maximum zero samples: {max_fp16_zeros}.",
+        f"- FP8 structural validity: {fp8_validity_passed}/{fp8_evaluated} evaluated finite with no zero values.",
+        f"- INT8 structural validity: {validity_passed}/{int8_evaluated} evaluated finite with no zero values.",
+        f"- FP16 validity: {fp16_validity_passed}/{fp16_evaluated} evaluated finite with no zero values.",
+        f"- Maximum FP8 nonfinite samples: {max_fp8_nonfinite}; maximum zero samples: {max_fp8_zeros}.",
+        f"- Maximum INT8 nonfinite samples: {max_nonfinite}; maximum zero samples: {max_zeros}.",
+        f"- Maximum FP16 nonfinite samples: {max_fp16_nonfinite}; maximum zero samples: {max_fp16_zeros}.",
         "- Acceptance gate: any FPS improvement, Spearman >= 0.90, normalized MAE <= 0.10, no NaN/Inf/zero depth.",
-        "- TensorRT FP16 builds allow TF32 for layers that cannot remain safely in FP16; the previously all-NaN Distill-Any-Depth-Base 512 run now passes.",
+        "- AMD INT8 uses offline ONNX Runtime QLinearConv quantization on a true FP32 source; attention/MatMul layers stay float32 and are validated against FP32 before acceptance.",
+        "- AMD FP8 uses MIGraphX `quantize_fp8` from the true FP32 source. Builds that fail the depth-quality gate are rejected rather than reported as valid.",
+        "- TensorRT FP16 builds allow TF32 for layers that cannot remain safely in FP16.",
         "- Final normalized depth is finite and clamped to a strictly positive minimum, eliminating zero-valued far-plane samples.",
-        "- Per-pair evidence: `visuals/<platform>/<model>/<long_edge>/fp32_depth.png`, `fp16_depth.png`, `int8_depth.png`, and `int8_diff.png`.",
-        *(f"- Interruption: {reason}" for reason in sorted({state.get('interrupted_reason') for state in states if state.get('interrupted_reason')})),
+        "- Per-pair evidence: `visuals/<platform>/<model>/<long_edge>/fp32_depth.png`, `fp16_depth.png`, `fp8_depth.png`, `fp8_diff.png`, `int8_depth.png`, and `int8_diff.png`.",
+        "",
+        "## Coverage and limitations",
+        "",
+    ]
+    for platform, coverage in platform_coverage.items():
+        lines.append(
+            f"- {platform}: {coverage['evaluated']}/{coverage['planned']} planned pairs evaluated; "
+            f"{coverage['fp8_accepted']} FP8 and {coverage['int8_accepted']} INT8 results accepted."
+        )
+    lines.extend([
+        (
+            "- The AMD INT8 implementation is model-generic: every Conv-based registry model uses the "
+            "same true-FP32 QLinearConv path, while attention and MatMul remain floating point."
+        ),
+    ])
+    pending = max(0, expected_pairs - len(rows))
+    if pending:
+        lines.append(
+            f"- Full registry validation is incomplete: {pending} planned pairs have no end-to-end "
+            "quality result yet. Unlisted models must not be assumed correct until their builds pass the "
+            "same finite/zero/quality/performance gate."
+        )
+    lines.extend([
+        (
+            "- The provider self-check compares the first accelerated result against true FP16, rejects "
+            "nonfinite, zero-valued, or quality-regressing output, and permanently falls back to FP16."
+        ),
         "",
         "## Environments",
         "",
         "| Platform | GPU | Torch | Accelerator runtime |",
         "|---|---|---|---|",
-    ]
+    ])
     for state in states:
         env = state.get("environment", {})
         runtime = env.get("tensorrt") if state["_platform"] == "nvidia" else env.get("migraphx")
         lines.append(f"| {state['_platform']} | {env.get('gpu')} | {env.get('torch')} | {runtime} |")
     lines.extend([
         "",
-        "## FP32 vs FP16 vs INT8",
+        "## Performance",
         "",
-        "| Platform | Model | Long edge | Actual input | FP32 FPS | FP16 FPS | INT8 FPS | INT8/FP32 | INT8/FP16 | FP16 NaN/Inf | FP16 Zeros | INT8 Spearman | INT8 NMAE | INT8 NaN/Inf | INT8 Zeros | INT8 Valid | INT8 Accepted |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|:---:|",
+        "| Platform | Model | Long edge | Actual input | FP32 FPS | FP16 FPS | FP8 FPS | INT8 FPS | FP8/FP32 | FP8/FP16 | INT8/FP32 | INT8/FP16 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ])
     for row in rows:
         lines.append(
             f"| {row['platform']} | {row['model']} | {row['long_edge']} | {row.get('actual_input')} | "
             f"{_fmt(row.get('fp32_fps'), 2)} | {_fmt(row.get('fp16_fps'), 2)} | "
-            f"{_fmt(row.get('int8_fps'), 2)} | "
+            f"{_fmt(row.get('fp8_fps'), 2)} | {_fmt(row.get('int8_fps'), 2)} | "
+            f"{_speed_ratio(row.get('fp8_fps'), row.get('fp32_fps'))} | "
+            f"{_speed_ratio(row.get('fp8_fps'), row.get('fp16_fps'))} | "
             f"{_speed_ratio(row.get('int8_fps'), row.get('fp32_fps'))} | "
-            f"{_speed_ratio(row.get('int8_fps'), row.get('fp16_fps'))} | "
-            f"{row.get('fp16_nonfinite_count')} | {row.get('fp16_zero_count')} | "
+            f"{_speed_ratio(row.get('int8_fps'), row.get('fp16_fps'))} |"
+        )
+    lines.extend([
+        "",
+        "## Quality and validity",
+        "",
+        "| Platform | Model | Long edge | FP8 Spearman | FP8 NMAE | FP8 NaN/Inf | FP8 Zeros | FP8 Valid | FP8 Accepted | INT8 Spearman | INT8 NMAE | INT8 NaN/Inf | INT8 Zeros | INT8 Valid | INT8 Accepted |",
+        "|---|---:|---:|---:|---:|---:|---:|:---:|:---:|---:|---:|---:|---:|:---:|:---:|",
+    ])
+    for row in rows:
+        lines.append(
+            f"| {row['platform']} | {row['model']} | {row['long_edge']} | "
+            f"{_fmt(row.get('fp8_spearman'))} | {_fmt(row.get('fp8_normalized_mae'))} | "
+            f"{row.get('fp8_nonfinite_count')} | {row.get('fp8_zero_count')} | "
+            f"{row.get('fp8_validity_pass')} | {row.get('fp8_accepted')} | "
             f"{_fmt(row.get('spearman'))} | {_fmt(row.get('normalized_mae'))} | "
             f"{row.get('int8_nonfinite_count')} | {row.get('int8_zero_count')} | "
             f"{row.get('validity_pass')} | {row.get('accepted')} |"
         )
-    if cards:
+    if fp8_sheet_available:
         lines.extend([
             "",
-            "## Depth map comparison",
+            "## FP8 depth map comparison",
+            "",
+            "![FP32 versus FP8 depth maps](fp8_depth_comparison_contact_sheet.jpg)",
+        ])
+    if int8_sheet_available:
+        lines.extend([
+            "",
+            "## INT8 depth map comparison",
             "",
             "![FP32 versus INT8 depth maps](depth_comparison_contact_sheet.jpg)",
         ])
@@ -728,6 +1125,52 @@ def merge_reports(args) -> int:
             "",
             "![Precision dropdown](gui_precision_dropdown.png)",
         ])
+        gui_fp8_evidence = out_dir / "gui_precision_fp8_selected.png"
+        if gui_fp8_evidence.is_file():
+            lines.extend([
+                "",
+                "![FP8 selected with platform acceleration enabled](gui_precision_fp8_selected.png)",
+            ])
+    openxr_evidence = out_dir / "openxr_validation_live.json"
+    if openxr_evidence.is_file():
+        try:
+            openxr = json.loads(openxr_evidence.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            openxr = None
+        if isinstance(openxr, dict):
+            summary = {
+                "backend": openxr.get("backend"),
+                "profile": openxr.get("profile"),
+                "mode": openxr.get("mode"),
+                "rc": openxr.get("rc"),
+                "gpu": openxr.get("gpu"),
+                "elapsed_seconds": openxr.get("elapsed"),
+                "captures": len(openxr.get("captures", ())),
+                "presents": len(openxr.get("presents", ())),
+                "observations": len(openxr.get("observations", ())),
+                "scenario_errors": len(openxr.get("scenario_errors", ())),
+                "missing_media": len(openxr.get("missing_media_paths", ())),
+            }
+            (out_dir / "openxr_validation_summary.json").write_text(
+                json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            lines.extend([
+                "",
+                "## OpenXR live validation",
+                "",
+                f"- Backend/profile: `{openxr.get('backend', 'unknown')}` / `{openxr.get('profile', 'unknown')}`.",
+                f"- Return code: {openxr.get('rc', 'unknown')}.",
+                (
+                    f"- Captures/presents/observations: {len(openxr.get('captures', ()))} / "
+                    f"{len(openxr.get('presents', ()))} / {len(openxr.get('observations', ()))}."
+                ),
+                (
+                    f"- Scenario errors/missing media: {len(openxr.get('scenario_errors', ()))} / "
+                    f"{len(openxr.get('missing_media_paths', ()))}."
+                ),
+                "- Sanitized evidence: `openxr_validation_summary.json`.",
+            ])
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 0
 
@@ -744,6 +1187,8 @@ def main() -> int:
     parser.add_argument("--iters", type=int, default=20)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--backfill-fp16", action="store_true")
+    parser.add_argument("--backfill-fp8", action="store_true")
+    parser.add_argument("--quantized-only", choices=["fp8", "int8"])
     parser.add_argument("--minimum-free-gb", type=float, default=20.0)
     parser.add_argument("--merge", action="store_true")
     args = parser.parse_args()
@@ -751,6 +1196,10 @@ def main() -> int:
         return merge_reports(args)
     if args.backfill_fp16:
         return backfill_fp16(args)
+    if args.backfill_fp8:
+        return backfill_fp8(args)
+    if args.quantized_only:
+        return run_quantized_platform(args, args.quantized_only)
     if not args.platform:
         parser.error("--platform is required unless --merge is used")
     return run_platform(args)

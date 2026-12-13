@@ -11,6 +11,7 @@ numpy==2.5.0
 pillow==12.2.0
 flet[desktop]==1.1.2
 onnx==1.22.0
+onnxruntime==1.23.2
 onnxscript==0.7.0
 mss==10.2.0
 pynput==1.8.2

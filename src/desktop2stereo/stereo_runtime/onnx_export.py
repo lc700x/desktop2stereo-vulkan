@@ -158,10 +158,11 @@ class NativeDepthPro2OnnxExportWrapper(torch.nn.Module):
 class NativeMoGeOnnxExportWrapper(torch.nn.Module):
     rgb_input = True
 
-    def __init__(self, model, *, target_resolution: int) -> None:
+    def __init__(self, model, *, target_resolution: int, force_fp32: bool = False) -> None:
         super().__init__()
         self.model = model
         self.target_resolution = int(target_resolution)
+        self.force_fp32 = bool(force_fp32)
 
     def forward(self, pixel_values):
         from .model_impl.custom_models import predict_moge_3_depth
@@ -171,20 +172,22 @@ class NativeMoGeOnnxExportWrapper(torch.nn.Module):
             pixel_values,
             target_resolution=self.target_resolution,
             apply_mask=True,
+            force_fp32=self.force_fp32,
         )
 
 
 class NativeFlashDepthOnnxExportWrapper(torch.nn.Module):
     rgb_input = True
 
-    def __init__(self, model) -> None:
+    def __init__(self, model, *, force_fp32: bool = False) -> None:
         super().__init__()
         self.model = model
+        self.force_fp32 = bool(force_fp32)
 
     def forward(self, pixel_values):
         from .model_impl.custom_models import predict_flashdepth
 
-        return predict_flashdepth(self.model, pixel_values)
+        return predict_flashdepth(self.model, pixel_values, force_fp32=self.force_fp32)
 
 
 class VideoDepthAnythingOnnxExportWrapper(torch.nn.Module):
@@ -379,6 +382,7 @@ def load_model_for_dtype(
         return NativeMoGeOnnxExportWrapper(
             model,
             target_resolution=max(int(height), int(width)),
+            force_fp32=dtype == torch.float32,
         ).eval()
 
     if spec is not None and spec.family == "flashdepth":
@@ -391,7 +395,10 @@ def load_model_for_dtype(
             local_files_only=local_files_only,
             force_download=force_download,
         )
-        return NativeFlashDepthOnnxExportWrapper(model).eval()
+        return NativeFlashDepthOnnxExportWrapper(
+            model,
+            force_fp32=dtype == torch.float32,
+        ).eval()
 
     if "zipdepth" in str(model_id).lower():
         from .depth_provider import ZIPDEPTH_PATCH_SIZE, ZipDepthProvider

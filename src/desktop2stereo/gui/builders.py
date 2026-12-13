@@ -465,14 +465,14 @@ class GUIBuilderMixin:
             style=_main_menu_action_style("secondary"),
         )
         precision_tooltip = (
-            "Depth inference precision. INT8 requires TensorRT on NVIDIA or MIGraphX on AMD; "
-            "it automatically falls back to FP16 when unavailable or rejected by validation."
+            "Depth inference precision. FP8 and INT8 require TensorRT on NVIDIA or MIGraphX on AMD; "
+            "they automatically fall back to FP16 when unavailable or rejected by validation."
         )
         self.precision_label = ft.Text(
             "Precision:", size=FONT_SIZE, width=S(90), tooltip=precision_tooltip
         )
         self.precision_dd = CompactDropdown(
-            options=["FP32", "FP16", "INT8"],
+            options=["FP32", "FP16", "FP8", "INT8"],
             value="FP16",
             width=S(110),
             on_select=self.on_precision_change,

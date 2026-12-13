@@ -155,8 +155,10 @@ class StereoRuntimeConfig:
             "fp32_onnx_path": str(self.fp32_onnx_path),
             "trt_engine_path": str(self.trt_engine_path),
             "migraphx_graph_path": str(self.migraphx_graph_path),
+            "trt_fp8_path": str(paths.trt_fp8_path),
             "trt_int8_path": str(paths.trt_int8_path),
             "migraphx_fp32_path": str(paths.migraphx_fp32_path),
+            "migraphx_fp8_path": str(paths.migraphx_fp8_path),
             "migraphx_int8_path": str(paths.migraphx_int8_path),
         }
 
@@ -318,12 +320,12 @@ def runtime_config_from_d2s_settings(
     precision = precision_from_settings(settings)
     # MIGraphX historically ignored the FP16 checkbox and always built FP16.
     # Preserve that behavior only for settings that predate the new explicit
-    # Precision key; a user-selected FP32/INT8 value remains authoritative.
+    # Precision key; a user-selected FP32/FP8/INT8 value remains authoritative.
     if "Precision" not in settings and depth_backend == "migraphx_rocm":
         precision = "fp16"
-    if precision == "int8" and depth_backend not in {"tensorrt_native", "migraphx_rocm"}:
+    if precision in {"int8", "fp8"} and depth_backend not in {"tensorrt_native", "migraphx_rocm"}:
         print(
-            "[DepthBackend] INT8 requires TensorRT or MIGraphX; falling back to FP16",
+            f"[DepthBackend] {precision.upper()} requires TensorRT or MIGraphX; falling back to FP16",
             flush=True,
         )
         precision = "fp16"
@@ -402,11 +404,11 @@ def runtime_config_from_d2s_settings(
         onnx_dtype=onnx_dtype,
         precision=precision,
         build_trt_engine=bool(settings.get("TensorRT", False)) or (
-            precision == "int8" and depth_backend == "tensorrt_native"
+            precision in {"fp8", "int8"} and depth_backend == "tensorrt_native"
         ),
         force_rebuild_trt=bool(settings.get("Recompile TensorRT", False)),
         build_migraphx_graph=bool(settings.get("MIGraphX", False)) or (
-            precision == "int8" and depth_backend == "migraphx_rocm"
+            precision in {"fp8", "int8"} and depth_backend == "migraphx_rocm"
         ),
         force_rebuild_migraphx=bool(settings.get("Recompile MIGraphX", False)),
         use_cuda_graph=(
