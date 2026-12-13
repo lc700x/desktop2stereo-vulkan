@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pytest
 from stereo_runtime.providers.apple.coreml_quantization import (
     compare_depth_outputs,
     deterministic_coreml_inputs,
@@ -25,6 +26,7 @@ def test_w8a8_build_failure_continues_to_weight_only_candidate(monkeypatch) -> N
     from contextlib import contextmanager
     from types import SimpleNamespace
 
+    pytest.importorskip("coremltools")
     from coremltools.optimize import coreml as optimize
     from stereo_runtime.providers.apple import coreml_quantization as module
 
@@ -105,6 +107,7 @@ def test_deterministic_inputs_are_bounded_and_reproducible() -> None:
 
 
 def test_w8a8_candidate_quantizes_activations_before_weights(monkeypatch) -> None:
+    pytest.importorskip("coremltools")
     from coremltools.optimize import coreml as optimize
     from stereo_runtime.providers.apple import coreml_quantization as module
 

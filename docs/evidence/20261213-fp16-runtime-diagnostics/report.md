@@ -1,8 +1,8 @@
 # FP16 深度图异常根因与修复报告
 
-日期：2026-12-13  
-输入：`samples/house.jpg`，深度长边 518（实际网络输入 294x518）  
-硬件：NVIDIA RTX 5070 Ti / AMD RX 9060 XT  
+日期：2026-12-13
+输入：`samples/house.jpg`，深度长边 518（实际网络输入 294x518）
+硬件：NVIDIA RTX 5070 Ti / AMD RX 9060 XT
 精度：FP16；TensorRT / MIGraphX；不允许 CPU fallback
 
 ## 结论
