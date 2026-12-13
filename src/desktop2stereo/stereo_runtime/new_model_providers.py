@@ -171,12 +171,13 @@ class _FamilyProvider:
             self.spec.model_id,
         )
         if tuple(rgb.shape[-2:]) != (input_h, input_w):
+            use_bicubic = self.family == "flashdepth"
             rgb = torch.nn.functional.interpolate(
                 rgb,
                 size=(input_h, input_w),
-                mode="bilinear",
+                mode="bicubic" if use_bicubic else "bilinear",
                 align_corners=False,
-                antialias=False,
+                antialias=use_bicubic,
             )
         if self.family in {"depth-pro-2", "flashdepth"}:
             rgb = normalize_imagenet(rgb, dtype=torch.float32)

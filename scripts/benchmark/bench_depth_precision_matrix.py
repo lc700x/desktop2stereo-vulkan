@@ -527,9 +527,12 @@ def _provider_for(
     return create_depth_provider(cfg), engine_path
 
 
-def _iter_depth(provider: Any, frames: list[Any]):
+def _iter_depth(provider: Any, frames: list[Any], *, antialias_strength: float = 0.0):
+    from stereo_runtime.depth_upsample import model_depth_antialiasing
+
     for frame in frames:
-        result = provider.predict_profile(frame)
+        with model_depth_antialiasing(antialias_strength):
+            result = provider.predict_profile(frame)
         depth = getattr(result, "depth", None)
         if depth is None:
             raise RuntimeError("provider returned no depth tensor")
@@ -699,12 +702,13 @@ def _run_mode(
         load = getattr(provider, "load", None)
         if callable(load):
             load()
+        antialias_strength = max(0.0, float(args.depth_antialias_strength))
         first_frames = [
             _read_rgb(path, long_edge, frame)
             for path in sample_paths
             for frame in range(run["temporal_frames"])
         ]
-        first_result, first_depth = next(_iter_depth(provider, first_frames))
+        first_result, first_depth = next(_iter_depth(provider, first_frames, antialias_strength=antialias_strength))
         _sync()
         run["build_load_ms"] = (time.perf_counter() - setup_start) * 1000.0
         run["artifact_path"] = Path(artifact_path).name if artifact_path else None
@@ -726,7 +730,7 @@ def _run_mode(
             if callable(reset):
                 reset()
             last = None
-            for result, depth in _iter_depth(provider, frames):
+            for result, depth in _iter_depth(provider, frames, antialias_strength=antialias_strength):
                 last = (result, depth)
             if last is None:
                 raise RuntimeError("temporal sequence produced no frame")
@@ -734,6 +738,8 @@ def _run_mode(
             del frames, result, depth
         run["depth_shapes"] = [list(depth.shape) for depth in depths]
         run["stats"] = [_depth_stats(depth) for depth in depths]
+        run["depth_antialias_strength"] = antialias_strength
+        run["display_gamma"] = _display_gamma_for_spec(spec)
         run["quality_gate_pass"] = all(
             stat["finite"] and stat["nonfinite_count"] == 0 and stat["zero_count"] == 0
             for stat in run["stats"]
@@ -750,7 +756,7 @@ def _run_mode(
                 _read_rgb(sample_paths[0], long_edge, frame)
                 for frame in range(run["temporal_frames"])
             ]
-            for result, depth in _iter_depth(provider, frames):
+            for result, depth in _iter_depth(provider, frames, antialias_strength=antialias_strength):
                 _sync()
             del frames, result, depth
         measured_start = time.perf_counter()
@@ -760,7 +766,7 @@ def _run_mode(
                 for frame in range(run["temporal_frames"])
             ]
             iteration_start = time.perf_counter()
-            for result, depth in _iter_depth(provider, frames):
+            for result, depth in _iter_depth(provider, frames, antialias_strength=antialias_strength):
                 _sync()
                 timings.append((time.perf_counter() - iteration_start) * 1000.0 / len(frames))
                 iteration_start = time.perf_counter()
@@ -779,11 +785,20 @@ def _run_mode(
         return run, [], provider
 
 
-def _save_depth_png(depth: Any, path: Path) -> None:
+def _display_gamma_for_spec(spec: Any) -> float:
+    if getattr(spec, "family", None) == "flashdepth":
+        return 0.35
+    if getattr(spec, "family", None) == "da3":
+        return 0.4
+    return 1.0
+
+
+def _save_depth_png(depth: Any, path: Path, *, display_gamma: float = 1.0) -> None:
+    from stereo_runtime.depth_postprocess import depth_display_response
     from stereo_runtime.io import save_depth
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    save_depth(depth.detach().float(), path)
+    save_depth(depth_display_response(depth, gamma=display_gamma), path)
 
 
 def _save_diff_png(reference: Any, candidate: Any, path: Path) -> None:
@@ -1017,7 +1032,11 @@ def run_platform(args: argparse.Namespace) -> int:
             state["runs"][key]["runs"][mode] = run
             visual_dir = out_dir / "visuals" / args.platform / slug(spec.name) / str(long_edge)
             if depths:
-                _save_depth_png(depths[-1], visual_dir / f"{mode}_depth.png")
+                _save_depth_png(
+                    depths[-1],
+                    visual_dir / f"{mode}_depth.png",
+                    display_gamma=_display_gamma_for_spec(spec),
+                )
                 if mode in QUANTIZED and reference:
                     _save_diff_png(reference[-1], depths[-1], visual_dir / f"{mode}_diff.png")
             _write_state(state_path, state)
@@ -1590,6 +1609,7 @@ def main() -> int:
     parser.add_argument("--warmup", type=int, default=10)
     parser.add_argument("--iters", type=int, default=50)
     parser.add_argument("--temporal-frames", type=int, default=8)
+    parser.add_argument("--depth-antialias-strength", type=float, default=2.0)
     parser.add_argument("--precisions", default="", help="comma-separated mode filter, e.g. fp16,int8,fp8")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--download", action="store_true")

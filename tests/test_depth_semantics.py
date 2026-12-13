@@ -73,6 +73,30 @@ def test_each_registered_model_semantics_sanitizes_depth_and_preserves_dibr_dire
     assert shift[0, 0, 4, 56] > 0, model_spec.name
 
 
+def test_depth_result_selects_display_gamma_without_changing_linear_depth() -> None:
+    depth = torch.tensor([[[[0.0, 0.25, 1.0]]]])
+    da3 = DepthProfileResult(
+        depth,
+        0.0,
+        0.0,
+        0.0,
+        raw_output_semantics="relative_z_depth",
+    )
+    flashdepth = DepthProfileResult(
+        depth,
+        0.0,
+        0.0,
+        0.0,
+        raw_output_semantics="relative_inverse_depth",
+        model_profile="spatial-temporal-off",
+    )
+
+    assert da3.display_gamma == 0.4
+    assert flashdepth.display_gamma == 0.35
+    assert torch.equal(da3.depth, depth)
+    assert torch.equal(flashdepth.depth, depth)
+
+
 def test_unknown_model_does_not_use_identifier_substring_heuristics():
     assert _model_output_semantics("custom/metric-looking-model") == "relative_inverse_depth"
 

@@ -1,0 +1,96 @@
+{
+  "date": "2026-12-13",
+  "input": "samples/house.jpg",
+  "input_size": [
+    294,
+    518
+  ],
+  "devices": {
+    "nvidia": "RTX 5070 Ti",
+    "amd": "RX 9060 XT"
+  },
+  "precision": "fp16",
+  "raw_output_checks": [
+    {
+      "model": "FlashDepth-S",
+      "reference": "ONNX Runtime CUDA",
+      "candidate": "TensorRT",
+      "max_abs_diff": 0.01708984375,
+      "mean_abs_diff": 0.0010281699942424893,
+      "cosine": 0.999998927116394,
+      "reference_zero_fraction": 0.48491713404655457,
+      "candidate_zero_fraction": 0.4851403832435608
+    },
+    {
+      "model": "FlashDepth-S",
+      "reference": "PyTorch ROCm",
+      "candidate": "MIGraphX",
+      "max_abs_diff": 0.034667015075683594,
+      "mean_abs_diff": 0.003528736298903823,
+      "cosine": 0.9999992847442627,
+      "reference_zero_fraction": 0.48521262407302856,
+      "candidate_zero_fraction": 0.4850615859031676
+    },
+    {
+      "model": "DA3-SMALL",
+      "reference": "ONNX Runtime CUDA",
+      "candidate": "TensorRT",
+      "max_abs_diff": 0.0166015625,
+      "mean_abs_diff": 0.0006139513570815325,
+      "cosine": 0.9999994039535522,
+      "reference_zero_fraction": 0.0,
+      "candidate_zero_fraction": 0.0
+    },
+    {
+      "model": "DA3-SMALL",
+      "reference": "ONNX Runtime CPU",
+      "candidate": "MIGraphX",
+      "max_abs_diff": 0.0107421875,
+      "mean_abs_diff": 0.0007761482847854495,
+      "cosine": 0.9999995231628418,
+      "reference_zero_fraction": 0.0,
+      "candidate_zero_fraction": 0.0
+    },
+    {
+      "model": "DA3MONO-LARGE",
+      "reference": "ONNX Runtime CUDA",
+      "candidate": "TensorRT",
+      "max_abs_diff": 0.02734375,
+      "mean_abs_diff": 0.0011936386581510305,
+      "cosine": 0.9999992251396179,
+      "reference_zero_fraction": 0.0,
+      "candidate_zero_fraction": 0.0
+    },
+    {
+      "model": "DA3MONO-LARGE",
+      "reference": "ONNX Runtime CPU",
+      "candidate": "MIGraphX",
+      "max_abs_diff": 0.0390625,
+      "mean_abs_diff": 0.0012089218944311142,
+      "cosine": 0.9999992847442627,
+      "reference_zero_fraction": 0.0,
+      "candidate_zero_fraction": 0.0
+    }
+  ],
+  "root_cause": {
+    "fp16_precision": "not the cause; accelerated raw outputs match reference",
+    "da3mono_large": "relative Z-depth inversion plus a large sky plateau compresses useful geometry into the dark end of the linear response",
+    "flashdepth_s": "relative inverse-depth has a large exact-zero far plane and long-tail near response; preview needed display gamma and model-grid antialiasing",
+    "flashdepth_preprocess": "switched resize to antialiased bicubic to match the upstream training/evaluation pipeline"
+  },
+  "fix": {
+    "display_gamma": {
+      "da3_z_depth": 0.4,
+      "flashdepth": 0.35,
+      "physical_dibr_response_changed": false
+    },
+    "depth_antialias_strength": 2.0,
+    "final_depth_contract": {
+      "finite": true,
+      "nan": 0,
+      "inf": 0,
+      "zero": 0
+    },
+    "cpu_fallback": false
+  }
+}

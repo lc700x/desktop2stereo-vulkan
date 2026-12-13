@@ -895,11 +895,16 @@ def depth_preview_frame(result: Any) -> Any | None:
             return None
         height, width = shape[-2], shape[-1]
 
+    from stereo_runtime.depth_postprocess import depth_display_response
     from stereo_runtime.output import match_depth
 
     matched = match_depth(depth, height, width)
     if int(matched.shape[1]) != 1:
         matched = matched[:, :1]
+    matched = depth_display_response(
+        matched,
+        gamma=float(getattr(result, "display_gamma", 1.0) or 1.0),
+    )
     depth_strength = float(debug_info.get("depth_strength", 1.0))
     effective_disparity = depth_to_effective_disparity(matched, depth_strength)
     return effective_disparity_to_red_blue_rgb(effective_disparity)

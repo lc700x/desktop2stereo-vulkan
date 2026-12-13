@@ -134,10 +134,24 @@ class DepthProfileResult:
     host_readback_bytes: int = 0
     depth_valid: bool = True
     invalid_reason: str | None = None
+    display_gamma: float = 1.0
 
     @property
     def total_ms(self) -> float:
         return self.preprocess_ms + self.model_ms + self.postprocess_ms
+
+    def __post_init__(self) -> None:
+        # The preview is intentionally more readable than the physical DIBR
+        # response. DA3 Z-depth and FlashDepth concentrate useful geometry in
+        # a narrow dark band after inverse-depth normalization, so their debug
+        # previews use a display-only gamma. Quantized quality comparisons still
+        # use the untouched linear response tensors.
+        if self.display_gamma == 1.0:
+            profile = (self.model_profile or "").casefold()
+            if "spatial-temporal-off" in profile:
+                object.__setattr__(self, "display_gamma", 0.35)
+            elif self.raw_output_semantics in {"relative_z_depth", "metric_z_depth"}:
+                object.__setattr__(self, "display_gamma", 0.4)
 
     def to_report(self) -> dict[str, Any]:
         return {
@@ -157,6 +171,7 @@ class DepthProfileResult:
             "invalid_reason": self.invalid_reason,
             "raw_output_semantics": self.raw_output_semantics,
             "dibr_output_semantics": self.dibr_output_semantics,
+            "display_gamma": float(self.display_gamma),
         }
 
 

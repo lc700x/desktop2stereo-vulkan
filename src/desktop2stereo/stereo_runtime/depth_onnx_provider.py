@@ -114,6 +114,7 @@ class ModelOnnxPreprocessor:
         self._is_zipdepth = _is_zipdepth_model(model_id)
         self._is_distill = "distill-any-depth" in model_id.casefold()
         self._native_family = family in {"depth-pro-2", "moge-3", "flashdepth"}
+        self._is_flashdepth = family == "flashdepth" or "flashdepth" in model_id.casefold()
         self._patch_size = int(
             patch_size
             if patch_size is not None
@@ -161,9 +162,13 @@ class ModelOnnxPreprocessor:
         _, _, height, width = rgb.shape
         input_h, input_w = self.input_size(height, width)
         use_antialias = (
-            self._is_zipdepth or (self.device.type == "cuda" and not self._native_family)
+            self._is_flashdepth
+            or self._is_zipdepth
+            or (self.device.type == "cuda" and not self._native_family)
         )
-        use_bicubic = use_antialias and not self._is_distill and not self._is_zipdepth
+        use_bicubic = self._is_flashdepth or (
+            use_antialias and not self._is_distill and not self._is_zipdepth
+        )
         tensor = F.interpolate(
             rgb,
             size=(input_h, input_w),
@@ -185,9 +190,13 @@ class ModelOnnxPreprocessor:
         """
         rgb = self._prepare_rgb(rgb)
         use_antialias = (
-            self._is_zipdepth or (self.device.type == "cuda" and not self._native_family)
+            self._is_flashdepth
+            or self._is_zipdepth
+            or (self.device.type == "cuda" and not self._native_family)
         )
-        use_bicubic = use_antialias and not self._is_distill and not self._is_zipdepth
+        use_bicubic = self._is_flashdepth or (
+            use_antialias and not self._is_distill and not self._is_zipdepth
+        )
         tensor = F.interpolate(
             rgb,
             size=(height, width),

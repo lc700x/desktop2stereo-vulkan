@@ -1,16 +1,27 @@
 from __future__ import annotations
 
-import torch
 import pytest
-
-from stereo_runtime.depth_postprocess import anti_alias_depth
-from stereo_runtime.depth_postprocess import anti_alias_depth_global_gaussian
-from stereo_runtime.depth_postprocess import _depth_gaussian_spacing
-from stereo_runtime.depth_postprocess import _edge_aware_gaussian_torch
-from stereo_runtime.depth_postprocess import _global_gaussian_kernel
-from stereo_runtime.depth_postprocess import _model_gaussian_kernel
-from stereo_runtime.depth_postprocess import model_depth_aa_applied, postprocess_depth
+import torch
+from stereo_runtime.depth_postprocess import (
+    _depth_gaussian_spacing,
+    _edge_aware_gaussian_torch,
+    _global_gaussian_kernel,
+    _model_gaussian_kernel,
+    anti_alias_depth,
+    anti_alias_depth_global_gaussian,
+    depth_display_response,
+    model_depth_aa_applied,
+    postprocess_depth,
+)
 from stereo_runtime.display_antialias import antialias_depth_map
+
+
+def test_depth_display_response_applies_gamma_and_sanitizes_nonfinite_values() -> None:
+    depth = torch.tensor([[[[-1.0, 0.0, 0.25, 1.0, float("nan"), float("inf"), float("-inf")]]]])
+
+    display = depth_display_response(depth, gamma=0.5)
+
+    assert torch.equal(display, torch.tensor([[[[0.0, 0.0, 0.5, 1.0, 0.0, 1.0, 0.0]]]]))
 
 
 def _depth_step() -> torch.Tensor:

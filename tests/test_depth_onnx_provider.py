@@ -493,6 +493,31 @@ def test_distill_preprocessor_uses_antialiased_bilinear_on_cuda():
 
     assert torch.allclose(actual, (expected - mean) / std, atol=1e-6, rtol=0.0)
 
+def test_flashdepth_onnx_preprocessor_uses_antialiased_bicubic() -> None:
+    import torch.nn.functional as F
+
+    rgb = torch.rand(1, 3, 64, 80)
+    preprocessor = ModelOnnxPreprocessor(
+        model_id="Eyeline-Labs/FlashDepth",
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        fixed_input_size=(16, 16),
+    )
+
+    actual = preprocessor(rgb)
+    resized = F.interpolate(
+        rgb,
+        size=(16, 16),
+        mode="bicubic",
+        align_corners=False,
+        antialias=True,
+    )
+    mean = torch.tensor((0.485, 0.456, 0.406)).view(1, 3, 1, 1)
+    std = torch.tensor((0.229, 0.224, 0.225)).view(1, 3, 1, 1)
+
+    assert torch.allclose(actual, (resized - mean) / std, atol=1e-6, rtol=0.0)
+
+
 def test_onnx_provider_defers_load_until_frame_artifact_size_is_known(tmp_path):
     from stereo_runtime.depth_onnx_provider import OnnxCudaDepthProvider
 
