@@ -32,6 +32,11 @@ from ...model_impl.custom_models import (
 from ...model_registry import FAMILY_INPUT_MULTIPLE
 from ...new_model_providers import _FamilyProvider
 from ...output import ensure_bchw
+from .coreml_quantization import (
+    CoreMLQuantizationMetrics,
+    deterministic_coreml_inputs,
+    select_quantized_coreml_model,
+)
 from .pytorch_mps import (
     CoreMLEngine,
     _safe_model_tag,
@@ -263,6 +268,7 @@ class _CoreMLFamilyProvider(_FamilyProvider):
             )
         self._coreml_engines: dict[tuple[int, int], CoreMLEngine] = {}
         self._coreml_plan: dict[str, Any] | None = None
+        self._coreml_quantization: dict[str, Any] | None = None
 
     @property
     def pipeline_slot_count(self) -> int:
@@ -347,7 +353,12 @@ class _CoreMLFamilyProvider(_FamilyProvider):
             "export_schema_version": FAMILY_EXPORT_SCHEMA_VERSION,
         }
 
-    def _compile_engine(self, input_height: int, input_width: int) -> CoreMLEngine:
+    def _compile_engine(
+        self,
+        input_height: int,
+        input_width: int,
+        calibration_rgb: torch.Tensor | None = None,
+    ) -> CoreMLEngine:
         import coremltools as ct
         import numpy as np
 
@@ -464,8 +475,75 @@ class _CoreMLFamilyProvider(_FamilyProvider):
             )
 
         self._coreml_plan = plan
+        active_model_path = model_path
+        quantization: CoreMLQuantizationMetrics | None = None
+        try:
+            calibration_inputs = None
+            if (
+                calibration_rgb is not None
+                and calibration_rgb.device.type != "meta"
+            ):
+                prepared = self._prepare_input(calibration_rgb)
+                if self.device.type == "mps":
+                    torch.mps.synchronize()
+                pixel_values = prepared.detach().float().cpu().numpy()
+                temporal_probe = pixel_values.copy()
+                temporal_probe[:, :, 1:, :] += 0.01
+                calibration_inputs = [
+                    {"pixel_values": pixel_values},
+                    {
+                        "pixel_values": temporal_probe,
+                    },
+                ]
+            if calibration_inputs is None:
+                calibration_inputs = deterministic_coreml_inputs(
+                    "pixel_values",
+                    (1, 3, int(input_height), int(input_width)),
+                )
+            quantization = select_quantized_coreml_model(
+                model_path,
+                inputs=calibration_inputs,
+                compute_unit=selected_units,
+                target_fps=max(
+                    0.0,
+                    float(os.environ.get("D2S_COREML_QUANT_TARGET_FPS", "30") or 30),
+                ),
+                force=self.recompile_coreml,
+            )
+        except Exception as exc:  # noqa: BLE001 - quantized weights are optional
+            print(
+                f"[CoreMLFamily] quantization skipped for {self.spec.name}: "
+                f"{type(exc).__name__}: {exc}",
+                flush=True,
+            )
+        if quantization is not None:
+            quantized_path = Path(quantization.package_path)
+            try:
+                quantized_plan = _inspect_compute_plans(
+                    quantized_path,
+                    self.coreml_compute_units,
+                )
+            except Exception as exc:  # noqa: BLE001 - fall back to the validated float model
+                print(
+                    f"[CoreMLFamily] quantized plan rejected for {self.spec.name}: "
+                    f"{type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+                quantization = None
+            else:
+                active_model_path = quantized_path
+                self._coreml_plan = quantized_plan
+        self._coreml_quantization = (
+            {
+                **quantization.__dict__,
+                "latency_ratio": quantization.latency_ratio,
+                "speedup": quantization.speedup,
+            }
+            if quantization is not None
+            else None
+        )
         engine = CoreMLEngine(
-            model_path,
+            active_model_path,
             self.device,
             compute_units_choice=selected_units,
         )
@@ -474,8 +552,19 @@ class _CoreMLFamilyProvider(_FamilyProvider):
             torch.device("cpu"),
             torch.float32,
         )
+        temporal_history_weight = self.native_temporal_history_weight()
+        if quantization is not None:
+            temporal_history_weight = max(
+                temporal_history_weight,
+                quantization.temporal_history_weight,
+            )
+        temporal_change_threshold = (
+            quantization.temporal_change_threshold
+            if quantization is not None
+            else 0.1
+        )
         engine.enable_native_io(
-            model_path,
+            active_model_path,
             int(input_width),
             int(input_height),
             normalization=(
@@ -483,8 +572,8 @@ class _CoreMLFamilyProvider(_FamilyProvider):
                 tuple(float(value) for value in std.flatten().tolist()),
             ),
             compute_units=selected_units,
-            temporal_history_weight=self.native_temporal_history_weight(),
-            temporal_change_threshold=0.1,
+            temporal_history_weight=temporal_history_weight,
+            temporal_change_threshold=temporal_change_threshold,
         )
         if engine.native_io is None:
             _ = engine.model
@@ -500,9 +589,14 @@ class _CoreMLFamilyProvider(_FamilyProvider):
                 "native_io_reason": engine.native_io_reason,
                 "raw_output_semantics": "relative_inverse_depth",
                 "coreml_compute_units": selected_units,
-                "coreml_compute_plan": plan,
-                "coreml_artifact_path": str(model_path),
-                "temporal_history_weight": self.native_temporal_history_weight(),
+                "coreml_compute_plan": self._coreml_plan,
+                "coreml_artifact_path": str(active_model_path),
+                "coreml_quantization_profile": (
+                    quantization.profile if quantization is not None else None
+                ),
+                "coreml_quantization_metrics": self._coreml_quantization,
+                "temporal_history_weight": temporal_history_weight,
+                "temporal_change_threshold": temporal_change_threshold,
             }
         )
         return engine
@@ -512,7 +606,7 @@ class _CoreMLFamilyProvider(_FamilyProvider):
         key = (int(input_height), int(input_width))
         engine = self._coreml_engines.get(key)
         if engine is None:
-            engine = self._compile_engine(*key)
+            engine = self._compile_engine(*key, calibration_rgb=rgb)
             self._coreml_engines[key] = engine
         return engine
 

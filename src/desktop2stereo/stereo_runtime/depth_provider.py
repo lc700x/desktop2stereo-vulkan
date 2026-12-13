@@ -89,6 +89,8 @@ class DepthProviderInfo:
     coreml_compute_units: str | None = None
     coreml_compute_plan: dict[str, Any] | None = None
     coreml_artifact_path: str | None = None
+    coreml_quantization_profile: str | None = None
+    coreml_quantization_metrics: dict[str, Any] | None = None
     temporal_history_weight: float = 0.0
     requested_precision: PrecisionMode | None = None
     executed_precision: PrecisionMode | None = None
