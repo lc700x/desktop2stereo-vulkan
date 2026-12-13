@@ -765,7 +765,34 @@ class GUIHandlerMixin:
         self.precision_dd.value = current
         self.precision_dd.tooltip = tooltip
         self.precision_label.tooltip = tooltip
-        self._safe_update(self.precision_dd, self.precision_label)
+        self._update_precision_status_indicator(current)
+        self._safe_update(self.precision_dd, self.precision_label, self.precision_status_dot)
+
+    def _update_precision_status_indicator(self, current):
+        dot = getattr(self, "precision_status_dot", None)
+        if dot is None:
+            return
+        capability = self._precision_capability_map.get(current)
+        if capability is not None and capability.available:
+            if capability.classification == "Experimental":
+                dot.value = "🟡"
+                dot.tooltip = (
+                    f"{current} is measured and quality-valid, but remains in testing "
+                    "because it does not meet the strict production gate."
+                )
+            else:
+                dot.value = "🟢"
+                dot.tooltip = (
+                    f"{current} is available for this GPU, model, runtime, "
+                    "and depth resolution."
+                )
+            return
+        if current in {"FP16", "FP32"} and current in (self.precision_dd.options or []):
+            dot.value = "🟢"
+            dot.tooltip = f"{current} is available as a GPU baseline."
+            return
+        dot.value = "🔴"
+        dot.tooltip = f"{current or 'This precision'} is disabled for the current GPU/model/runtime."
 
     def _gpu_inference_allowed(self):
         label = self.device_dd.value or ""

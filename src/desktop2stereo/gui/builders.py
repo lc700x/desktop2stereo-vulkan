@@ -445,6 +445,11 @@ class GUIBuilderMixin:
             on_select=self.on_precision_change,
             tooltip=precision_tooltip,
         )
+        self.precision_status_dot = ft.Text(
+            "🟢",
+            size=FONT_SIZE,
+            tooltip="Precision status: green = available, yellow = testing/experimental, red = disabled.",
+        )
         parallel_inference_tooltip = (
             "Pipelines depth inference with SBS synthesis. Two workers are recommended; "
             "three workers use more VRAM and may not improve throughput."
@@ -594,7 +599,10 @@ class GUIBuilderMixin:
             self.parallel_inference_label, self.parallel_inference_dd,
             ft.Container(width=S(25)), self.cross_eyed_cb,
         ], spacing=1)
-        precision_row = ft.Row([self.precision_label, self.precision_dd], spacing=1)
+        precision_row = ft.Row([
+            self.precision_label, self.precision_dd,
+            ft.Container(width=S(8)), self.precision_status_dot,
+        ], spacing=1)
 
         self.color_brightness_label = ft.Text("Color Brightness:", size=FONT_SIZE, width=S(130))
         self.color_brightness_dd = CompactDropdown(

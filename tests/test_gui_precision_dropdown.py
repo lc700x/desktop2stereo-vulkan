@@ -21,7 +21,8 @@ def test_gui_builder_uses_precision_dropdown_instead_of_fp16_checkbox():
     assert "self.precision_dd" in source
     assert "on_select=self.on_precision_change" in source
     assert "self.fp16_cb" not in source
-    assert "precision_row = ft.Row([self.precision_label, self.precision_dd], spacing=1)" in source
+    assert "self.precision_label, self.precision_dd" in source
+    assert "self.precision_status_dot" in source
     assert "stereo_row4, precision_row, self.row4a" in source
 
 
@@ -32,7 +33,8 @@ def test_precision_and_parallel_dropdowns_share_aligned_label_layout():
     assert "precision_label_cell" not in build_source
     assert "parallel_inference_label_cell" not in build_source
     assert "self.parallel_inference_label, self.parallel_inference_dd" in build_source
-    assert "precision_row = ft.Row([self.precision_label, self.precision_dd], spacing=1)" in build_source
+    assert "self.precision_label, self.precision_dd" in build_source
+    assert "self.precision_status_dot" in build_source
     assert "self.depth_separation_label, self.parallel_inference_label," in align_source
     assert "self.precision_label," in align_source
     assert re.search(
@@ -87,3 +89,12 @@ def test_precision_refresh_is_deferred_until_after_startup():
     assert "_startup_defer_precision" in refresh_source
     assert "create_task" in refresh_source
     assert "asyncio.to_thread" in async_source
+
+
+def test_precision_status_indicator_uses_available_testing_disabled_colors():
+    source = inspect.getsource(GUIHandlerMixin._update_precision_status_indicator)
+
+    assert 'dot.value = "🟢"' in source
+    assert 'dot.value = "🟡"' in source
+    assert 'dot.value = "🔴"' in source
+    assert 'capability.classification == "Experimental"' in source
