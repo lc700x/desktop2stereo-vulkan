@@ -206,6 +206,11 @@ def artifact_paths_for_model(
         if spec.family in ZIPDEPTH_CHECKPOINT_FILENAMES or spec.family in SHARED_REPO_ARTIFACT_FAMILIES
         else ""
     )
+    if spec.family in {"video-depth-anything", "metric-video-depth-anything"}:
+        # Earlier artifacts used a base-DPT fallback instead of VDA's official
+        # first-frame temporal path. Keep the corrected graph under a distinct
+        # contract name so stale caches cannot silently reproduce noisy depth.
+        artifact_prefix = f"temporal_{artifact_prefix}"
     return ModelArtifactPaths(
         model_id=spec.model_id,
         model_name=spec.name,

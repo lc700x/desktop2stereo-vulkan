@@ -59,6 +59,21 @@ def test_artifact_paths_follow_d2s_naming():
     assert paths.migraphx_fp16_path.name == "model_fp16_294x518.mgx"
 
 
+def test_video_depth_artifacts_use_temporal_contract_names():
+    for model_name in ("Video-Depth-Anything-Base", "Metric-Video-Depth-Anything-Base"):
+        paths = artifact_paths_for_model(
+            model_name,
+            cache_dir="models",
+            export_height=294,
+            export_width=518,
+        )
+
+        assert paths.onnx_fp16_path.name == "temporal_model_fp16_294x518.onnx"
+        assert paths.onnx_fp32_path.name == "temporal_model_fp32_294x518.onnx"
+        assert paths.trt_fp16_path.name == "temporal_model_fp16_294x518.trt"
+        assert paths.migraphx_fp16_path.name == "temporal_model_fp16_294x518.mgx"
+
+
 def test_infinidepth_artifact_paths_use_patch_16_export_size():
     paths = artifact_paths_for_model("InfiniDepth-Base", cache_dir="models", export_height=294, export_width=518)
 

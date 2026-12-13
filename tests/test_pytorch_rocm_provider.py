@@ -89,7 +89,7 @@ def test_migraphx_explicit_profile_sync_still_waits(monkeypatch, tmp_path):
     assert result.depth.shape == (1, 1, 8, 12)
 
 
-def test_depthpro2_migraphx_depth_has_no_zero_or_nonfinite_values(monkeypatch, tmp_path):
+def test_depthpro2_migraphx_rejects_all_zero_depth(monkeypatch, tmp_path):
     provider = MIGraphXDepthProvider(
         device="cpu",
         onnx_path=tmp_path / "depthpro2_fp16_288x512.onnx",
@@ -107,11 +107,8 @@ def test_depthpro2_migraphx_depth_has_no_zero_or_nonfinite_values(monkeypatch, t
             return predicted
 
     monkeypatch.setattr(provider, "load", lambda: Engine())
-    result = provider.predict_profile(torch.zeros(1, 3, 8, 12))
-
-    assert torch.isfinite(result.depth).all()
-    assert float(result.depth.min()) > 0.0
-    assert float(result.depth.max()) <= 1.0
+    with pytest.raises(RuntimeError, match="constant finite output"):
+        provider.predict_profile(torch.zeros(1, 3, 8, 12))
 
 
 def test_create_pytorch_rocm_provider_marks_backend():

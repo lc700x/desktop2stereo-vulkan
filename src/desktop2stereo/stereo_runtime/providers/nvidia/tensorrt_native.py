@@ -1048,6 +1048,17 @@ class DistillAnyDepthBaseNativeTensorRt:
                 or input_size
             )
             onnx_path, engine_path = self._stabilize_fp16_artifacts(self.onnx_path, self.engine_path)
+            if (
+                engine_path.is_file()
+                and onnx_path.is_file()
+                and engine_path.stat().st_mtime_ns < onnx_path.stat().st_mtime_ns
+            ):
+                print(
+                    "[TensorRT] ONNX is newer than the cached engine; rebuilding: "
+                    f"{_compact_artifact_path(engine_path)}",
+                    flush=True,
+                )
+                self.force_rebuild = True
             self._set_artifact_paths(onnx_path, engine_path, fixed_size)
             return
         if self._artifact_input_size == input_size and self.engine_path.exists():
@@ -1117,7 +1128,7 @@ class DistillAnyDepthBaseNativeTensorRt:
             self._ensure_artifacts_for_input(294, 518)
         if self._explicit_onnx_path is None and self._explicit_engine_path is None and self._artifact_input_size is None:
             return None
-        if self.build_engine or self.force_rebuild or not self.engine_path.exists():
+        def build_current_engine() -> None:
             calibration_data = None
             calibration_cache_path = None
             if self.precision in {"int8", "fp8", "int4"}:
@@ -1139,15 +1150,38 @@ class DistillAnyDepthBaseNativeTensorRt:
                 precision=self.precision,
                 calibration_data=calibration_data,
                 calibration_cache_path=calibration_cache_path,
-                force=self.force_rebuild,
+                force=True,
             )
+
+        if self.build_engine or self.force_rebuild or not self.engine_path.exists():
+            build_current_engine()
         trt_lib_dirs = ensure_tensorrt_dll_path()
-        self._engine = NativeTensorRtEngine(
-            self.engine_path,
-            device=self.device,
-            dtype=self.dtype,
-            execution_slot_count=self.execution_slot_count,
-        )
+        try:
+            self._engine = NativeTensorRtEngine(
+                self.engine_path,
+                device=self.device,
+                dtype=self.dtype,
+                execution_slot_count=self.execution_slot_count,
+            )
+        except RuntimeError as exc:
+            # TensorRT plans are device-specific even though they live under the
+            # model cache. Reuse across GPUs, driver upgrades, or a cache copied
+            # from another machine must rebuild the plan rather than fail.
+            if "failed to deserialize TensorRT engine" not in str(exc):
+                raise
+            print(
+                "[TensorRT] cached engine is incompatible with this device; rebuilding: "
+                f"{_compact_artifact_path(self.engine_path)}",
+                flush=True,
+            )
+            self.engine_path.unlink(missing_ok=True)
+            build_current_engine()
+            self._engine = NativeTensorRtEngine(
+                self.engine_path,
+                device=self.device,
+                dtype=self.dtype,
+                execution_slot_count=self.execution_slot_count,
+            )
         self._preprocessor.fixed_input_size = self._engine.input_image_size
         compact_engine_path = Path(self.engine_path.parent.name) / self.engine_path.name
         print(

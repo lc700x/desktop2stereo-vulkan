@@ -5,6 +5,7 @@ from stereo_runtime.depth_provider import (
     DepthProfileResult,
     DepthProviderInfo,
     _convert_depth_output_to_dibr_response,
+    _depth_outputs_match,
     _model_output_semantics,
     _postprocess_model_depth,
 )
@@ -73,6 +74,19 @@ def test_each_registered_model_semantics_sanitizes_depth_and_preserves_dibr_dire
     assert shift[0, 0, 4, 56] > 0, model_spec.name
 
 
+@pytest.mark.parametrize(
+    "raw_depth",
+    [
+        torch.zeros(1, 1, 4, 4),
+        torch.ones(1, 1, 4, 4),
+        torch.full((1, 1, 4, 4), float("nan")),
+    ],
+)
+def test_postprocess_rejects_invalid_official_depth(raw_depth):
+    with pytest.raises(RuntimeError, match="invalid raw depth"):
+        _postprocess_model_depth(raw_depth, "Distill-Any-Depth-Base")
+
+
 def test_depth_result_selects_display_gamma_without_changing_linear_depth() -> None:
     depth = torch.tensor([[[[0.0, 0.25, 1.0]]]])
     da3 = DepthProfileResult(
@@ -95,6 +109,33 @@ def test_depth_result_selects_display_gamma_without_changing_linear_depth() -> N
     assert flashdepth.display_gamma == 0.35
     assert torch.equal(da3.depth, depth)
     assert torch.equal(flashdepth.depth, depth)
+
+
+def test_compiled_depth_gate_rejects_high_frequency_corruption():
+    class Output:
+        def __init__(self, predicted_depth):
+            self.predicted_depth = predicted_depth
+
+    reference = torch.linspace(0.0, 1.0, 64).view(1, 1, 8, 8)
+    matching = reference.clone()
+    noisy = reference + torch.sin(torch.arange(64).float()).view(1, 1, 8, 8) * 0.4
+
+    matches, cosine, mean_abs_diff = _depth_outputs_match(
+        Output(reference),
+        Output(matching),
+        "Distill-Any-Depth-Base",
+    )
+    assert matches is True
+    assert cosine > 0.99
+    assert mean_abs_diff < 0.05
+
+    matches, cosine, mean_abs_diff = _depth_outputs_match(
+        Output(reference),
+        Output(noisy),
+        "Distill-Any-Depth-Base",
+    )
+    assert matches is False
+    assert cosine < 0.99 or mean_abs_diff > 0.05
 
 
 def test_unknown_model_does_not_use_identifier_substring_heuristics():

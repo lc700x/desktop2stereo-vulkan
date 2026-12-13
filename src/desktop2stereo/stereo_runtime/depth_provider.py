@@ -344,10 +344,47 @@ def _convert_depth_output_to_dibr_response(
 
 
 def _postprocess_model_depth(depth: torch.Tensor, model_id: str) -> torch.Tensor:
+    raw = ensure_b1hw(depth).float()
+    finite_values = raw[torch.isfinite(raw)]
+    if finite_values.numel() == 0:
+        raise RuntimeError(f"invalid raw depth for {model_id}: no finite values")
+    finite_range = float(finite_values.amax() - finite_values.amin())
+    if finite_range <= 1e-8:
+        raise RuntimeError(
+            f"invalid raw depth for {model_id}: constant finite output (range={finite_range:.3e})"
+        )
     output_semantics = _model_output_semantics(model_id)
-    return _normalize_depth_canonical(
-        _convert_depth_output_to_dibr_response(depth, output_semantics)
+    normalized = _normalize_depth_canonical(
+        _convert_depth_output_to_dibr_response(raw, output_semantics)
     )
+    if not bool(torch.isfinite(normalized).all()) or int((normalized == 0).sum()) != 0:
+        raise RuntimeError(f"invalid normalized depth for {model_id}: non-finite or zero values")
+    normalized_range = float(normalized.amax() - normalized.amin())
+    if normalized_range <= 1e-6:
+        raise RuntimeError(
+            f"invalid normalized depth for {model_id}: constant output (range={normalized_range:.3e})"
+        )
+    return normalized
+
+
+def _depth_outputs_match(
+    eager_output: Any,
+    compiled_output: Any,
+    model_id: str,
+    *,
+    min_cosine: float = 0.99,
+    max_mean_abs_diff: float = 0.05,
+) -> tuple[bool, float, float]:
+    eager_depth = _postprocess_model_depth(_extract_depth_output(eager_output), model_id)
+    compiled_depth = _postprocess_model_depth(_extract_depth_output(compiled_output), model_id)
+    eager_flat = eager_depth.detach().float().flatten()
+    compiled_flat = compiled_depth.detach().float().flatten()
+    mean_abs_diff = float((eager_flat - compiled_flat).abs().mean())
+    eager_centered = eager_flat - eager_flat.mean()
+    compiled_centered = compiled_flat - compiled_flat.mean()
+    denom = eager_centered.square().sum().sqrt() * compiled_centered.square().sum().sqrt()
+    cosine = float((eager_centered * compiled_centered).sum() / denom.clamp_min(1e-12))
+    return cosine >= min_cosine and mean_abs_diff <= max_mean_abs_diff, cosine, mean_abs_diff
 
 
 def _is_infinidepth_model(model_id: str) -> bool:
@@ -691,6 +728,7 @@ class DistillAnyDepthBase518:
         dtype: torch.dtype | None = None,
         local_files_only: bool = False,
         force_download: bool = False,
+        use_torch_compile: bool = False,
         depth_upsample: DepthUpsampleMode = "bilinear",
         depth_upsample_edge_strength: float = 0.35,
     ) -> None:
@@ -699,6 +737,8 @@ class DistillAnyDepthBase518:
         self.dtype = dtype or (torch.float16 if self.device.type == "cuda" else torch.float32)
         self.local_files_only = bool(local_files_only)
         self.force_download = bool(force_download)
+        self.use_torch_compile = bool(use_torch_compile)
+        self._compiled_runner = None
         self.depth_upsample = depth_upsample
         self.depth_upsample_edge_strength = float(depth_upsample_edge_strength)
         self.info = DepthProviderInfo(
@@ -851,6 +891,7 @@ class GenericAutoDepthProvider:
         patch_size: int | None = DISTILL_ANY_DEPTH_PATCH_SIZE,
         local_files_only: bool = False,
         force_download: bool = False,
+        use_torch_compile: bool = False,
         depth_upsample: DepthUpsampleMode = "bilinear",
         depth_upsample_edge_strength: float = 0.35,
     ) -> None:
@@ -863,6 +904,8 @@ class GenericAutoDepthProvider:
         self.patch_size = patch_size
         self.local_files_only = bool(local_files_only)
         self.force_download = bool(force_download)
+        self.use_torch_compile = bool(use_torch_compile)
+        self._compiled_runner = None
         self.depth_upsample = depth_upsample
         self.depth_upsample_edge_strength = float(depth_upsample_edge_strength)
         self.info = DepthProviderInfo(
@@ -924,10 +967,40 @@ class GenericAutoDepthProvider:
         self._model = model.to(self.device).eval()
         return self._model
 
-    def _run_depth_model(self, tensor):
+    def _run_depth_model_eager(self, tensor):
         use_autocast = self.device.type == "cuda" and self.dtype == torch.float16
         with torch.inference_mode(), torch.autocast(device_type=self.device.type, enabled=use_autocast):
             return self.load()(pixel_values=tensor)
+
+    def _run_depth_model(self, tensor):
+        if not self.use_torch_compile:
+            return self._run_depth_model_eager(tensor)
+        if self._compiled_runner is None:
+            self._compiled_runner = torch.compile(
+                self._run_depth_model_eager,
+                dynamic=False,
+                fullgraph=False,
+            )
+        if not self._compiled_validated:
+            eager_output = self._run_depth_model_eager(tensor)
+            compiled_output = self._compiled_runner(tensor)
+            matches, cosine, mean_abs_diff = _depth_outputs_match(
+                eager_output,
+                compiled_output,
+                self.model_name,
+            )
+            if not matches:
+                reason = (
+                    "torch.compile quality mismatch "
+                    f"cosine={cosine:.6f} mean_abs_diff={mean_abs_diff:.6f}; using GPU eager"
+                )
+                print(f"[DepthBackend] {self.model_name}: {reason}", flush=True)
+                self.use_torch_compile = False
+                self._compiled_runner = None
+                return eager_output
+            self._compiled_validated = True
+            return compiled_output
+        return self._compiled_runner(tensor)
 
     def predict(self, rgb: torch.Tensor) -> torch.Tensor:
         return self.predict_profile(rgb).depth
@@ -1364,6 +1437,7 @@ class AutoDepthProvider:
             "cache_dir": cfg.cache_dir,
             "local_files_only": cfg.local_files_only,
             "force_download": cfg.force_download,
+            "use_torch_compile": cfg.use_torch_compile,
             "depth_upsample": cfg.depth_upsample,
             "depth_upsample_edge_strength": cfg.depth_upsample_edge_strength,
         }
@@ -2094,6 +2168,7 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             patch_size=cfg.patch_size,
             local_files_only=cfg.local_files_only,
             force_download=cfg.force_download,
+            use_torch_compile=cfg.use_torch_compile,
             depth_upsample=cfg.depth_upsample,
             depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
         ),
@@ -2217,6 +2292,25 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
     ort_available = _onnxruntime_available()
 
     if (
+        backend in {"onnx_cuda", "onnx_cuda_iobinding"}
+        and not ort_available
+        and not cfg.allow_pytorch_fallback
+    ):
+        raise RuntimeError("ONNX Runtime is not installed; ONNX CUDA depth provider is unavailable")
+
+    gpu_only_backends = {
+        "tensorrt_native",
+        "tensorrt_ort",
+        "onnx_cuda",
+        "onnx_cuda_iobinding",
+        "migraphx_rocm",
+        "pytorch_cuda",
+        "pytorch_rocm",
+    }
+    if cfg.gpu_only and backend in gpu_only_backends and device.type != "cuda":
+        raise RuntimeError(f"GPU-only depth inference rejected device={device} for backend={backend}")
+
+    if (
         backend in {"distill_base_nvidia", "nvidia_chain", "tensorrt", "tensorrt_ort"}
         and cfg.prefer_tensorrt
         and device.type == "cuda"
@@ -2327,6 +2421,7 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
                     patch_size=cfg.patch_size,
                     local_files_only=cfg.local_files_only,
                     force_download=cfg.force_download,
+                    use_torch_compile=cfg.use_torch_compile,
                     depth_upsample=cfg.depth_upsample,
                     depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
                 ),
@@ -2338,6 +2433,7 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
                 cache_dir=cfg.cache_dir,
                 local_files_only=cfg.local_files_only,
                 force_download=cfg.force_download,
+                use_torch_compile=cfg.use_torch_compile,
                 depth_upsample=cfg.depth_upsample,
                 depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
             ),

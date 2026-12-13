@@ -336,7 +336,9 @@ class DistillAnyDepthBaseOnnxCuda:
 
         if hasattr(ort, "preload_dlls"):
             ort.preload_dlls(directory="")
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if self.device.type == "cuda" else ["CPUExecutionProvider"]
+        if self.device.type != "cuda":
+            raise RuntimeError("GPU-only depth inference rejected non-CUDA ONNX device")
+        providers = ["CUDAExecutionProvider"]
         session = ort.InferenceSession(str(self.onnx_path), providers=providers)
         active = session.get_providers()
         if self.device.type == "cuda" and "CUDAExecutionProvider" not in active:

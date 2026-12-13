@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,7 @@ class _FamilyProvider:
         local_files_only: bool = False,
         force_download: bool = False,
         compat_profile: bool = True,
+        use_torch_compile: bool = False,
         depth_upsample: DepthUpsampleMode = "joint_bilateral",
         depth_upsample_edge_strength: float = 0.35,
     ) -> None:
@@ -96,6 +98,11 @@ class _FamilyProvider:
         self.local_files_only = bool(local_files_only)
         self.force_download = bool(force_download)
         self.compat_profile = bool(compat_profile)
+        self.use_torch_compile = bool(use_torch_compile)
+        if self.use_torch_compile and self.device.type not in {"cuda", "xpu", "mps", "privateuseone"}:
+            raise RuntimeError("torch.compile depth inference requires a GPU device")
+        self._compiled_predictor: Any | None = None
+        self._compiled_validated = False
         self.depth_upsample = depth_upsample
         self.depth_upsample_edge_strength = float(depth_upsample_edge_strength)
         self.spec = resolve_spec(self.model_name)
@@ -156,6 +163,13 @@ class _FamilyProvider:
     def load(self) -> Any:
         if self._model is None:
             self._model = self._load()
+        if self.device.type == "cuda":
+            parameter_devices = {parameter.device.type for parameter in self._model.parameters()}
+            if parameter_devices and parameter_devices != {"cuda"}:
+                raise RuntimeError(
+                    "GPU-only depth inference requires every model parameter on CUDA; "
+                    f"observed {sorted(parameter_devices)}"
+                )
         return self._model
 
     def _prepare_input(self, rgb: torch.Tensor) -> torch.Tensor:
@@ -196,7 +210,51 @@ class _FamilyProvider:
 
         _sync(self.device)
         start = time.perf_counter()
-        predicted = self._predict_model(model, tensor)
+        if self.use_torch_compile:
+            if self._compiled_predictor is None:
+                model_for_compile = model
+                self._compiled_predictor = torch.compile(
+                    lambda tensor: self._predict_model(model_for_compile, tensor),
+                    dynamic=False,
+                    fullgraph=False,
+                )
+            if not self._compiled_validated:
+                with torch.inference_mode():
+                    eager_prediction = self._predict_model(model, tensor)
+                    compiled_prediction = self._compiled_predictor(tensor)
+                eager_depth = _postprocess_model_depth(eager_prediction, self.spec.name)
+                compiled_depth = _postprocess_model_depth(compiled_prediction, self.spec.name)
+                eager_flat = eager_depth.detach().float().flatten()
+                compiled_flat = compiled_depth.detach().float().flatten()
+                mean_abs_diff = float((eager_flat - compiled_flat).abs().mean())
+                eager_centered = eager_flat - eager_flat.mean()
+                compiled_centered = compiled_flat - compiled_flat.mean()
+                denom = eager_centered.square().sum().sqrt() * compiled_centered.square().sum().sqrt()
+                cosine = float(
+                    (eager_centered * compiled_centered).sum() / denom.clamp_min(1e-12)
+                )
+                if cosine < 0.99 or mean_abs_diff > 0.05:
+                    reason = (
+                        "torch.compile quality mismatch "
+                        f"cosine={cosine:.6f} mean_abs_diff={mean_abs_diff:.6f}; using GPU eager"
+                    )
+                    print(f"[DepthBackend] {self.spec.name}: {reason}", flush=True)
+                    self.use_torch_compile = False
+                    self._compiled_predictor = None
+                    self.info = replace(self.info, fallback_reason=reason)
+                    predicted = eager_prediction
+                else:
+                    predicted = compiled_prediction
+                    self._compiled_validated = True
+            else:
+                predicted = self._compiled_predictor(tensor)
+        else:
+            predicted = self._predict_model(model, tensor)
+        if self.device.type == "cuda" and predicted.device.type != "cuda":
+            raise RuntimeError(
+                "GPU-only depth inference produced a non-CUDA tensor; "
+                f"observed device={predicted.device}"
+            )
         _sync(self.device)
         model_ms = (time.perf_counter() - start) * 1000.0
 

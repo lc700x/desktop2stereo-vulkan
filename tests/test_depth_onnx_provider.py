@@ -145,6 +145,19 @@ def test_create_depth_provider_falls_back_to_pytorch_when_ort_missing(monkeypatc
     assert provider.info.depth_backend == "pytorch_cpu"
 
 
+def test_create_depth_provider_rejects_cpu_when_gpu_only(tmp_path):
+    with pytest.raises(RuntimeError, match="GPU-only depth inference"):
+        create_depth_provider(
+            DepthProviderConfig(
+                backend="onnx_cuda",
+                device="cpu",
+                cache_dir=tmp_path,
+                local_files_only=True,
+                gpu_only=True,
+            )
+        )
+
+
 def test_create_depth_provider_requires_ort_when_fallback_disabled(monkeypatch, tmp_path):
     import stereo_runtime.depth_provider as provider_module
 
@@ -652,7 +665,7 @@ def test_native_tensorrt_provider_uses_engine_static_input_size(monkeypatch, tmp
 
         def __call__(self, tensor):
             captured["tensor_shape"] = tuple(tensor.shape)
-            return torch.ones(1, 1, 294, 518, dtype=torch.float32)
+            return torch.linspace(0.0, 1.0, 294 * 518, dtype=torch.float32).view(1, 1, 294, 518)
 
     class FakePreprocessor:
         fixed_input_size = None
@@ -690,7 +703,7 @@ def test_native_tensorrt_provider_reports_execution_slot(monkeypatch, tmp_path):
 
         def run_with_slot(self, tensor, *, synchronize):
             calls.append(("run", synchronize, tuple(tensor.shape)))
-            return torch.ones(1, 1, 2, 2, dtype=torch.float32), 1
+            return torch.linspace(0.0, 1.0, 4, dtype=torch.float32).view(1, 1, 2, 2), 1
 
         def slot_acquire_wait_ms(self, slot_index):
             assert slot_index == 1

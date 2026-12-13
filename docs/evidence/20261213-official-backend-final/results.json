@@ -1,0 +1,5110 @@
+[
+  {
+    "platform": "amd",
+    "model": "DA3-BASE",
+    "model_id": "depth-anything/DA3-BASE",
+    "family": "da3",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 16.3819000008516,
+      "timings": {
+        "count": 2,
+        "mean_ms": 12.505899998359382,
+        "median_ms": 12.505899998359382,
+        "p95_ms": 12.722100000246428,
+        "fps": 79.9622578248017
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "DA3-BASE",
+        "model_id": "depth-anything/DA3-BASE",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-base-priority-cache\\nvidia",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-base-priority-cache\\nvidia\\models--depth-anything--DA3-BASE\\model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.2691616714000702
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "DA3-BASE",
+        "model_id": "depth-anything/DA3-BASE",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 841.1321999956272,
+        "timings": {
+          "count": 2,
+          "mean_ms": 51.1375499991118,
+          "median_ms": 51.1375499991118,
+          "p95_ms": 53.35169999307254,
+          "fps": 19.555101877531655
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.26930686831474304
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 68302.23900000419,
+        "timings": {
+          "count": 2,
+          "mean_ms": 26.351199998316588,
+          "median_ms": 26.351199998316588,
+          "p95_ms": 26.412100000015926,
+          "fps": 37.94893591426135
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.26917415857315063
+        },
+        "provider": {
+          "model_name": "DA3-BASE",
+          "model_id": "depth-anything/DA3-BASE",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 68385.30769999488
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.002724587917327881,
+        "mean_abs_diff": 0.00023677067656535655,
+        "cosine": 0.9999991059303284
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.002762913703918457,
+        "mean_abs_diff": 0.00020821424550376832,
+        "cosine": 0.9999991655349731
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0026628971099853516,
+        "mean_abs_diff": 0.00017783617659006268,
+        "cosine": 0.999999463558197
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "DA3METRIC-LARGE",
+    "model_id": "depth-anything/DA3METRIC-LARGE",
+    "family": "da3",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 38.46949999569915,
+      "timings": {
+        "count": 2,
+        "mean_ms": 33.05240000190679,
+        "median_ms": 33.05240000190679,
+        "p95_ms": 33.818500000052154,
+        "fps": 30.25498904594856
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "DA3METRIC-LARGE",
+        "model_id": "depth-anything/DA3METRIC-LARGE",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-base-priority-cache\\nvidia",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-base-priority-cache\\nvidia\\models--depth-anything--DA3METRIC-LARGE\\model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "metric_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.15319883823394775
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "DA3METRIC-LARGE",
+        "model_id": "depth-anything/DA3METRIC-LARGE",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 73.5798999958206,
+        "timings": {
+          "count": 2,
+          "mean_ms": 66.17190000179107,
+          "median_ms": 66.17190000179107,
+          "p95_ms": 66.5173000015784,
+          "fps": 15.112154856864214
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.1530691236257553
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 41.894200003298465,
+        "timings": {
+          "count": 2,
+          "mean_ms": 42.601199995260686,
+          "median_ms": 42.601199995260686,
+          "p95_ms": 42.608699994161725,
+          "fps": 23.47351718053126
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.15351326763629913
+        },
+        "provider": {
+          "model_name": "DA3METRIC-LARGE",
+          "model_id": "depth-anything/DA3METRIC-LARGE",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 170.56589999992866
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.22765257954597473,
+        "mean_abs_diff": 0.00027253353619016707,
+        "cosine": 0.9999883770942688
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.22758586704730988,
+        "mean_abs_diff": 0.00043133212602697313,
+        "cosine": 0.9999859929084778
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.09932553023099899,
+        "mean_abs_diff": 0.00046554955770261586,
+        "cosine": 0.9999963641166687
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "DA3MONO-LARGE",
+    "model_id": "depth-anything/DA3MONO-LARGE",
+    "family": "da3",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 39.10110000288114,
+      "timings": {
+        "count": 2,
+        "mean_ms": 35.425000001851004,
+        "median_ms": 35.425000001851004,
+        "p95_ms": 35.55230000347365,
+        "fps": 28.228652080388105
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "DA3MONO-LARGE",
+        "model_id": "depth-anything/DA3MONO-LARGE",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-base-priority-cache\\nvidia",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-base-priority-cache\\nvidia\\models--depth-anything--DA3MONO-LARGE\\model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.10152202844619751
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "DA3MONO-LARGE",
+        "model_id": "depth-anything/DA3MONO-LARGE",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 271.43359999899985,
+        "timings": {
+          "count": 2,
+          "mean_ms": 68.26489999730256,
+          "median_ms": 68.26489999730256,
+          "p95_ms": 69.6747999973013,
+          "fps": 14.648816595930182
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.10178004950284958
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 33067.57330000255,
+        "timings": {
+          "count": 2,
+          "mean_ms": 45.12645000068005,
+          "median_ms": 45.12645000068005,
+          "p95_ms": 45.31860000133747,
+          "fps": 22.159952754646778
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.10173912346363068
+        },
+        "provider": {
+          "model_name": "DA3MONO-LARGE",
+          "model_id": "depth-anything/DA3MONO-LARGE",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 33204.73659999698
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.10253196209669113,
+        "mean_abs_diff": 0.00026863516541197896,
+        "cosine": 0.9999976754188538
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.02920876443386078,
+        "mean_abs_diff": 0.00023164945014286786,
+        "cosine": 0.9999988675117493
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.10300841927528381,
+        "mean_abs_diff": 6.453690002672374e-05,
+        "cosine": 0.9999986886978149
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "Depth-Anything-V2-Small",
+    "model_id": "depth-anything/Depth-Anything-V2-Small-hf",
+    "family": "depth-anything-v2",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 17.23600000696024,
+      "timings": {
+        "count": 2,
+        "mean_ms": 4.929049995553214,
+        "median_ms": 4.929049995553214,
+        "p95_ms": 5.001799996534828,
+        "fps": 202.8788510772175
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "Depth-Anything-V2-Small",
+        "model_id": "depth-anything/Depth-Anything-V2-Small-hf",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--depth-anything--Depth-Anything-V2-Small-hf\\model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.22816017270088196
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Depth-Anything-V2-Small",
+        "model_id": "depth-anything/Depth-Anything-V2-Small-hf",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 32.32330000173533,
+        "timings": {
+          "count": 2,
+          "mean_ms": 15.974049998476403,
+          "median_ms": 15.974049998476403,
+          "p95_ms": 16.138999999384396,
+          "fps": 62.601531865455506
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.22885604202747345
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 18949.269199998525,
+        "timings": {
+          "count": 2,
+          "mean_ms": 12.759900000673952,
+          "median_ms": 12.759900000673952,
+          "p95_ms": 12.961699998413678,
+          "fps": 78.37052014100283
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.22861313819885254
+        },
+        "provider": {
+          "model_name": "Depth-Anything-V2-Small",
+          "model_id": "depth-anything/Depth-Anything-V2-Small-hf",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 18989.03920000157
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.009169522672891617,
+        "mean_abs_diff": 0.0006990873371250927,
+        "cosine": 0.9999973773956299
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.007938235998153687,
+        "mean_abs_diff": 0.000474027096061036,
+        "cosine": 0.9999980926513672
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.004967600107192993,
+        "mean_abs_diff": 0.0002472278429195285,
+        "cosine": 0.9999995827674866
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "DepthPro2-S",
+    "model_id": "lc700x/DepthPro2",
+    "family": "depth-pro-2",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      288,
+      512
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 8.947599999373779,
+      "timings": {
+        "count": 2,
+        "mean_ms": 6.241050003154669,
+        "median_ms": 6.241050003154669,
+        "p95_ms": 6.283800001256168,
+        "fps": 160.22944848936143
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "DepthPro2-S",
+        "model_id": "lc700x/DepthPro2",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--lc700x--DepthPro2\\depthpro2_s_model_fp16_288x512.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "onnx-inverse-depth",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.12342365831136703
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "DepthPro2-S",
+        "model_id": "lc700x/DepthPro2",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.NativeDepthPro2OnnxExportWrapper",
+        "input_shape": [
+          288,
+          512
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 57.97950000123819,
+        "timings": {
+          "count": 2,
+          "mean_ms": 13.393850000284147,
+          "median_ms": 13.393850000284147,
+          "p95_ms": 13.427600002614781,
+          "fps": 74.66113178651287
+        },
+        "raw_shape": [
+          1,
+          288,
+          512
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.12332829087972641
+        }
+      },
+      "compiled": {
+        "status": "failed",
+        "error": "InductorError: RuntimeError: Compiler: cl is not found.\n\nSet TORCHDYNAMO_VERBOSE=1 for the internal stack trace (please do this especially if you're reporting a bug to PyTorch). For even more developer context, set TORCH_LOGS=\"+dynamo\"\n"
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.0009227991104125977,
+        "mean_abs_diff": 9.917285206029192e-05,
+        "cosine": 0.9999998807907104
+      },
+      "accelerated_vs_compiled": null,
+      "original_vs_compiled": null
+    },
+    "shape_consistent": false
+  },
+  {
+    "platform": "amd",
+    "model": "Distill-Any-Depth-Base",
+    "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+    "family": "distill-any-depth",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 397.97320000070613,
+      "timings": {
+        "count": 2,
+        "mean_ms": 10.498250001546694,
+        "median_ms": 10.498250001546694,
+        "p95_ms": 10.637699997460004,
+        "fps": 95.25397088587825
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "Distill-Any-Depth-Base",
+        "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.23381160199642181
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Distill-Any-Depth-Base",
+        "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 13661.013299999468,
+        "timings": {
+          "count": 2,
+          "mean_ms": 28.90269999988959,
+          "median_ms": 28.90269999988959,
+          "p95_ms": 28.91290000115987,
+          "fps": 34.59884370677549
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.23392735421657562
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 21803.519799999776,
+        "timings": {
+          "count": 2,
+          "mean_ms": 23.24534999934258,
+          "median_ms": 23.24534999934258,
+          "p95_ms": 23.30169999913778,
+          "fps": 43.01935656070061
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2340373992919922
+        },
+        "provider": {
+          "model_name": "Distill-Any-Depth-Base",
+          "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 21875.30870000046
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.022657759487628937,
+        "mean_abs_diff": 0.00017767299141269177,
+        "cosine": 0.9999993443489075
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.020912572741508484,
+        "mean_abs_diff": 0.00025078936596401036,
+        "cosine": 0.9999992251396179
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0020482540130615234,
+        "mean_abs_diff": 0.00014748441753908992,
+        "cosine": 0.9999998211860657
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "FlashDepth-S",
+    "model_id": "Eyeline-Labs/FlashDepth",
+    "family": "flashdepth",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 9.32699999975739,
+      "timings": {
+        "count": 2,
+        "mean_ms": 6.061999996745726,
+        "median_ms": 6.061999996745726,
+        "p95_ms": 6.193699999130331,
+        "fps": 164.96205881504977
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "FlashDepth-S",
+        "model_id": "Eyeline-Labs/FlashDepth",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "spatial-temporal-off",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.12485979497432709
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "FlashDepth-S",
+        "model_id": "Eyeline-Labs/FlashDepth",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.NativeFlashDepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 14.481500002148096,
+        "timings": {
+          "count": 2,
+          "mean_ms": 11.273149997578003,
+          "median_ms": 11.273149997578003,
+          "p95_ms": 11.50029999553226,
+          "fps": 88.70635095025317
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.12481443583965302
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 25987.47049999656,
+        "timings": {
+          "count": 2,
+          "mean_ms": 7.573749997391133,
+          "median_ms": 7.573749997391133,
+          "p95_ms": 7.6206999947316945,
+          "fps": 132.03498931763812
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.44688329100608826
+        },
+        "provider": {
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.NativeFlashDepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 26012.0115000027
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.0025845468044281006,
+        "mean_abs_diff": 0.00012573329149745405,
+        "cosine": 0.9999995827674866
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.9367849826812744,
+        "mean_abs_diff": 0.32393771409988403,
+        "cosine": 0.6519796848297119
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.9367849826812744,
+        "mean_abs_diff": 0.32398590445518494,
+        "cosine": 0.6518009901046753
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "Metric-Video-Depth-Anything-Base",
+    "model_id": "depth-anything/Metric-Video-Depth-Anything-Base",
+    "family": "metric-video-depth-anything",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 517.0396999965305,
+      "timings": {
+        "count": 5,
+        "mean_ms": 12.905719998525456,
+        "median_ms": 12.896599997475278,
+        "p95_ms": 13.438599999062717,
+        "fps": 77.48502215407238
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "Metric-Video-Depth-Anything-Base",
+        "model_id": "depth-anything/Metric-Video-Depth-Anything-Base",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-amd-all-model-benchmark-cache\\amd",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-amd-all-model-benchmark-cache\\amd\\models--depth-anything--Metric-Video-Depth-Anything-Base\\temporal_model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "metric_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.22874195873737335
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Metric-Video-Depth-Anything-Base",
+        "model_id": "depth-anything/Metric-Video-Depth-Anything-Base",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 7871.901099999377,
+        "timings": {
+          "count": 5,
+          "mean_ms": 31.97741999902064,
+          "median_ms": 32.19199999875855,
+          "p95_ms": 33.20129999337951,
+          "fps": 31.27206635277726
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.24260184168815613
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 2506.8611999959103,
+        "timings": {
+          "count": 5,
+          "mean_ms": 28.322180002578534,
+          "median_ms": 27.68120000109775,
+          "p95_ms": 31.071500001417007,
+          "fps": 35.30801654070969
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.24232715368270874
+        },
+        "provider": {
+          "model_name": "Metric-Video-Depth-Anything-Base",
+          "model_id": "depth-anything/Metric-Video-Depth-Anything-Base",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 2677.754999996978
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.1344575434923172,
+        "mean_abs_diff": 0.01698208600282669,
+        "cosine": 0.9973567724227905
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.134640172123909,
+        "mean_abs_diff": 0.016704624518752098,
+        "cosine": 0.9974191784858704
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.016583025455474854,
+        "mean_abs_diff": 0.0004053754382766783,
+        "cosine": 0.999997079372406
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "Metric-Video-Depth-Anything-Large",
+    "model_id": "depth-anything/Metric-Video-Depth-Anything-Large",
+    "family": "metric-video-depth-anything",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 406.3201000026311,
+      "timings": {
+        "count": 3,
+        "mean_ms": 39.99883333502415,
+        "median_ms": 39.305800004513,
+        "p95_ms": 41.43330000079004,
+        "fps": 25.000729186877823
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "Metric-Video-Depth-Anything-Large",
+        "model_id": "depth-anything/Metric-Video-Depth-Anything-Large",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-amd-all-model-benchmark-cache\\amd",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-amd-all-model-benchmark-cache\\amd\\models--depth-anything--Metric-Video-Depth-Anything-Large\\temporal_model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "metric_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.21973751485347748
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Metric-Video-Depth-Anything-Large",
+        "model_id": "depth-anything/Metric-Video-Depth-Anything-Large",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 8433.053900000232,
+        "timings": {
+          "count": 3,
+          "mean_ms": 51.81116666547799,
+          "median_ms": 51.61270000098739,
+          "p95_ms": 52.358900000399444,
+          "fps": 19.300858566968042
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2386682778596878
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 3177.424199995585,
+        "timings": {
+          "count": 3,
+          "mean_ms": 51.117966664605774,
+          "median_ms": 51.96620000060648,
+          "p95_ms": 52.133799996227026,
+          "fps": 19.562593452927832
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.23850779235363007
+        },
+        "provider": {
+          "model_name": "Metric-Video-Depth-Anything-Large",
+          "model_id": "depth-anything/Metric-Video-Depth-Anything-Large",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 3382.098299996869
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.2063753604888916,
+        "mean_abs_diff": 0.01938776858150959,
+        "cosine": 0.9972390532493591
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.20709210634231567,
+        "mean_abs_diff": 0.01923535391688347,
+        "cosine": 0.9972555041313171
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.006186246871948242,
+        "mean_abs_diff": 0.00026443193200975657,
+        "cosine": 0.9999985694885254
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "Video-Depth-Anything-Base",
+    "model_id": "depth-anything/Video-Depth-Anything-Base",
+    "family": "video-depth-anything",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 401.3046999971266,
+      "timings": {
+        "count": 5,
+        "mean_ms": 12.933960001100786,
+        "median_ms": 12.908800003060605,
+        "p95_ms": 13.352200003282633,
+        "fps": 77.31584139079538
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "Video-Depth-Anything-Base",
+        "model_id": "depth-anything/Video-Depth-Anything-Base",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-amd-all-model-benchmark-cache\\amd",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-amd-all-model-benchmark-cache\\amd\\models--depth-anything--Video-Depth-Anything-Base\\temporal_model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.2440706491470337
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Video-Depth-Anything-Base",
+        "model_id": "depth-anything/Video-Depth-Anything-Base",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 8320.152200001758,
+        "timings": {
+          "count": 5,
+          "mean_ms": 28.363620000891387,
+          "median_ms": 28.37770000041928,
+          "p95_ms": 28.887400003441144,
+          "fps": 35.25643059555067
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.24411359429359436
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 2570.00600000174,
+        "timings": {
+          "count": 5,
+          "mean_ms": 27.44556000106968,
+          "median_ms": 27.47090000048047,
+          "p95_ms": 27.533000000403263,
+          "fps": 36.435765929389866
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.24424222111701965
+        },
+        "provider": {
+          "model_name": "Video-Depth-Anything-Base",
+          "model_id": "depth-anything/Video-Depth-Anything-Base",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 2736.5325999999186
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.06804224103689194,
+        "mean_abs_diff": 0.00028305238811299205,
+        "cosine": 0.9999961853027344
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.03152859956026077,
+        "mean_abs_diff": 0.00027255897293798625,
+        "cosine": 0.9999980330467224
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.04726383835077286,
+        "mean_abs_diff": 0.0002473974018357694,
+        "cosine": 0.9999976754188538
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "Video-Depth-Anything-Large",
+    "model_id": "depth-anything/Video-Depth-Anything-Large",
+    "family": "video-depth-anything",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 388.3824000004097,
+      "timings": {
+        "count": 3,
+        "mean_ms": 37.30619999987539,
+        "median_ms": 37.27929999877233,
+        "p95_ms": 37.36819999903673,
+        "fps": 26.80519591926651
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "Video-Depth-Anything-Large",
+        "model_id": "depth-anything/Video-Depth-Anything-Large",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-amd-all-model-benchmark-cache\\amd",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-amd-all-model-benchmark-cache\\amd\\models--depth-anything--Video-Depth-Anything-Large\\temporal_model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.2262301743030548
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Video-Depth-Anything-Large",
+        "model_id": "depth-anything/Video-Depth-Anything-Large",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 9848.766299997806,
+        "timings": {
+          "count": 3,
+          "mean_ms": 51.158833332010545,
+          "median_ms": 51.14080000203103,
+          "p95_ms": 51.27159999392461,
+          "fps": 19.546966474200087
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.23929764330387115
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 3255.6219000034616,
+        "timings": {
+          "count": 3,
+          "mean_ms": 49.480199995741714,
+          "median_ms": 48.82589999760967,
+          "p95_ms": 50.84649999480462,
+          "fps": 20.21010424545698
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2391207069158554
+        },
+        "provider": {
+          "model_name": "Video-Depth-Anything-Large",
+          "model_id": "depth-anything/Video-Depth-Anything-Large",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 3454.4344000023557
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.057136744260787964,
+        "mean_abs_diff": 0.01427845936268568,
+        "cosine": 0.9980202913284302
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.056662701070308685,
+        "mean_abs_diff": 0.014144903980195522,
+        "cosine": 0.9980454444885254
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.004012607038021088,
+        "mean_abs_diff": 0.0001894135057227686,
+        "cosine": 0.9999997019767761
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "ZipDepth-Base",
+    "model_id": "pablovela5620/zipdepth",
+    "family": "zipdepth",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      512,
+      928
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 110.07180000160588,
+      "timings": {
+        "count": 2,
+        "mean_ms": 4.795650002051843,
+        "median_ms": 4.795650002051843,
+        "p95_ms": 4.8173000031965785,
+        "fps": 208.52230658453908
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "ZipDepth-Base",
+        "model_id": "pablovela5620/zipdepth",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--pablovela5620--zipdepth\\zipdepth_base_model_fp16_512x928.onnx",
+        "execution_provider": "MIGraphX ROCm encoder + bundled PyTorch decoder",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.21571439504623413
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "ZipDepth-Base",
+        "model_id": "pablovela5620/zipdepth",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.ZipDepthOnnxExportWrapper",
+        "input_shape": [
+          512,
+          928
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 7.142599999497179,
+        "timings": {
+          "count": 2,
+          "mean_ms": 6.3028499971551355,
+          "median_ms": 6.3028499971551355,
+          "p95_ms": 6.33679999737069,
+          "fps": 158.65838477059768
+        },
+        "raw_shape": [
+          1,
+          1,
+          512,
+          928
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.21577323973178864
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 14762.694899996859,
+        "timings": {
+          "count": 2,
+          "mean_ms": 6.329900003038347,
+          "median_ms": 6.329900003038347,
+          "p95_ms": 6.728600004862528,
+          "fps": 157.980378761118
+        },
+        "raw_shape": [
+          1,
+          1,
+          512,
+          928
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.21574948728084564
+        },
+        "provider": {
+          "model_name": "ZipDepth-Base",
+          "model_id": "pablovela5620/zipdepth",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.ZipDepthOnnxExportWrapper",
+          "input_shape": [
+            512,
+            928
+          ]
+        },
+        "compile_wall_ms": 14783.214399998542
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.003931259736418724,
+        "mean_abs_diff": 0.00023562408750876784,
+        "cosine": 0.9999987483024597
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.004274157807230949,
+        "mean_abs_diff": 0.000219501816900447,
+        "cosine": 0.9999988079071045
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0026439428329467773,
+        "mean_abs_diff": 0.00016847859660629183,
+        "cosine": 0.9999991655349731
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "amd",
+    "model": "depth-anything-base",
+    "model_id": "LiheYoung/depth-anything-base-hf",
+    "family": "depth-anything-v1",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 16.899200003535952,
+      "timings": {
+        "count": 2,
+        "mean_ms": 11.06314999924507,
+        "median_ms": 11.06314999924507,
+        "p95_ms": 11.123899996164255,
+        "fps": 90.39016917136966
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "depth-anything-base",
+        "model_id": "LiheYoung/depth-anything-base-hf",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-amd-all-model-benchmark-cache\\amd",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-amd-all-model-benchmark-cache\\amd\\models--LiheYoung--depth-anything-base-hf\\model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.19753889739513397
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "depth-anything-base",
+        "model_id": "LiheYoung/depth-anything-base-hf",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 31.93009999813512,
+        "timings": {
+          "count": 2,
+          "mean_ms": 31.107900002098177,
+          "median_ms": 31.107900002098177,
+          "p95_ms": 31.416300000273623,
+          "fps": 32.14617508518902
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.19753122329711914
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 16182.68359999638,
+        "timings": {
+          "count": 2,
+          "mean_ms": 22.5518999977794,
+          "median_ms": 22.5518999977794,
+          "p95_ms": 22.82559999730438,
+          "fps": 44.342161862125415
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.19756025075912476
+        },
+        "provider": {
+          "model_name": "depth-anything-base",
+          "model_id": "LiheYoung/depth-anything-base-hf",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 16252.832300000591
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.006083924323320389,
+        "mean_abs_diff": 0.000148947408888489,
+        "cosine": 0.9999992847442627
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.005368102341890335,
+        "mean_abs_diff": 0.00013381382450461388,
+        "cosine": 0.9999994039535522
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.001476377248764038,
+        "mean_abs_diff": 5.2510960813378915e-05,
+        "cosine": 0.9999998211860657
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "DA3-BASE",
+    "model_id": "depth-anything/DA3-BASE",
+    "family": "da3",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 9.821999999985565,
+      "timings": {
+        "count": 3,
+        "mean_ms": 3.827933336045438,
+        "median_ms": 3.780999999435153,
+        "p95_ms": 3.929500002413988,
+        "fps": 261.2375692605661
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "DA3-BASE",
+        "model_id": "depth-anything/DA3-BASE",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-base-priority-cache\\nvidia",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-base-priority-cache\\nvidia\\models--depth-anything--DA3-BASE\\model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "relative_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.2693530321121216
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "DA3-BASE",
+        "model_id": "depth-anything/DA3-BASE",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 359.4782000000123,
+        "timings": {
+          "count": 3,
+          "mean_ms": 23.639699999572866,
+          "median_ms": 23.427099993568845,
+          "p95_ms": 24.44880000257399,
+          "fps": 42.30172125780228
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2692982852458954
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 7060.746999995899,
+        "timings": {
+          "count": 3,
+          "mean_ms": 9.457299999970322,
+          "median_ms": 9.523200002149679,
+          "p95_ms": 9.56179999775486,
+          "fps": 105.7384242863331
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.26896101236343384
+        },
+        "provider": {
+          "model_name": "DA3-BASE",
+          "model_id": "depth-anything/DA3-BASE",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 7099.343699999736
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.003743097186088562,
+        "mean_abs_diff": 0.0002621065068524331,
+        "cosine": 0.9999980926513672
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.00406298041343689,
+        "mean_abs_diff": 0.0004567895666696131,
+        "cosine": 0.9999980330467224
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.002758026123046875,
+        "mean_abs_diff": 0.00034419892472214997,
+        "cosine": 0.999999463558197
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "DA3METRIC-LARGE",
+    "model_id": "depth-anything/DA3METRIC-LARGE",
+    "family": "da3",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 14.142799998808187,
+      "timings": {
+        "count": 3,
+        "mean_ms": 7.899299998825882,
+        "median_ms": 7.796699996106327,
+        "p95_ms": 8.155199997418094,
+        "fps": 126.59349564501105
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "DA3METRIC-LARGE",
+        "model_id": "depth-anything/DA3METRIC-LARGE",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-base-priority-cache\\nvidia",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-base-priority-cache\\nvidia\\models--depth-anything--DA3METRIC-LARGE\\model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "metric_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.17066562175750732
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "DA3METRIC-LARGE",
+        "model_id": "depth-anything/DA3METRIC-LARGE",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 75.97299999906681,
+        "timings": {
+          "count": 3,
+          "mean_ms": 24.27499999854869,
+          "median_ms": 24.178899999242276,
+          "p95_ms": 24.486399997840635,
+          "fps": 41.19464469865237
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.15336443483829498
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 16.925900003116112,
+        "timings": {
+          "count": 3,
+          "mean_ms": 16.452066665806342,
+          "median_ms": 16.380599998228718,
+          "p95_ms": 16.821700002765283,
+          "fps": 60.782637240242934
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.15365730226039886
+        },
+        "provider": {
+          "model_name": "DA3METRIC-LARGE",
+          "model_id": "depth-anything/DA3METRIC-LARGE",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 83.6836000016774
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.15412859618663788,
+        "mean_abs_diff": 0.017315972596406937,
+        "cosine": 0.9973127245903015
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.1541191041469574,
+        "mean_abs_diff": 0.017039336264133453,
+        "cosine": 0.9973507523536682
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.04021831229329109,
+        "mean_abs_diff": 0.0003183853405062109,
+        "cosine": 0.9999982118606567
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "DA3MONO-LARGE",
+    "model_id": "depth-anything/DA3MONO-LARGE",
+    "family": "da3",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 553.4435000008671,
+      "timings": {
+        "count": 3,
+        "mean_ms": 8.499633329241382,
+        "median_ms": 8.503899996867403,
+        "p95_ms": 8.509199993568473,
+        "fps": 117.652134070265
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "DA3MONO-LARGE",
+        "model_id": "depth-anything/DA3MONO-LARGE",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-base-priority-cache\\nvidia",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-base-priority-cache\\nvidia\\models--depth-anything--DA3MONO-LARGE\\model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "relative_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.1108894869685173
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "DA3MONO-LARGE",
+        "model_id": "depth-anything/DA3MONO-LARGE",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 1153.2550000047195,
+        "timings": {
+          "count": 3,
+          "mean_ms": 54.255166668250844,
+          "median_ms": 66.04260000312934,
+          "p95_ms": 68.58690000080969,
+          "fps": 18.431424349216535
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.10177771002054214
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 8153.892700000142,
+        "timings": {
+          "count": 3,
+          "mean_ms": 58.57786666456377,
+          "median_ms": 58.770399999048095,
+          "p95_ms": 59.08699999417877,
+          "fps": 17.071294277859767
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.10174716264009476
+        },
+        "provider": {
+          "model_name": "DA3MONO-LARGE",
+          "model_id": "depth-anything/DA3MONO-LARGE",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 8390.381599994726
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.04368963837623596,
+        "mean_abs_diff": 0.00911351852118969,
+        "cosine": 0.9990785717964172
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.027236146852374077,
+        "mean_abs_diff": 0.009143790230154991,
+        "cosine": 0.9990772008895874
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.02579486183822155,
+        "mean_abs_diff": 5.407322896644473e-05,
+        "cosine": 0.9999997019767761
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "Depth-Anything-V2-Small",
+    "model_id": "depth-anything/Depth-Anything-V2-Small-hf",
+    "family": "depth-anything-v2",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 6.8710000050487,
+      "timings": {
+        "count": 3,
+        "mean_ms": 2.3570333311605887,
+        "median_ms": 2.3674999974900857,
+        "p95_ms": 2.4446000024909154,
+        "fps": 424.26213782373884
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "Depth-Anything-V2-Small",
+        "model_id": "depth-anything/Depth-Anything-V2-Small-hf",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--depth-anything--Depth-Anything-V2-Small-hf\\model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.2290627360343933
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Depth-Anything-V2-Small",
+        "model_id": "depth-anything/Depth-Anything-V2-Small-hf",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 48.87179999786895,
+        "timings": {
+          "count": 3,
+          "mean_ms": 7.714899998973124,
+          "median_ms": 7.700199996179435,
+          "p95_ms": 7.795099998475052,
+          "fps": 129.6193081093861
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.22871878743171692
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 1813.119699996605,
+        "timings": {
+          "count": 3,
+          "mean_ms": 4.786833332521685,
+          "median_ms": 4.807199999049772,
+          "p95_ms": 4.826199998205993,
+          "fps": 208.9063751616361
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.22876816987991333
+        },
+        "provider": {
+          "model_name": "Depth-Anything-V2-Small",
+          "model_id": "depth-anything/Depth-Anything-V2-Small-hf",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 1833.7826000060886
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.011545434594154358,
+        "mean_abs_diff": 0.00035595320514403284,
+        "cosine": 0.9999989867210388
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.01164129376411438,
+        "mean_abs_diff": 0.00031070897239260375,
+        "cosine": 0.9999991059303284
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.003546789288520813,
+        "mean_abs_diff": 6.547664816025645e-05,
+        "cosine": 0.9999997019767761
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "DepthPro2-S",
+    "model_id": "lc700x/DepthPro2",
+    "family": "depth-pro-2",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      288,
+      512
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 6101.198200005456,
+      "timings": {
+        "count": 3,
+        "mean_ms": 2.4269666658559195,
+        "median_ms": 2.357900004426483,
+        "p95_ms": 2.8074999936507083,
+        "fps": 412.03697358872853
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "DepthPro2-S",
+        "model_id": "lc700x/DepthPro2",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--lc700x--DepthPro2\\depthpro2_s_model_fp16_288x512.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "onnx-inverse-depth",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.11986207216978073
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "DepthPro2-S",
+        "model_id": "lc700x/DepthPro2",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.NativeDepthPro2OnnxExportWrapper",
+        "input_shape": [
+          288,
+          512
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 9555.502199997136,
+        "timings": {
+          "count": 3,
+          "mean_ms": 40.74203333584592,
+          "median_ms": 38.250800003879704,
+          "p95_ms": 50.4679000005126,
+          "fps": 24.54467580831744
+        },
+        "raw_shape": [
+          1,
+          288,
+          512
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.12335518002510071
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 39888.15460000478,
+        "timings": {
+          "count": 3,
+          "mean_ms": 5.266299997553385,
+          "median_ms": 5.224399996222928,
+          "p95_ms": 5.563799997617025,
+          "fps": 189.88663776552409
+        },
+        "raw_shape": [
+          1,
+          288,
+          512
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.12335051596164703
+        },
+        "provider": {
+          "model_name": "DepthPro2-S",
+          "model_id": "lc700x/DepthPro2",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.NativeDepthPro2OnnxExportWrapper",
+          "input_shape": [
+            288,
+            512
+          ]
+        },
+        "compile_wall_ms": 39911.342200000945
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.01518789678812027,
+        "mean_abs_diff": 0.0036242506466805935,
+        "cosine": 0.9998227953910828
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.01524323970079422,
+        "mean_abs_diff": 0.0036345310509204865,
+        "cosine": 0.9998198747634888
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.000902906060218811,
+        "mean_abs_diff": 3.495430064504035e-05,
+        "cosine": 1.0
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "Distill-Any-Depth-Base",
+    "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+    "family": "distill-any-depth",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 1389.7503999978653,
+      "timings": {
+        "count": 3,
+        "mean_ms": 3.636766666507659,
+        "median_ms": 3.6114000031375326,
+        "p95_ms": 3.7030000021331944,
+        "fps": 274.9695242230889
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "Distill-Any-Depth-Base",
+        "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.23397037386894226
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Distill-Any-Depth-Base",
+        "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 5080.211200001941,
+        "timings": {
+          "count": 3,
+          "mean_ms": 39.17203332821373,
+          "median_ms": 45.75249999470543,
+          "p95_ms": 61.403199993947055,
+          "fps": 25.528416960672505
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.23400625586509705
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 2352.9209999978775,
+        "timings": {
+          "count": 3,
+          "mean_ms": 5.178866667847615,
+          "median_ms": 5.226100001891609,
+          "p95_ms": 5.248900000879075,
+          "fps": 193.09243974330957
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.23388908803462982
+        },
+        "provider": {
+          "model_name": "Distill-Any-Depth-Base",
+          "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 2374.514299997827
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.015629813075065613,
+        "mean_abs_diff": 0.0002077330427709967,
+        "cosine": 0.9999988675117493
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.015603683888912201,
+        "mean_abs_diff": 0.0002168957144021988,
+        "cosine": 0.9999988675117493
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0020217299461364746,
+        "mean_abs_diff": 0.00013630859029944986,
+        "cosine": 0.9999998211860657
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "FlashDepth-S",
+    "model_id": "Eyeline-Labs/FlashDepth",
+    "family": "flashdepth",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 7.065800004056655,
+      "timings": {
+        "count": 3,
+        "mean_ms": 2.3178999981610104,
+        "median_ms": 2.285499998833984,
+        "p95_ms": 2.393900002061855,
+        "fps": 431.4249971065991
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "FlashDepth-S",
+        "model_id": "Eyeline-Labs/FlashDepth",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "spatial-temporal-off",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.12492354959249496
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "FlashDepth-S",
+        "model_id": "Eyeline-Labs/FlashDepth",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.NativeFlashDepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 34.890399998403154,
+        "timings": {
+          "count": 3,
+          "mean_ms": 21.377233332411077,
+          "median_ms": 21.807799996167887,
+          "p95_ms": 22.57590000226628,
+          "fps": 46.77873812996421
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.12492658942937851
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 1600.8318999956828,
+        "timings": {
+          "count": 3,
+          "mean_ms": 4.48793333634967,
+          "median_ms": 4.33300000440795,
+          "p95_ms": 4.883900001004804,
+          "fps": 222.81970899624937
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.12480558454990387
+        },
+        "provider": {
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.NativeFlashDepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 1619.3827000024612
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.0029681921005249023,
+        "mean_abs_diff": 0.0001279133721254766,
+        "cosine": 0.9999992847442627
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0030153244733810425,
+        "mean_abs_diff": 0.00016672612400725484,
+        "cosine": 0.9999991655349731
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.00197814404964447,
+        "mean_abs_diff": 0.00012642398360185325,
+        "cosine": 0.9999997019767761
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "InfiniDepth-Small",
+    "model_id": "lc700x/InfiniDepth-Small",
+    "family": "infinidepth",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      288,
+      512
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "failed",
+      "error": "RuntimeError: TensorRT produced invalid depth output for InfiniDepth-Small: non-finite values (147456/147456)"
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "InfiniDepth-Small",
+        "model_id": "lc700x/InfiniDepth-Small",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.InfiniDepthOnnxExportWrapper",
+        "input_shape": [
+          288,
+          512
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 29.54689999751281,
+        "timings": {
+          "count": 3,
+          "mean_ms": 25.005866669137806,
+          "median_ms": 24.062800002866425,
+          "p95_ms": 27.57650000421563,
+          "fps": 39.99061553160236
+        },
+        "raw_shape": [
+          1,
+          288,
+          512
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2017556130886078
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 37515.18270000088,
+        "timings": {
+          "count": 3,
+          "mean_ms": 9.93909999912527,
+          "median_ms": 9.950300001946744,
+          "p95_ms": 10.163200000533834,
+          "fps": 100.61273154390327
+        },
+        "raw_shape": [
+          1,
+          288,
+          512
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.1999925822019577
+        },
+        "provider": {
+          "model_name": "InfiniDepth-Small",
+          "model_id": "lc700x/InfiniDepth-Small",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.InfiniDepthOnnxExportWrapper",
+          "input_shape": [
+            288,
+            512
+          ]
+        },
+        "compile_wall_ms": 37556.64040000556
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": null,
+      "accelerated_vs_compiled": null,
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.10857643187046051,
+        "mean_abs_diff": 0.0018804384162649512,
+        "cosine": 0.9999622106552124
+      }
+    },
+    "shape_consistent": false
+  },
+  {
+    "platform": "nvidia",
+    "model": "Metric-Video-Depth-Anything-Base",
+    "model_id": "depth-anything/Metric-Video-Depth-Anything-Base",
+    "family": "metric-video-depth-anything",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 19.77669999905629,
+      "timings": {
+        "count": 5,
+        "mean_ms": 10.938319998967927,
+        "median_ms": 13.641699995787349,
+        "p95_ms": 14.22189999721013,
+        "fps": 91.4217174204406
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "Metric-Video-Depth-Anything-Base",
+        "model_id": "depth-anything/Metric-Video-Depth-Anything-Base",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-amd-all-model-benchmark-cache\\amd",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-amd-all-model-benchmark-cache\\amd\\models--depth-anything--Metric-Video-Depth-Anything-Base\\temporal_model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "metric_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.24219857156276703
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Metric-Video-Depth-Anything-Base",
+        "model_id": "depth-anything/Metric-Video-Depth-Anything-Base",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 13.375700000324287,
+        "timings": {
+          "count": 5,
+          "mean_ms": 11.730240001634229,
+          "median_ms": 11.677200003759935,
+          "p95_ms": 12.10469999932684,
+          "fps": 85.24974764887013
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2426372915506363
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 7.323700003325939,
+        "timings": {
+          "count": 5,
+          "mean_ms": 6.378359998052474,
+          "median_ms": 6.348499999148771,
+          "p95_ms": 6.785199999285396,
+          "fps": 156.7801128041273
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2424163669347763
+        },
+        "provider": {
+          "model_name": "Metric-Video-Depth-Anything-Base",
+          "model_id": "depth-anything/Metric-Video-Depth-Anything-Base",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 46.26319999806583
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.01814502477645874,
+        "mean_abs_diff": 0.0005539036355912685,
+        "cosine": 0.9999951720237732
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.016673028469085693,
+        "mean_abs_diff": 0.0004371945688035339,
+        "cosine": 0.9999954700469971
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.014933869242668152,
+        "mean_abs_diff": 0.0003019302967004478,
+        "cosine": 0.9999985694885254
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "Metric-Video-Depth-Anything-Large",
+    "model_id": "depth-anything/Metric-Video-Depth-Anything-Large",
+    "family": "metric-video-depth-anything",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 27.764899998146575,
+      "timings": {
+        "count": 3,
+        "mean_ms": 9.274566669773776,
+        "median_ms": 9.308200002124067,
+        "p95_ms": 9.326300001703203,
+        "fps": 107.82174904829185
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "Metric-Video-Depth-Anything-Large",
+        "model_id": "depth-anything/Metric-Video-Depth-Anything-Large",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-amd-all-model-benchmark-cache\\amd",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-amd-all-model-benchmark-cache\\amd\\models--depth-anything--Metric-Video-Depth-Anything-Large\\temporal_model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "metric_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.2385483831167221
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Metric-Video-Depth-Anything-Large",
+        "model_id": "depth-anything/Metric-Video-Depth-Anything-Large",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 23.721500001556706,
+        "timings": {
+          "count": 3,
+          "mean_ms": 22.35423332846646,
+          "median_ms": 22.192799995536916,
+          "p95_ms": 23.34319999499712,
+          "fps": 44.734256161072366
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.23854762315750122
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 16.118100000312552,
+        "timings": {
+          "count": 3,
+          "mean_ms": 15.04649999939526,
+          "median_ms": 14.65539999480825,
+          "p95_ms": 15.860100000281818,
+          "fps": 66.46063868940892
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.23852021992206573
+        },
+        "provider": {
+          "model_name": "Metric-Video-Depth-Anything-Large",
+          "model_id": "depth-anything/Metric-Video-Depth-Anything-Large",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 76.89820000086911
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.017285645008087158,
+        "mean_abs_diff": 0.0005106528988108039,
+        "cosine": 0.9999932050704956
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.016177982091903687,
+        "mean_abs_diff": 0.0005109836929477751,
+        "cosine": 0.9999932050704956
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.004591464996337891,
+        "mean_abs_diff": 0.0001558430230943486,
+        "cosine": 0.9999994039535522
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "MoGe3-L",
+    "model_id": "Ruicheng/moge-3-vitl",
+    "family": "moge-3",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "failed",
+      "error": "RuntimeError: TensorRT produced invalid depth output for MoGe3-L: non-finite values (152292/152292)"
+    },
+    "pytorch": {
+      "status": "failed",
+      "error": "ModuleNotFoundError: No module named 'stereo_runtime.model_impl.moge.model.modules.dinov2.models'",
+      "original": {
+        "status": "failed",
+        "error": "ModuleNotFoundError: No module named 'stereo_runtime.model_impl.moge.model.modules.dinov2.models'"
+      },
+      "compiled": {
+        "status": "failed",
+        "error": "ModuleNotFoundError: No module named 'stereo_runtime.model_impl.moge.model.modules.dinov2.models'"
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": null,
+      "accelerated_vs_compiled": null,
+      "original_vs_compiled": null
+    },
+    "shape_consistent": false
+  },
+  {
+    "platform": "nvidia",
+    "model": "Video-Depth-Anything-Base",
+    "model_id": "depth-anything/Video-Depth-Anything-Base",
+    "family": "video-depth-anything",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 234.9361000015051,
+      "timings": {
+        "count": 5,
+        "mean_ms": 4.350379999959841,
+        "median_ms": 4.248299999744631,
+        "p95_ms": 4.665699998440687,
+        "fps": 229.86497731444862
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "Video-Depth-Anything-Base",
+        "model_id": "depth-anything/Video-Depth-Anything-Base",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-amd-all-model-benchmark-cache\\amd",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-amd-all-model-benchmark-cache\\amd\\models--depth-anything--Video-Depth-Anything-Base\\temporal_model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.24383200705051422
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Video-Depth-Anything-Base",
+        "model_id": "depth-anything/Video-Depth-Anything-Base",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 36.86440000456059,
+        "timings": {
+          "count": 5,
+          "mean_ms": 12.331740000809077,
+          "median_ms": 12.44589999987511,
+          "p95_ms": 13.040300000284333,
+          "fps": 81.09155722828982
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.24422799050807953
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 2537.361200003943,
+        "timings": {
+          "count": 5,
+          "mean_ms": 6.32054000016069,
+          "median_ms": 6.25170000421349,
+          "p95_ms": 6.753599998774007,
+          "fps": 158.21432978425523
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2441873997449875
+        },
+        "provider": {
+          "model_name": "Video-Depth-Anything-Base",
+          "model_id": "depth-anything/Video-Depth-Anything-Base",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 2576.197199996386
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.04833492636680603,
+        "mean_abs_diff": 0.00043043182813562453,
+        "cosine": 0.9999974966049194
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.054882071912288666,
+        "mean_abs_diff": 0.0004008889081887901,
+        "cosine": 0.9999961853027344
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.041580915451049805,
+        "mean_abs_diff": 0.00014235041453503072,
+        "cosine": 0.9999988675117493
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "Video-Depth-Anything-Large",
+    "model_id": "depth-anything/Video-Depth-Anything-Large",
+    "family": "video-depth-anything",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 390.3781999979401,
+      "timings": {
+        "count": 3,
+        "mean_ms": 9.309266667211583,
+        "median_ms": 9.024999999382999,
+        "p95_ms": 9.896299998217728,
+        "fps": 107.41984688462377
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "Video-Depth-Anything-Large",
+        "model_id": "depth-anything/Video-Depth-Anything-Large",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-amd-all-model-benchmark-cache\\amd",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-amd-all-model-benchmark-cache\\amd\\models--depth-anything--Video-Depth-Anything-Large\\temporal_model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.23922212421894073
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "Video-Depth-Anything-Large",
+        "model_id": "depth-anything/Video-Depth-Anything-Large",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 30.319899997266475,
+        "timings": {
+          "count": 3,
+          "mean_ms": 21.430233333376236,
+          "median_ms": 21.61070000147447,
+          "p95_ms": 21.836699997948017,
+          "fps": 46.66304768798588
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2392592430114746
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 46458.53419999912,
+        "timings": {
+          "count": 3,
+          "mean_ms": 16.90753333483978,
+          "median_ms": 17.499200002930593,
+          "p95_ms": 18.183200001658406,
+          "fps": 59.145233086093825
+        },
+        "raw_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.23929066956043243
+        },
+        "provider": {
+          "model_name": "Video-Depth-Anything-Large",
+          "model_id": "depth-anything/Video-Depth-Anything-Large",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.VideoDepthAnythingOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 46526.68570000242
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.01023004949092865,
+        "mean_abs_diff": 0.00020708146621473134,
+        "cosine": 0.9999989867210388
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.014301709830760956,
+        "mean_abs_diff": 0.00021820675465278327,
+        "cosine": 0.9999987483024597
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0064637623727321625,
+        "mean_abs_diff": 6.397870311047882e-05,
+        "cosine": 0.9999997019767761
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "ZipDepth-Base",
+    "model_id": "pablovela5620/zipdepth",
+    "family": "zipdepth",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      512,
+      928
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 6.372199997713324,
+      "timings": {
+        "count": 3,
+        "mean_ms": 2.3526666651984365,
+        "median_ms": 2.4187999952118844,
+        "p95_ms": 2.4568000008002855,
+        "fps": 425.0495893839915
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "ZipDepth-Base",
+        "model_id": "pablovela5620/zipdepth",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--pablovela5620--zipdepth\\zipdepth_base_model_fp16_512x928.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.2157716304063797
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "ZipDepth-Base",
+        "model_id": "pablovela5620/zipdepth",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.ZipDepthOnnxExportWrapper",
+        "input_shape": [
+          512,
+          928
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 762.669999996433,
+        "timings": {
+          "count": 3,
+          "mean_ms": 3.5992333311393545,
+          "median_ms": 3.6426000006031245,
+          "p95_ms": 3.771999996388331,
+          "fps": 277.8369469265404
+        },
+        "raw_shape": [
+          1,
+          1,
+          512,
+          928
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.21563515067100525
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 1793.9192000048934,
+        "timings": {
+          "count": 3,
+          "mean_ms": 3.1047000011312775,
+          "median_ms": 3.0885000014677644,
+          "p95_ms": 3.2509000011486933,
+          "fps": 322.0923115391581
+        },
+        "raw_shape": [
+          1,
+          1,
+          512,
+          928
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.21561798453330994
+        },
+        "provider": {
+          "model_name": "ZipDepth-Base",
+          "model_id": "pablovela5620/zipdepth",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.ZipDepthOnnxExportWrapper",
+          "input_shape": [
+            512,
+            928
+          ]
+        },
+        "compile_wall_ms": 1808.079499998712
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.004250030964612961,
+        "mean_abs_diff": 0.00020921351097058505,
+        "cosine": 0.9999992251396179
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.00286102294921875,
+        "mean_abs_diff": 0.00021044077584519982,
+        "cosine": 0.9999992251396179
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.001750333234667778,
+        "mean_abs_diff": 0.0001263060694327578,
+        "cosine": 0.9999997019767761
+      }
+    },
+    "shape_consistent": true
+  },
+  {
+    "platform": "nvidia",
+    "model": "depth-anything-base",
+    "model_id": "LiheYoung/depth-anything-base-hf",
+    "family": "depth-anything-v1",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 17.75360000465298,
+      "timings": {
+        "count": 3,
+        "mean_ms": 16.77426666477307,
+        "median_ms": 17.28449999791337,
+        "p95_ms": 18.534199996793177,
+        "fps": 59.61512476131418
+      },
+      "provider": {
+        "provider": "tensorrt.Runtime",
+        "model_name": "depth-anything-base",
+        "model_id": "LiheYoung/depth-anything-base-hf",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_onnx_native_tensorrt",
+        "depth_backend": "tensorrt_native",
+        "runtime": "tensorrt-native-fp16-async",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--LiheYoung--depth-anything-base-hf\\model_fp16_294x518.onnx",
+        "execution_provider": "TensorRT native",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": [
+          "F:\\desktop2stereo-vulkan\\src\\python3_cuda\\Lib\\site-packages\\tensorrt_libs"
+        ],
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.1974067986011505
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "depth-anything-base",
+        "model_id": "LiheYoung/depth-anything-base-hf",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 11.121600000478793,
+        "timings": {
+          "count": 3,
+          "mean_ms": 10.576466665952466,
+          "median_ms": 10.482500001671724,
+          "p95_ms": 10.841499999514781,
+          "fps": 94.54953450750982
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.19756413996219635
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 1275.319699998363,
+        "timings": {
+          "count": 3,
+          "mean_ms": 5.215066667005885,
+          "median_ms": 5.2251000015530735,
+          "p95_ms": 5.31300000147894,
+          "fps": 191.75210286892224
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.1975611299276352
+        },
+        "provider": {
+          "model_name": "depth-anything-base",
+          "model_id": "LiheYoung/depth-anything-base-hf",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.DepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 1296.90870000195
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.007094979286193848,
+        "mean_abs_diff": 0.00022005836945027113,
+        "cosine": 0.9999989867210388
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.007094979286193848,
+        "mean_abs_diff": 0.00023094587959349155,
+        "cosine": 0.9999988675117493
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0013449578545987606,
+        "mean_abs_diff": 4.44162760686595e-05,
+        "cosine": 0.9999998807907104
+      }
+    },
+    "shape_consistent": true
+  }
+]

@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 import torch
 from gui.config import (
     FAMILY_SIZE_TO_MODEL,
@@ -102,6 +103,18 @@ def test_flashdepth_cache_resolves_nested_snapshot(tmp_path: Path):
     (nested / "iter_14001.pth").write_bytes(b"weights")
 
     assert _model_cache_is_complete(spec, spec.model_dir(tmp_path)) is True
+
+
+def test_torch_compile_family_provider_rejects_cpu_execution():
+    with pytest.raises(RuntimeError, match="requires a GPU device"):
+        create_family_provider(
+            family="flashdepth",
+            model_id="Eyeline-Labs/FlashDepth",
+            model_name="FlashDepth-S",
+            device="cpu",
+            cache_dir="models",
+            use_torch_compile=True,
+        )
 
 
 def test_family_provider_reports_compat_profile_and_zero_copy():
