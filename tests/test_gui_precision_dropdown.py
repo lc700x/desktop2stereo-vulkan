@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 import re
+from types import SimpleNamespace
 
 from gui.builders import GUIBuilderMixin
 from gui.config import DEFAULTS
@@ -67,6 +68,8 @@ def test_quantized_precision_prefers_platform_accelerator():
 
     assert "QUANTIZED_PRECISIONS" in source
     assert "self.migraphx_cb if devices_module.IS_ROCM else self.tensorrt_cb" in source
+    assert "_update_precision_status_indicator(precision)" in source
+    assert "_safe_update(self.precision_status_dot)" in source
 
 
 def test_precision_menu_is_capability_driven():
@@ -94,7 +97,56 @@ def test_precision_refresh_is_deferred_until_after_startup():
 def test_precision_status_indicator_uses_available_testing_disabled_colors():
     source = inspect.getsource(GUIHandlerMixin._update_precision_status_indicator)
 
-    assert 'dot.value = "🟢"' in source
-    assert 'dot.value = "🟡"' in source
-    assert 'dot.value = "🔴"' in source
+    assert 'dot.value = "🟢 Recommended"' in source
+    assert 'dot.value = "🟡 Experimental"' in source
+    assert 'dot.value = "🔴 Disabled"' in source
     assert 'capability.classification == "Experimental"' in source
+
+
+def test_precision_status_indicator_reacts_to_selected_capability():
+    class FakeGui:
+        _update_precision_status_indicator = GUIHandlerMixin._update_precision_status_indicator
+
+        def __init__(self):
+            self.precision_status_dot = SimpleNamespace(value="", tooltip="")
+            self.precision_dd = SimpleNamespace(options=["NVFP4", "FP16", "FP32"])
+            self._precision_capability_map = {
+                "NVFP4": SimpleNamespace(available=True, classification="Experimental"),
+                "FP16": SimpleNamespace(available=True, classification="Recommended"),
+            }
+
+    gui = FakeGui()
+    GUIHandlerMixin._update_precision_status_indicator(gui, "NVFP4")
+    assert gui.precision_status_dot.value == "🟡 Experimental"
+
+    GUIHandlerMixin._update_precision_status_indicator(gui, "FP16")
+    assert gui.precision_status_dot.value == "🟢 Recommended"
+
+    GUIHandlerMixin._update_precision_status_indicator(gui, "UNKNOWN")
+    assert gui.precision_status_dot.value == "🔴 Disabled"
+
+
+def test_precision_change_updates_status_dot_immediately():
+    class FakeGui:
+        _update_precision_status_indicator = GUIHandlerMixin._update_precision_status_indicator
+
+        def __init__(self):
+            self.precision_dd = SimpleNamespace(value="NVFP4")
+            self.device_dd = SimpleNamespace(value="")
+            self.precision_status_dot = SimpleNamespace(value="🟢 Recommended", tooltip="")
+            self._precision_capability_map = {
+                "NVFP4": SimpleNamespace(available=True, classification="Experimental"),
+            }
+            self.hot_param_updates = 0
+
+        def _safe_update(self, *_controls):
+            return None
+
+        def on_stereo_hot_param_change(self, _event):
+            self.hot_param_updates += 1
+
+    gui = FakeGui()
+    GUIHandlerMixin.on_precision_change(gui, None)
+
+    assert gui.precision_status_dot.value == "🟡 Experimental"
+    assert gui.hot_param_updates == 1

@@ -446,7 +446,7 @@ class GUIBuilderMixin:
             tooltip=precision_tooltip,
         )
         self.precision_status_dot = ft.Text(
-            "🟢",
+            "🟢 Recommended",
             size=FONT_SIZE,
             tooltip="Precision status: green = available, yellow = testing/experimental, red = disabled.",
         )

@@ -634,6 +634,8 @@ class GUIHandlerMixin:
                     self._on_migraphx_toggle(None)
                 else:
                     self._on_trt_toggle(None)
+        self._update_precision_status_indicator(precision)
+        self._safe_update(self.precision_status_dot)
         self.on_stereo_hot_param_change(e)
 
     def _precision_backend_for_device(self, device_label=None):
@@ -775,23 +777,29 @@ class GUIHandlerMixin:
         capability = self._precision_capability_map.get(current)
         if capability is not None and capability.available:
             if capability.classification == "Experimental":
-                dot.value = "🟡"
+                dot.value = "🟡 Experimental"
                 dot.tooltip = (
                     f"{current} is measured and quality-valid, but remains in testing "
                     "because it does not meet the strict production gate."
                 )
+            elif capability.classification == "Recommended":
+                dot.value = "🟢 Recommended"
+                dot.tooltip = (
+                    f"{current} is recommended for this GPU, model, runtime, "
+                    "and depth resolution."
+                )
             else:
-                dot.value = "🟢"
+                dot.value = f"🟢 {capability.classification}"
                 dot.tooltip = (
                     f"{current} is available for this GPU, model, runtime, "
                     "and depth resolution."
                 )
             return
         if current in {"FP16", "FP32"} and current in (self.precision_dd.options or []):
-            dot.value = "🟢"
+            dot.value = "🟢 Available"
             dot.tooltip = f"{current} is available as a GPU baseline."
             return
-        dot.value = "🔴"
+        dot.value = "🔴 Disabled"
         dot.tooltip = f"{current or 'This precision'} is disabled for the current GPU/model/runtime."
 
     def _gpu_inference_allowed(self):
