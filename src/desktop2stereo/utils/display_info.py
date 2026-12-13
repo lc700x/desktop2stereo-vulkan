@@ -7,6 +7,8 @@ import re
 import subprocess
 from typing import Any, Iterable
 
+from utils.win32_handles import detach_win32_handle
+
 
 @dataclass(frozen=True, slots=True)
 class DisplayInfo:
@@ -236,11 +238,17 @@ def _enrich_windows(displays: list[DisplayInfo]) -> list[DisplayInfo]:
     try:
         import win32api
 
-        for handle, _hdc, rect in win32api.EnumDisplayMonitors():
-            info = win32api.GetMonitorInfo(handle)
-            number = _windows_display_number(info.get("Device", ""))
-            if number is not None:
-                win32_rect_to_number[tuple(int(v) for v in rect)] = number
+        monitors = win32api.EnumDisplayMonitors()
+        try:
+            for handle, _hdc, rect in monitors:
+                info = win32api.GetMonitorInfo(handle)
+                number = _windows_display_number(info.get("Device", ""))
+                if number is not None:
+                    win32_rect_to_number[tuple(int(v) for v in rect)] = number
+        finally:
+            for handle, hdc, _rect in monitors:
+                detach_win32_handle(handle)
+                detach_win32_handle(hdc)
     except Exception:
         pass
 

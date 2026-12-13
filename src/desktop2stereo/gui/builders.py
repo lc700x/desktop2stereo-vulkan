@@ -1,30 +1,51 @@
 """GUI Builder Mixin — UI construction, layout calculation, window sizing."""
-import os
 import asyncio
 import logging
+import os
+
 import flet as ft
-from utils import OS_NAME, DEFAULT_PORT
+from utils import DEFAULT_PORT, OS_NAME
 from utils.xr_headset_presets import xr_headset_options, xr_headset_to_display
+
+from .capture_sources import (
+    PRIMARY_MONITOR_SUFFIX,
+    get_capture_tool_options,
+    get_default_windows_capture_tool,
+    get_primary_monitor_index,
+    list_monitors,
+)
 from .config import (
-    DEFAULTS, DEFAULT_FAMILIES, DEFAULT_MODEL_LIST,
-    FAMILY_SIZE_TO_MODEL, FAMILY_TO_SIZES,
-    environment_display_label, get_environment_model_options,
-    load_environment_display_names, parse_model_name, GUI_MODEL_CATALOG,
+    DEFAULT_FAMILIES,
+    DEFAULT_MODEL_LIST,
+    DEFAULTS,
+    FAMILY_TO_SIZES,
+    GUI_MODEL_CATALOG,
+    environment_display_label,
+    get_environment_model_options,
+    load_environment_display_names,
+    parse_model_name,
 )
 from .controls import (
-    FONT_SIZE, SCALE, CompactDisplayField, CompactDropdown, CompactTextField,
-    S, set_label_align_width,
-)
-from .paths import BASE_DIR
-from .localization import UI_MESSAGES
-from .theme import color
-from .capture_sources import (
-    PRIMARY_MONITOR_SUFFIX, get_capture_tool_options,
-    get_default_windows_capture_tool, get_primary_monitor_index,
-    list_monitors, list_windows,
+    FONT_SIZE,
+    SCALE,
+    CompactDisplayField,
+    CompactDropdown,
+    CompactTextField,
+    S,
+    set_label_align_width,
 )
 from .devices import DEVICES
-
+from .localization import UI_MESSAGES
+from .paths import BASE_DIR
+from .theme import color
+from .ui_components import (
+    action_button_style,
+    make_semantic_slider,
+    ui_radius,
+)
+from .ui_components import (
+    panel_border as shared_panel_border,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,66 +61,10 @@ PANEL_PADDING_Y = S(8)
 
 
 def _main_menu_action_style(variant: str) -> ft.ButtonStyle:
-    state = ft.ControlState
-    neutral_background = color("surface")
-
-    if variant == "primary":
-        backgrounds = {
-            state.DEFAULT: color("primary"),
-            state.HOVERED: color("primary_hover"),
-            state.PRESSED: color("primary"),
-            state.FOCUSED: color("primary_hover"),
-            state.DISABLED: neutral_background,
-        }
-        foregrounds = {
-            state.DEFAULT: color("primary_state_text"),
-            state.HOVERED: color("primary_state_text"),
-            state.PRESSED: color("primary_state_text"),
-            state.FOCUSED: color("primary_state_text"),
-            state.DISABLED: color("text_disabled"),
-        }
-    elif variant == "danger":
-        backgrounds = {
-            state.DEFAULT: color("action_destructive"),
-            state.HOVERED: color("action_destructive_hover"),
-            state.PRESSED: color("action_destructive_pressed"),
-            state.FOCUSED: color("action_destructive_hover"),
-            state.DISABLED: neutral_background,
-        }
-        foregrounds = {
-            state.DEFAULT: color("action_destructive_text"),
-            state.HOVERED: color("action_destructive_text"),
-            state.PRESSED: color("action_destructive_text"),
-            state.FOCUSED: color("action_destructive_text"),
-            state.DISABLED: color("text_disabled"),
-        }
-    elif variant == "secondary":
-        backgrounds = {
-            state.DEFAULT: color("primary_container"),
-            state.HOVERED: color("primary_hover"),
-            state.PRESSED: color("primary"),
-            state.FOCUSED: color("primary_hover"),
-            state.DISABLED: neutral_background,
-        }
-        foregrounds = {
-            state.DEFAULT: color("primary_state_text"),
-            state.HOVERED: color("primary_state_text"),
-            state.PRESSED: color("primary_state_text"),
-            state.FOCUSED: color("primary_state_text"),
-            state.DISABLED: color("text_disabled"),
-        }
-    else:
-        raise ValueError(f"Unknown main-menu button variant: {variant}")
-
-    return ft.ButtonStyle(
-        bgcolor=backgrounds,
-        color=foregrounds,
-        elevation=0,
-        # Keep actions visually distinct from the pill-shaped dropdowns.
-        shape=ft.RoundedRectangleBorder(radius=S(7)),
+    return action_button_style(
+        variant,
+        radius=S(ui_radius("button")),
         padding=ft.Padding(S(12), S(4), S(12), S(4)),
-        text_style=ft.TextStyle(weight=ft.FontWeight.W_600),
-        animation_duration=120,
     )
 
 
@@ -1176,19 +1141,12 @@ class GUIBuilderMixin:
             on_click=self.on_media_forward,
             disabled=True,
         )
-        self.media_seek_slider = ft.Slider(
-            min=0,
-            max=1,
+        self.media_seek_slider = make_semantic_slider(
+            "seek",
+            minimum=0,
+            maximum=1,
             value=0,
             height=S(34),
-            active_color=color("primary"),
-            inactive_color=color("track"),
-            thumb_color=color("primary_hover"),
-            overlay_color={
-                ft.ControlState.HOVERED: ft.Colors.with_opacity(0.20, color("primary_hover")),
-                ft.ControlState.FOCUSED: ft.Colors.with_opacity(0.24, color("outline")),
-                ft.ControlState.PRESSED: ft.Colors.with_opacity(0.28, color("primary_hover")),
-            },
             expand=1,
             on_change_end=self.on_media_seek,
         )
@@ -1211,20 +1169,13 @@ class GUIBuilderMixin:
             width=S(48),
             no_wrap=True,
         )
-        self.media_volume_slider = ft.Slider(
-            min=0,
-            max=1,
+        self.media_volume_slider = make_semantic_slider(
+            "volume",
+            minimum=0,
+            maximum=1,
             value=1,
             height=S(34),
             width=S(125),
-            active_color=color("media_volume_fill"),
-            inactive_color=color("media_volume_track"),
-            thumb_color=color("media_volume_fill_hover"),
-            overlay_color={
-                ft.ControlState.HOVERED: ft.Colors.with_opacity(0.20, color("media_volume_fill_hover")),
-                ft.ControlState.FOCUSED: ft.Colors.with_opacity(0.24, color("outline")),
-                ft.ControlState.PRESSED: ft.Colors.with_opacity(0.28, color("media_volume_fill_hover")),
-            },
             on_change=self.on_media_volume,
         )
         self.media_status_text = ft.Text(
@@ -1265,12 +1216,7 @@ class GUIBuilderMixin:
             spacing=COMPONENT_GAP,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
-        panel_border = ft.Border(
-            ft.BorderSide(1, ft.Colors.with_opacity(0.55, color("outline"))),
-            ft.BorderSide(1, ft.Colors.with_opacity(0.55, color("outline"))),
-            ft.BorderSide(1, ft.Colors.with_opacity(0.55, color("outline"))),
-            ft.BorderSide(1, ft.Colors.with_opacity(0.55, color("outline"))),
-        )
+        panel_border = shared_panel_border("outline", opacity=0.55)
         self.media_controls_row = ft.Container(
             content=ft.Column(
                 [
@@ -1283,7 +1229,7 @@ class GUIBuilderMixin:
             padding=ft.Padding(PANEL_PADDING_X, PANEL_PADDING_Y, PANEL_PADDING_X, PANEL_PADDING_Y),
             bgcolor=color("surface"),
             border=panel_border,
-            border_radius=S(14),
+            border_radius=S(ui_radius("control")),
             visible=False,
         )
 

@@ -69,7 +69,8 @@ def test_keyboard_and_menu_keep_angular_sizes_next_to_screen(screen):
     keyboard_distance = np.linalg.norm(keyboard_pose[:3, 3] - p._head_position_w)
     keyboard_rect = panel_view_rect(p._head_panel_view_matrix(), keyboard_pose, (p._keyboard_width, p._keyboard_height))
     assert (keyboard_rect[2] - keyboard_rect[0]) / span == pytest.approx(0.512, rel=0.005)
-    assert keyboard_distance == pytest.approx(1.1)
+    assert keyboard_distance == pytest.approx(p._keyboard_panel_distance)
+    assert keyboard_distance >= 1.1
     assert p._keyboard_height == pytest.approx(p._keyboard_width * 384 / 1280)
     nav = p._screen_uv_to_world(0.5, -0.24)
     screen_pose = p._filament_screen_pose_mat4()
@@ -91,7 +92,14 @@ def test_reopening_panels_recalls_the_current_view_and_ignores_old_positions():
     p._set_keyboard_world_position((500.0, -300.0, -700.0))
     p._dispatch_controller_shortcut("toggle_keyboard")
     p._dispatch_controller_shortcut("toggle_keyboard")
-    assert p._keyboard_pose_mat4()[:3, 3] == pytest.approx(p._screen_relative_tool_pose(keyboard=True)[:3, 3])
+    keyboard_pose = p._keyboard_pose_mat4()
+    expected_pose = p._screen_relative_tool_pose(keyboard=True)
+    keyboard_radial = keyboard_pose[:3, 3] - p._head_position_w
+    expected_radial = expected_pose[:3, 3] - p._head_position_w
+    assert np.linalg.norm(keyboard_radial) == pytest.approx(p._keyboard_panel_distance)
+    assert keyboard_radial / np.linalg.norm(keyboard_radial) == pytest.approx(
+        expected_radial / np.linalg.norm(expected_radial)
+    )
 
     p._open_settings_menu()
     p._settings_menu.close()
@@ -147,7 +155,9 @@ def test_default_settings_panel_does_not_project_over_screen(curved):
     head = p._head_panel_view_matrix()
     screen_rect = panel_view_rect(head, p._filament_screen_pose_mat4(), (3.0, 1.6875))
     menu_rect = panel_view_rect(head, p._settings_menu_matrix(), p._settings_menu_world_size)
-    assert menu_rect[0] >= screen_rect[2]
+    overlap_x = max(0.0, min(menu_rect[2], screen_rect[2]) - max(menu_rect[0], screen_rect[0]))
+    overlap_y = max(0.0, min(menu_rect[3], screen_rect[3]) - max(menu_rect[1], screen_rect[1]))
+    assert overlap_x * overlap_y == pytest.approx(0.0)
 
 
 def test_nearby_saved_settings_panel_keeps_angular_size_when_reopened_beside_distant_screen():
@@ -170,28 +180,28 @@ def test_nearby_saved_settings_panel_keeps_angular_size_when_reopened_beside_dis
     assert p._settings_menu_world_size == pytest.approx(expected_size)
 
 
-def test_keyboard_ignores_distance_controls_and_restores_legacy_direction_at_fixed_radius():
+def test_keyboard_ignores_distance_controls_and_restores_legacy_direction_at_panel_radius():
     p = _presenter(((0.0, 1.6, -20.0), 23.09, 12.99, (0.0, 0.0, 0.0)))
     p._dispatch_controller_shortcut("toggle_keyboard")
     old_pose = p._keyboard_pose_mat4().copy()
     old_radius = np.linalg.norm(old_pose[:3, 3] - p._head_position_w)
     angular_ratio = p._keyboard_width / old_radius
-    assert old_radius == pytest.approx(1.1)
+    assert old_radius == pytest.approx(p._keyboard_panel_distance)
     assert not p._set_window_handle_radial_distance("keyboard", 20.0)
-    assert p._keyboard_width / 1.1 == pytest.approx(angular_ratio)
+    assert p._keyboard_width / old_radius == pytest.approx(angular_ratio)
     p._persist_panel_layout("keyboard")
     p._dispatch_controller_shortcut("toggle_keyboard")
     p._dispatch_controller_shortcut("toggle_keyboard")
-    assert p._window_handle_radial_distance("keyboard") == pytest.approx(1.1)
-    assert p._keyboard_width / 1.1 == pytest.approx(angular_ratio)
+    assert p._window_handle_radial_distance("keyboard") == pytest.approx(old_radius)
+    assert p._keyboard_width / old_radius == pytest.approx(angular_ratio)
     p._panel_user_placed.clear()
     p._panel_restored.clear()
     data = p._saved_panel_layout["keyboard"]
     direction = np.asarray(data["position"])
-    data["position"] = (direction * 50.0).tolist()
+    data["position"] = (direction * 2.0).tolist()
     assert p._restore_panel_layout("keyboard")
     radial = p._keyboard_pose_mat4()[:3, 3] - p._head_position_w
-    assert np.linalg.norm(radial) == pytest.approx(1.1)
+    assert np.linalg.norm(radial) == pytest.approx(old_radius)
     assert radial / np.linalg.norm(radial) == pytest.approx(direction / np.linalg.norm(direction))
 
 
@@ -233,7 +243,14 @@ def test_long_reset_restores_all_panel_positions_without_resizing():
 
     assert np.asarray(p._filament_screen[0]) == pytest.approx((0.0, 1.6, -4.0))
     assert p._filament_screen[1:3] == pytest.approx((3.0, 1.6875))
-    assert p._keyboard_pose_mat4()[:3, 3] == pytest.approx(p._screen_relative_tool_pose(keyboard=True)[:3, 3])
+    keyboard_pose = p._keyboard_pose_mat4()
+    expected_pose = p._screen_relative_tool_pose(keyboard=True)
+    keyboard_radial = keyboard_pose[:3, 3] - p._head_position_w
+    expected_radial = expected_pose[:3, 3] - p._head_position_w
+    assert np.linalg.norm(keyboard_radial) == pytest.approx(p._keyboard_panel_distance)
+    assert keyboard_radial / np.linalg.norm(keyboard_radial) == pytest.approx(
+        expected_radial / np.linalg.norm(expected_radial)
+    )
     assert p._settings_menu_matrix()[:3, 3] == pytest.approx(p._default_settings_menu_pose()[:3, 3])
     assert p._keyboard_visible and p._settings_menu.visible
     assert screen_size == (4.0, 2.25)
@@ -251,4 +268,11 @@ def test_environment_or_seat_change_marks_visible_tools_for_recall():
     p._recall_visible_tool_panels()
     assert not p._tool_panels_recall_pending
     assert p._settings_menu_matrix()[:3, 3] == pytest.approx(p._default_settings_menu_pose()[:3, 3])
-    assert p._keyboard_pose_mat4()[:3, 3] == pytest.approx(p._screen_relative_tool_pose(keyboard=True)[:3, 3])
+    keyboard_pose = p._keyboard_pose_mat4()
+    expected_pose = p._screen_relative_tool_pose(keyboard=True)
+    keyboard_radial = keyboard_pose[:3, 3] - p._head_position_w
+    expected_radial = expected_pose[:3, 3] - p._head_position_w
+    assert np.linalg.norm(keyboard_radial) == pytest.approx(p._keyboard_panel_distance)
+    assert keyboard_radial / np.linalg.norm(keyboard_radial) == pytest.approx(
+        expected_radial / np.linalg.norm(expected_radial)
+    )

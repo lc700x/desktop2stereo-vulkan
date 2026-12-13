@@ -36,7 +36,13 @@ def test_screen_quad_minifies_to_the_runtime_limit_or_locked_extent(monkeypatch,
     assert checked == ["downsample_lanczos_rcas", expected_extent]
 
 
-def test_stereo_minification_integrates_the_destination_pixel_footprint(monkeypatch):
+@pytest.mark.parametrize(
+    ("target_width", "target_height"),
+    ((48, 32), (96, 72)),
+)
+def test_stereo_minification_integrates_the_destination_pixel_footprint(
+    monkeypatch, target_width, target_height
+):
     np = pytest.importorskip("numpy")
     pytest.importorskip("vulkan")
     from viewer.vulkan_context import VulkanCapabilityError, VulkanContext, VulkanUnavailableError
@@ -53,13 +59,13 @@ def test_stereo_minification_integrates_the_destination_pixel_footprint(monkeypa
         fmt = context.vk.VK_FORMAT_R8G8B8A8_UNORM
         upload = VulkanHostImage(context, 128, 96, format=fmt, label="minification-upload")
         resources.callback(upload.close)
-        readback = VulkanHostReadbackBuffer(context, 48, 32, label="minification-readback")
+        readback = VulkanHostReadbackBuffer(context, target_width, target_height, label="minification-readback")
         resources.callback(readback.close)
         draws = []
         for eye_index in range(2):
             source = VulkanTransientImage(context, 128, 96, format=fmt, label=f"minification-source-{eye_index}")
             resources.callback(source.close)
-            target = VulkanTransientImage(context, 48, 32, format=fmt, label=f"minification-target-{eye_index}")
+            target = VulkanTransientImage(context, target_width, target_height, format=fmt, label=f"minification-target-{eye_index}")
             resources.callback(target.close)
             rgba = np.full((96, 128, 4), 255, dtype=np.uint8)
             rgba[:, :, :3] = ((np.arange(128) + eye_index) % 2)[None, :, None] * 255
@@ -68,7 +74,7 @@ def test_stereo_minification_integrates_the_destination_pixel_footprint(monkeypa
             draws.append({
                 "source": source.resource,
                 "target": target.resource,
-                "target_rect": (0, 0, 48, 32),
+                "target_rect": (0, 0, target_width, target_height),
                 "eye_index": eye_index,
                 "frame_slot": 0,
                 "wait_semaphore": None,
@@ -76,14 +82,14 @@ def test_stereo_minification_integrates_the_destination_pixel_footprint(monkeypa
         quality = VulkanProjectionScreenPass(context, fmt)
         resources.callback(quality.close)
         timeline = quality.try_submit_stereo_quality_image(
-            draws, mode="downsample_lanczos_rcas", filter_scale=128 / 48,
-            upscale_scale=1.0, quality_width=48, quality_height=32,
+            draws, mode="downsample_lanczos_rcas", filter_scale=128 / target_width,
+            upscale_scale=1.0, quality_width=target_width, quality_height=target_height,
         )
         assert timeline is not None
         context.wait_for_timeline(timeline)
 
         # Periodic one-pixel lines, integrated over every fractional source interval.
-        edges = np.linspace(0, 128, 49)
+        edges = np.linspace(0, 128, target_width + 1)
         white_coverage = np.floor(edges / 2) + np.clip(edges % 2 - 1, 0, 1)
         left = 255 * np.diff(white_coverage) / np.diff(edges)
         for draw, expected in zip(draws, (left, 255 - left), strict=True):
@@ -91,3 +97,79 @@ def test_stereo_minification_integrates_the_destination_pixel_footprint(monkeypa
             rgba = readback.read_rgba()
             assert np.max(np.abs(rgba[..., :3] - expected[None, :, None])) <= 2
             assert np.all(rgba[..., 3] == 255)
+
+
+def test_preview_overlay_preserves_transparent_source_alpha(monkeypatch):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("vulkan")
+    from viewer.vulkan_context import VulkanCapabilityError, VulkanContext, VulkanUnavailableError
+    from viewer.vulkan_projection_screen import VulkanProjectionScreenPass
+    from viewer.vulkan_resources import VulkanHostImage, VulkanHostReadbackBuffer, VulkanTransientImage
+
+    try:
+        context = VulkanContext.create()
+    except (VulkanCapabilityError, VulkanUnavailableError) as exc:
+        pytest.skip(f"Compatible Vulkan device unavailable: {exc}")
+
+    with context, ExitStack() as resources:
+        vk = context.vk
+        fmt = vk.VK_FORMAT_R8G8B8A8_UNORM
+        upload = VulkanHostImage(context, 16, 16, format=fmt, label="preview-callout-upload")
+        resources.callback(upload.close)
+        source = VulkanTransientImage(context, 16, 16, format=fmt, label="preview-callout-source")
+        resources.callback(source.close)
+        target = VulkanTransientImage(context, 64, 64, format=fmt, label="preview-callout-target")
+        resources.callback(target.close)
+        readback = VulkanHostReadbackBuffer(context, 64, 64, label="preview-callout-readback")
+        resources.callback(readback.close)
+
+        rgba = np.full((16, 16, 4), 255, dtype=np.uint8)
+        rgba[..., 3] = 0
+        rgba[6:10, 6:10, :3] = (240, 40, 20)
+        rgba[6:10, 6:10, 3] = 255
+        upload.upload(rgba)
+        context.wait_for_timeline(
+            context.copy_image(upload.resource, source.resource, destination_sampled=True)
+        )
+        preview_source = source.resource
+        clear_timeline = context.clear_color_image(
+            target.image, (0.0, 0.0, 0.0, 1.0)
+        )
+
+        view_projection = np.eye(4, dtype=np.float32).reshape(-1, order="F")
+        push_constants = np.concatenate((
+            view_projection,
+            np.asarray((0.0, 0.0, 0.0, 0.0), dtype=np.float32),
+            np.asarray((1.0, 0.0, 0.0, 0.0), dtype=np.float32),
+            np.asarray((0.0, 1.0, 0.0, 0.0), dtype=np.float32),
+            np.asarray((0.5, 0.5, 0.0, 0.0), dtype=np.float32),
+        )).astype("<f4", copy=False).tobytes()
+        projection = VulkanProjectionScreenPass(context, fmt)
+        resources.callback(projection.close)
+        timeline = projection.submit_overlay_quads(
+            target.resource,
+            [
+                {
+                    "source": preview_source,
+                    "push_constants": push_constants,
+                    "source_crop_uv": (0.0, 0.0, 1.0, 1.0),
+                    "content_fit_ratio": 1.0,
+                    "edge_softening": False,
+                }
+            ],
+            wait_for_timeline=clear_timeline,
+        )
+        context.wait_for_timeline(
+            context.copy_image_to_host_buffer(
+                target.resource, readback, wait_for_timeline=timeline
+            )
+        )
+        rendered = readback.read_rgba()
+
+        # Transparent texels are white by design to avoid dark colour fringes.
+        # The preview pipeline must still use their zero alpha rather than
+        # producing the solid white Quad reported in the desktop preview.
+        assert np.max(rendered[20:27, 20:44, :3]) <= 2
+        assert np.max(rendered[20:28, 20:44, :3]) <= 80
+        assert int(rendered[32, 32, 0]) >= 200
+        assert int(rendered[32, 32, 1]) <= 80

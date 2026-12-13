@@ -121,7 +121,7 @@ def main() -> int:
             if p._last_controller_input_error:
                 raise RuntimeError(p._last_controller_input_error)
 
-        # Every open places the fixed-size tools in a clear upper/lower stack.
+        # Every open places the angularly sized tools without covering the screen.
         reset()
         p._dispatch_controller_shortcut("toggle_keyboard")
         p._open_settings_menu()
@@ -133,7 +133,28 @@ def main() -> int:
         check("keyboard fills 51.2 percent of view", abs((rect[2] - rect[0]) / (view[2] - view[0]) - 0.512) < 0.01)
         check("keyboard below eye level", keyboard_pose[1, 3] < head[1])
         check("keyboard at navigation distance", abs(np.linalg.norm(keyboard_pose[:3, 3] - head) - np.linalg.norm(nav - head)) < 0.001)
-        check("settings appears at viewing distance", abs(np.linalg.norm(menu_pose[:3, 3] - head) - 1.1) < 0.02)
+        screen_rect = panel_view_rect(
+            p._head_model_matrix,
+            p._filament_screen_pose_mat4(),
+            p._filament_screen[1:3],
+        )
+        menu_rect = panel_view_rect(
+            p._head_model_matrix,
+            menu_pose,
+            p._settings_menu_world_size,
+        )
+        menu_overlap_x = max(
+            0.0,
+            min(menu_rect[2], screen_rect[2]) - max(menu_rect[0], screen_rect[0]),
+        )
+        menu_overlap_y = max(
+            0.0,
+            min(menu_rect[3], screen_rect[3]) - max(menu_rect[1], screen_rect[1]),
+        )
+        check(
+            "settings opens without covering the screen",
+            menu_overlap_x * menu_overlap_y < 1e-6,
+        )
 
         # The removed keyboard corners have no hover or press target.
         p._settings_menu.close()
@@ -428,8 +449,8 @@ def main() -> int:
         aim_navigation_button(SETTINGS_BUTTON)
         frames(2)
         check(
-            "navigation button hover keeps cursor visible",
-            p._window_handle_hover == SETTINGS_BUTTON and p._window_cursor_hits[1] is not None,
+            "navigation button hover remains visible",
+            p._navigation_hover == SETTINGS_BUTTON,
         )
         p._controller_inputs[1]["trigger"] = 0.95
         frames(2)
@@ -486,4 +507,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        exit_code = main()
+    except SystemExit as exc:
+        exit_code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    from utils.process_exit import finish_process
+
+    finish_process(exit_code)

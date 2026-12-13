@@ -1,6 +1,21 @@
 """Shared visual tokens for the Moonlight Blue spatial UI treatment."""
 
 
+MOONLIGHT_BLUE_RADII = {
+    "panel": 28,
+    "group": 16,
+    "control": 14,
+    "button": 10,
+}
+
+MOONLIGHT_BLUE_SPACING = {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+}
+
 MOONLIGHT_BLUE_COLORS = {
     "surface": "#091A32",
     "surface_header": "#16365B",

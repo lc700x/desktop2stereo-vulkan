@@ -2,9 +2,15 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
+from types import SimpleNamespace
 
 from app_runtime import runtime_entry
-from viewer.vulkan_local_viewer import VulkanLocalViewer, VulkanLocalViewerConfig
+from viewer.vulkan_local_viewer import (
+    VulkanLocalViewer,
+    VulkanLocalViewerConfig,
+    run_vulkan_local_viewer,
+)
+from viewer.vulkan_projection_screen import VulkanProjectionScreenPass
 from xr_viewer.core_openxr_vulkan import (
     OpenXrVulkanPresenter,
     _sixteen_by_nine_source_rect,
@@ -31,6 +37,7 @@ def test_preview_window_uses_resizable_16_9_aspect():
             self.sizes = []
             self.positions = []
             self.aspect_ratios = []
+            self.current_size = (960, 960)
 
         def get_window_monitor(self, _window):
             return object()
@@ -39,13 +46,14 @@ def test_preview_window_uses_resizable_16_9_aspect():
             return (0, 0, 3840, 2160)
 
         def get_window_size(self, _window):
-            return (960, 960)
+            return self.current_size
 
         def get_window_pos(self, _window):
             return (40, 40)
 
         def set_window_size(self, _window, width, height):
             self.sizes.append((width, height))
+            self.current_size = (width, height)
 
         def set_window_pos(self, _window, x, y):
             self.positions.append((x, y))
@@ -64,6 +72,7 @@ def test_preview_window_uses_resizable_16_9_aspect():
     viewer.window = object()
 
     viewer._match_window_to_frame_size(960, 1040)
+    assert viewer._matched_frame_size is None
     viewer._match_window_to_frame_size(960, 1040)
 
     assert viewer.glfw.sizes == [(960, 540)]
@@ -71,9 +80,118 @@ def test_preview_window_uses_resizable_16_9_aspect():
     assert viewer._windowed_rect[2:] == (960, 540)
 
 
+def test_inactive_preview_consumer_skips_gpu_preview_submission(monkeypatch) -> None:
+    preview_queue = SimpleNamespace(_d2s_preview_consumer_active=False)
+    presenter = OpenXrVulkanPresenter(preview_queue=preview_queue)
+    presenter._preview_last_submit = 0.0
+    ensured = []
+    monkeypatch.setattr(
+        presenter,
+        "_ensure_gpu_preview_target",
+        lambda *args, **kwargs: ensured.append((args, kwargs)) or True,
+    )
+
+    presenter._submit_gpu_left_eye_preview(
+        SimpleNamespace(left_eye=SimpleNamespace(format=43)),
+        None,
+        [object()],
+        0,
+        screen_in_projection=False,
+    )
+
+    assert ensured == []
+
+
+def test_gpu_preview_selects_the_matching_rocm_or_cuda_importer() -> None:
+    from viewer.rocm_vulkan_interop import RocmVulkanImageImporter
+
+    source = inspect.getsource(OpenXrVulkanPresenter._ensure_gpu_preview_target)
+    submit_source = inspect.getsource(
+        OpenXrVulkanPresenter._submit_gpu_left_eye_preview
+    )
+
+    assert "is_rocm = bool(getattr(torch.version, \"hip\", None))" in source
+    assert "RocmVulkanImageImporter()" in source
+    assert "VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT" in source
+    assert "memory_handle_type=rocm_handle_type" in source
+    assert "copy_image_to_exportable_buffer(" in submit_source
+    assert callable(RocmVulkanImageImporter.copy_tensor_from_vulkan)
+    assert callable(RocmVulkanImageImporter.copy_buffer_to_tensor)
+
+
+def test_desktop_preview_publishes_iconified_consumer_state() -> None:
+    viewer = VulkanLocalViewer(VulkanLocalViewerConfig())
+    viewer.glfw = SimpleNamespace(
+        ICONIFIED=1,
+        get_window_attrib=lambda _window, _attribute: True,
+    )
+    viewer.window = object()
+    run_source = inspect.getsource(run_vulkan_local_viewer)
+
+    assert viewer._window_is_iconified() is True
+    assert (
+        "runtime_q._d2s_preview_consumer_active = _preview_consumer_is_active()"
+        in run_source
+    )
+
+
 def test_preview_source_is_cropped_to_16_9() -> None:
     assert _sixteen_by_nine_source_rect(3041, 3318) == (0, 803, 3041, 2514)
     assert _sixteen_by_nine_source_rect(3840, 2160) == (0, 0, 3840, 2160)
+
+
+def test_preview_window_corrects_fractional_dpi_framebuffer_aspect():
+    class FakeGlfw:
+        def __init__(self):
+            self.sizes = []
+            self.aspect_ratios = []
+            self.current_size = (960, 540)
+            self.framebuffer = (960, 526)
+            self.scale_y = 526.0 / 540.0
+
+        def get_window_monitor(self, _window):
+            return object()
+
+        def get_monitor_workarea(self, _monitor):
+            return (0, 0, 3840, 2160)
+
+        def get_window_size(self, _window):
+            return self.current_size
+
+        def get_framebuffer_size(self, _window):
+            return self.framebuffer
+
+        def get_window_pos(self, _window):
+            return (40, 40)
+
+        def set_window_size(self, _window, width, height):
+            self.sizes.append((width, height))
+            self.current_size = (width, height)
+            self.framebuffer = (width, int(round(height * self.scale_y)))
+
+        def set_window_pos(self, _window, x, y):
+            pass
+
+        def set_window_aspect_ratio(self, _window, width, height):
+            self.aspect_ratios.append((width, height))
+
+    viewer = VulkanLocalViewer(
+        VulkanLocalViewerConfig(
+            window_width=960,
+            window_height=540,
+            match_frame_aspect=True,
+        )
+    )
+    viewer.glfw = FakeGlfw()
+    viewer.window = object()
+
+    viewer._match_window_to_frame_size(960, 540)
+    assert viewer._matched_frame_size is None
+    viewer._match_window_to_frame_size(960, 540)
+
+    assert viewer.glfw.sizes == [(960, 554)]
+    assert viewer.glfw.aspect_ratios == [(16, 9)]
+    assert viewer._matched_frame_size == (960, 540)
 
 
 def test_gpu_preview_composites_in_full_eye_aspect_before_16_9_crop() -> None:
@@ -83,6 +201,35 @@ def test_gpu_preview_composites_in_full_eye_aspect_before_16_9_crop() -> None:
     assert "submit_overlay_quads(" in source
     assert "final_crop = _sixteen_by_nine_source_rect" in source
     assert "destination_rect=(0, 0, preview_width, preview_height)" in source
+
+
+def test_preview_screen_uses_submitted_quad_filter_and_exact_content_fit() -> None:
+    source = inspect.getsource(OpenXrVulkanPresenter._submit_gpu_left_eye_preview)
+    screen_source = inspect.getsource(
+        OpenXrVulkanPresenter._render_screen_quad_reprojection
+    )
+
+    assert "self._screen_quad_preview_source" in source
+    assert "screen_fit = self._room_screen_fit_ratio" in source
+    assert '"content_fit_ratio": screen_fit' in source
+    assert "_projection_screen_sampling_constants(" in source
+    assert "allow_direct_quad=self._preview_queue is None" in screen_source
+
+
+def test_preview_overlay_pipeline_preserves_source_alpha() -> None:
+    shader = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "desktop2stereo"
+        / "shaders"
+        / "d2s_projection_screen_frag.frag"
+    ).read_text(encoding="utf-8")
+    pipeline = inspect.getsource(VulkanProjectionScreenPass._create)
+
+    assert "constant_id = 1) const bool preserve_source_alpha" in shader
+    assert "opacity *= color.a" in shader
+    assert "overlay_specialization_data = vk.ffi.new" in pipeline
+    assert "pSpecializationInfo" in pipeline
 
 
 def test_curved_fps_panel_uses_headset_tangent_segments() -> None:
@@ -143,10 +290,15 @@ def test_final_left_eye_preview_is_gpu_only() -> None:
 def test_preview_skips_second_screen_composite_for_projection_path() -> None:
     source = inspect.getsource(OpenXrVulkanPresenter._submit_gpu_left_eye_preview)
     render_source = inspect.getsource(OpenXrVulkanPresenter._render_projection_layer)
+    deferred_source = inspect.getsource(
+        OpenXrVulkanPresenter._submit_deferred_xr_preview
+    )
 
     assert "screen_in_projection: bool" in source
     assert "if not screen_in_projection" in source
-    assert "screen_in_projection=not skip_projection_screen" in render_source
+    assert "self._preview_pending_screen_in_projection = bool(" in render_source
+    assert "screen_in_projection=bool(" in deferred_source
+    assert "self._preview_pending_screen_in_projection" in deferred_source
 
 
 def test_preview_composites_all_accepted_tool_quads_without_host_images() -> None:
@@ -159,9 +311,14 @@ def test_preview_composites_all_accepted_tool_quads_without_host_images() -> Non
     assert "read_rgba" not in preview_source
 
 
-def test_presenter_calls_the_gpu_preview_after_the_rendered_frame_is_complete():
-    source = inspect.getsource(OpenXrVulkanPresenter._render_projection_layer)
+def test_presenter_calls_the_gpu_preview_after_current_layers_are_complete():
+    source = inspect.getsource(OpenXrVulkanPresenter.run_frame)
 
-    completed = source.index("render_succeeded = True")
-    preview = source.index("self._submit_xr_left_eye_preview(")
-    assert completed < preview
+    quad_layers = source.index("self._last_quad_layers =")
+    preview = source.index("self._submit_deferred_xr_preview(")
+    commit = source.index("self._commit_output_frame(")
+    assert quad_layers < preview < commit
+
+    deferred = inspect.getsource(OpenXrVulkanPresenter._submit_deferred_xr_preview)
+    assert "self._submit_xr_left_eye_preview(" in deferred
+    assert "self._submit_quad_only_preview(" in deferred

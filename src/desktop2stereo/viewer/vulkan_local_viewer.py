@@ -3544,14 +3544,28 @@ class VulkanLocalViewer:
         if frame_size == self._matched_frame_size:
             return
         aspect_width, aspect_height = 16, 9
-        target_width = max(320, int(self.config.window_width))
-        target_height = max(180, int(round(target_width * aspect_height / aspect_width)))
+        target_aspect = float(aspect_width) / float(aspect_height)
+        current_size = tuple(int(value) for value in self.glfw.get_window_size(self.window))
+        get_framebuffer_size = getattr(self.glfw, "get_framebuffer_size", None)
+        framebuffer_size = current_size
+        if callable(get_framebuffer_size):
+            try:
+                framebuffer_size = tuple(
+                    int(value) for value in get_framebuffer_size(self.window)
+                )
+            except Exception:
+                framebuffer_size = current_size
+        framebuffer_matches = (
+            framebuffer_size[0] > 0
+            and framebuffer_size[1] > 0
+            and abs(framebuffer_size[0] / framebuffer_size[1] - target_aspect)
+            <= 1.0 / max(1, framebuffer_size[1])
+        )
         monitor = self.glfw.get_window_monitor(self.window)
         if not monitor:
             get_monitors = getattr(self.glfw, "get_monitors", None)
             monitors = get_monitors() if callable(get_monitors) else ()
             monitor = next((candidate for candidate in (monitors or ()) if candidate), None)
-
         work_area = None
         if monitor:
             get_work_area = getattr(self.glfw, "get_monitor_workarea", None)
@@ -3560,6 +3574,17 @@ class VulkanLocalViewer:
                     work_area = tuple(int(value) for value in get_work_area(monitor))
                 except Exception:
                     work_area = None
+        if framebuffer_matches:
+            self._matched_frame_size = frame_size
+            print(
+                "[VulkanLocalViewer] preview window matched 16:9 "
+                f"frame={frame_size[0]}x{frame_size[1]} "
+                f"framebuffer={framebuffer_size[0]}x{framebuffer_size[1]}",
+                flush=True,
+            )
+            return
+        target_width = max(320, int(self.config.window_width))
+        target_height = max(180, int(round(target_width / target_aspect)))
         if work_area is not None and len(work_area) >= 4:
             # Leave room for decorations/taskbar while retaining 16:9.
             max_width = max(320, work_area[2] - 32)
@@ -3571,20 +3596,53 @@ class VulkanLocalViewer:
         set_aspect_ratio = getattr(self.glfw, "set_window_aspect_ratio", None)
         if callable(set_aspect_ratio):
             set_aspect_ratio(self.window, aspect_width, aspect_height)
-        if current_size != (target_width, target_height):
+        desired_size = (target_width, target_height)
+        if (
+            framebuffer_size[0] > 0
+            and framebuffer_size[1] > 0
+            and current_size[1] > 0
+            and not framebuffer_matches
+        ):
+            # Decorations and fractional DPI scaling can leave the drawable a
+            # few pixels shorter than the requested 16:9 client area. Adjust
+            # the client height using the observed framebuffer scale so contain
+            # presentation does not introduce permanent side bars.
+            scale_y = float(framebuffer_size[1]) / float(current_size[1])
+            desired_framebuffer_height = max(
+                1, int(round(float(framebuffer_size[0]) / target_aspect))
+            )
+            desired_size = (
+                current_size[0],
+                max(180, int(round(desired_framebuffer_height / max(scale_y, 1e-6)))),
+            )
+        if current_size != desired_size:
             x, y = (int(value) for value in self.glfw.get_window_pos(self.window))
             if work_area is not None and len(work_area) >= 4:
                 work_x, work_y, work_width, work_height = work_area[:4]
-                x = max(work_x, min(x, work_x + work_width - target_width))
-                y = max(work_y, min(y, work_y + work_height - target_height))
-            self.glfw.set_window_size(self.window, target_width, target_height)
+                x = max(work_x, min(x, work_x + work_width - desired_size[0]))
+                y = max(work_y, min(y, work_y + work_height - desired_size[1]))
+            self.glfw.set_window_size(self.window, *desired_size)
             if work_area is not None and len(work_area) >= 4:
                 self.glfw.set_window_pos(self.window, x, y)
-            self._windowed_rect = (x, y, target_width, target_height)
+            self._windowed_rect = (x, y, *desired_size)
+            request_key = (frame_size, desired_size)
+            if getattr(self, "_frame_aspect_requested_for", None) != request_key:
+                self._frame_aspect_requested_for = request_key
+                print(
+                    "[VulkanLocalViewer] preview window set to 16:9 "
+                    f"frame={frame_size[0]}x{frame_size[1]} -> "
+                    f"{desired_size[0]}x{desired_size[1]} "
+                    f"framebuffer={framebuffer_size[0]}x{framebuffer_size[1]}",
+                    flush=True,
+                )
+            # Window-manager resize delivery can lag the request. Confirm the
+            # next client/framebuffer size before treating the frame as matched.
+            return
         self._matched_frame_size = frame_size
         print(
-            "[VulkanLocalViewer] preview window set to 16:9 "
-            f"frame={frame_size[0]}x{frame_size[1]} -> {target_width}x{target_height}",
+            "[VulkanLocalViewer] preview window matched 16:9 "
+            f"frame={frame_size[0]}x{frame_size[1]} "
+            f"framebuffer={framebuffer_size[0]}x{framebuffer_size[1]}",
             flush=True,
         )
 
@@ -3601,11 +3659,29 @@ class VulkanLocalViewer:
         except Exception:
             pass
 
+    def _window_is_iconified(self) -> bool:
+        """Return whether no desktop pixels can currently become visible."""
+        get_attrib = getattr(self.glfw, "get_window_attrib", None)
+        iconified = getattr(self.glfw, "ICONIFIED", None)
+        if not callable(get_attrib) or iconified is None or self.window is None:
+            return False
+        try:
+            return bool(get_attrib(self.window, iconified))
+        except Exception:
+            return False
+
     def present(self, frame: Any) -> bool:
         if self.window is None:
             raise RuntimeError("Vulkan local viewer has not been initialized")
         self.poll_events()
         provided_cuda = getattr(frame, "viewer_frame_cuda", None)
+        if self._window_is_iconified():
+            # Release an imported GPU slot without acquiring or rendering a
+            # swapchain image that no desktop pixels can display.
+            self._record_viewer_release(
+                frame, getattr(provided_cuda, "device", None)
+            )
+            return False
         strict_gpu_preview = provided_cuda is not None
         if provided_cuda is not None:
             ready_event = getattr(frame, "viewer_ready_event", None)
@@ -5060,6 +5136,21 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
         """Bound the VSync queue hand-off wait to roughly one refresh."""
         return min(0.05, max(0.004, 1.25 / _vsync_refresh_hz()))
 
+    def _preview_consumer_is_active() -> bool:
+        """Return whether the current desktop preview can accept GPU frames."""
+        candidate = viewer
+        if candidate is None or getattr(candidate, "window", None) is None:
+            return False
+        glfw = getattr(candidate, "glfw", None)
+        get_attrib = getattr(glfw, "get_window_attrib", None)
+        iconified = getattr(glfw, "ICONIFIED", None)
+        if not callable(get_attrib) or iconified is None:
+            return True
+        try:
+            return not bool(get_attrib(candidate.window, iconified))
+        except Exception:
+            return True
+
     def _initialize_main_viewer() -> None:
         nonlocal viewer
         if viewer is not None:
@@ -5216,6 +5307,10 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
             config.on_capture_windows_initialized()
 
         while not shutdown_event.is_set():
+            try:
+                runtime_q._d2s_preview_consumer_active = _preview_consumer_is_active()
+            except Exception:
+                pass
             wait_ready = getattr(viewer, "wait_for_present_ready", None)
             if not bool(getattr(runtime_q, "_d2s_ordered", False)) and callable(wait_ready):
                 # Waiting after dequeue makes the selected frame grow stale
