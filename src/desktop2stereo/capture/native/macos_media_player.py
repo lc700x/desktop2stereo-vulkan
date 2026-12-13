@@ -206,6 +206,8 @@ def _load_library():
         library.d2s_media_player_duration.restype = ctypes.c_double
         library.d2s_media_player_status.argtypes = [ctypes.c_void_p]
         library.d2s_media_player_status.restype = ctypes.c_int32
+        library.d2s_media_player_video_backend.argtypes = [ctypes.c_void_p]
+        library.d2s_media_player_video_backend.restype = ctypes.c_char_p
         library.d2s_media_player_last_error.argtypes = [ctypes.c_void_p]
         library.d2s_media_player_last_error.restype = ctypes.c_char_p
         library.d2s_media_player_destroy.argtypes = [ctypes.c_void_p]
@@ -220,13 +222,21 @@ class NativeMediaFrame:
     resource_kind = "avfoundation_cv_pixel_buffer"
     resource_format = "P010_10Bit"
 
-    def __init__(self, library, pixel_buffer: int, presentation_time: float, hdr: bool):
+    def __init__(
+        self,
+        library,
+        pixel_buffer: int,
+        presentation_time: float,
+        hdr: bool,
+        decode_backend: str,
+    ):
         self._library = library
         self._pixel_buffer = ctypes.c_void_p(pixel_buffer)
         self.pixel_buffer_pointer = int(pixel_buffer)
         self.presentation_time = float(presentation_time)
         self.callback_time = None
-        self.frame_status = "native_avplayer_output"
+        self.decode_backend = decode_backend
+        self.frame_status = decode_backend
         self.format = "P010_10Bit" if hdr else "BGRA8Unorm"
         self.resource_format = self.format
 
@@ -275,11 +285,18 @@ class MacOSMediaPlayer:
             raw_error = self._library.d2s_media_player_last_error(handle)
             message = raw_error.decode(errors="replace") if raw_error else "AVPlayer frame failed"
             raise RuntimeError(message)
+        raw_backend = self._library.d2s_media_player_video_backend(handle)
+        decode_backend = (
+            raw_backend.decode(errors="replace")
+            if raw_backend
+            else "avfoundation-unknown"
+        )
         return NativeMediaFrame(
             self._library,
             int(pixel_buffer.value),
             float(presentation_time.value),
             self.hdr,
+            decode_backend,
         )
 
     @property

@@ -11,6 +11,8 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 
 #import <dispatch/dispatch.h>
 
@@ -44,6 +46,9 @@ struct D2SMediaPlayer {
     os_unfair_lock decoder_lock;
     BOOL reader_eof;
     BOOL hdr;
+    BOOL direct_video_output;
+    BOOL direct_frame_seen;
+    double direct_started_at;
     BOOL has_last_frame_pts;
     double last_frame_pts;
     char error[512];
@@ -65,6 +70,19 @@ static void d2s_media_set_create_error(char *buffer, size_t capacity,
 static BOOL d2s_is_p010(OSType format) {
     return format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
            format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+}
+
+static BOOL d2s_media_uses_direct_output(D2SMediaPlayer *context) {
+    return context != NULL && context->direct_video_output && !context->hdr;
+}
+
+static void d2s_media_disable_video_track(D2SMediaPlayer *context) {
+    if (context == NULL || context->item == nil) return;
+    for (AVPlayerItemTrack *item_track in context->item.tracks) {
+        if ([item_track.assetTrack.mediaType isEqualToString:AVMediaTypeVideo]) {
+            item_track.enabled = NO;
+        }
+    }
 }
 
 static void d2s_media_reset_reader(D2SMediaPlayer *context) {
@@ -332,8 +350,16 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
             return NULL;
         }
         NSURL *url = [NSURL fileURLWithPath:path_string];
+        NSDictionary *pixel_buffer_attributes = hdr == 0
+            ? @{
+                (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+                (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+                (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+            }
+            : nil;
         AVPlayerItemVideoOutput *video_output =
-            [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:nil];
+            [[AVPlayerItemVideoOutput alloc]
+                initWithPixelBufferAttributes:pixel_buffer_attributes];
         if (video_output == nil) {
             d2s_media_set_create_error(error_buffer, error_capacity,
                                        @"AVPlayerItemVideoOutput creation failed");
@@ -373,6 +399,14 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
         }
 
         context->hdr = hdr != 0;
+        const char *direct_setting = getenv("D2S_MAC_MEDIA_DIRECT");
+        const BOOL direct_disabled =
+            direct_setting != NULL &&
+            (strcmp(direct_setting, "0") == 0 ||
+             strcasecmp(direct_setting, "false") == 0 ||
+             strcasecmp(direct_setting, "no") == 0 ||
+             strcasecmp(direct_setting, "off") == 0);
+        context->direct_video_output = hdr == 0 && !direct_disabled;
         context->asset = asset;
         context->video_output = video_output;
         context->output_delegate = [[D2SMediaOutputDelegate alloc] init];
@@ -381,10 +415,8 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
         [context->video_output setDelegate:context->output_delegate
                                       queue:context->output_queue];
         context->item = [AVPlayerItem playerItemWithAsset:asset];
-        for (AVPlayerItemTrack *item_track in context->item.tracks) {
-            if ([item_track.assetTrack.mediaType isEqualToString:AVMediaTypeVideo]) {
-                item_track.enabled = NO;
-            }
+        if (!context->direct_video_output) {
+            d2s_media_disable_video_track(context);
         }
         [context->item addOutput:context->video_output];
         [context->video_output requestNotificationOfMediaDataChangeWithAdvanceInterval:0.03];
@@ -393,7 +425,8 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
         context->player.allowsExternalPlayback = NO;
         context->player.muted = audio_enabled == 0;
         context->player.volume = audio_enabled == 0 ? 0.0f : 1.0f;
-        if (!d2s_media_start_reader(context, kCMTimeZero)) {
+        if (!context->direct_video_output &&
+            !d2s_media_start_reader(context, kCMTimeZero)) {
             d2s_media_set_create_error(
                 error_buffer,
                 error_capacity,
@@ -410,6 +443,7 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
             return NULL;
         }
         [context->player playImmediatelyAtRate:1.0f];
+        context->direct_started_at = CFAbsoluteTimeGetCurrent();
         return context;
     }
 }
@@ -421,16 +455,70 @@ int32_t d2s_media_player_copy_frame(void *handle, void **pixel_buffer,
         if (context == NULL || pixel_buffer == NULL || presentation_time == NULL) {
             return -1;
         }
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, true);
         *pixel_buffer = NULL;
         *presentation_time = 0.0;
         AVPlayerItemStatus status = context->item.status;
+        if (status == AVPlayerItemStatusUnknown) {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, true);
+            status = context->item.status;
+        }
         if (status == AVPlayerItemStatusFailed) {
             d2s_media_set_error(
                 context, context->item.error.localizedDescription ?: @"AVPlayerItem failed");
             return -1;
         }
         if (status != AVPlayerItemStatusReadyToPlay) return 0;
+        if (d2s_media_uses_direct_output(context)) {
+            CMTime host_time = CMClockGetTime(CMClockGetHostTimeClock());
+            double host_seconds = CMTimeGetSeconds(host_time);
+            CMTime item_time = [context->video_output itemTimeForHostTime:host_seconds];
+            if (!CMTIME_IS_NUMERIC(item_time)) item_time = context->player.currentTime;
+            if (!CMTIME_IS_NUMERIC(item_time)) return 0;
+
+            CMTime display_time = kCMTimeInvalid;
+            CVPixelBufferRef frame = [context->video_output
+                copyPixelBufferForItemTime:item_time
+                itemTimeForDisplay:&display_time];
+            if (frame != NULL) {
+                context->direct_frame_seen = YES;
+                OSType pixel_format = CVPixelBufferGetPixelFormatType(frame);
+                if (pixel_format != kCVPixelFormatType_32BGRA) {
+                    CVPixelBufferRelease(frame);
+                    d2s_media_disable_video_track(context);
+                    CMTime start_time = context->player.currentTime;
+                    if (!CMTIME_IS_NUMERIC(start_time)) start_time = kCMTimeZero;
+                    if (!d2s_media_start_reader(context, start_time)) return -1;
+                    context->direct_video_output = NO;
+                    context->direct_frame_seen = NO;
+                    context->has_last_frame_pts = NO;
+                    return 0;
+                }
+                if (!CMTIME_IS_NUMERIC(display_time)) display_time = item_time;
+                double pts = CMTimeGetSeconds(display_time);
+                if (context->has_last_frame_pts &&
+                    pts <= context->last_frame_pts + 1.0e-6) {
+                    CVPixelBufferRelease(frame);
+                    return 0;
+                }
+                context->has_last_frame_pts = YES;
+                context->last_frame_pts = pts;
+                *presentation_time = pts;
+                *pixel_buffer = frame;
+                return 1;
+            }
+            if (!context->direct_frame_seen && context->player.rate > 0.0f &&
+                CFAbsoluteTimeGetCurrent() - context->direct_started_at > 1.5) {
+                d2s_media_disable_video_track(context);
+                CMTime start_time = context->player.currentTime;
+                if (!CMTIME_IS_NUMERIC(start_time)) start_time = kCMTimeZero;
+                if (!d2s_media_start_reader(context, start_time)) return -1;
+                context->direct_video_output = NO;
+                context->direct_frame_seen = NO;
+                context->has_last_frame_pts = NO;
+            }
+            return 0;
+        }
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, true);
         if (context->reader_output != nil) {
             CMTime current_time = context->player.currentTime;
             if (!CMTIME_IS_NUMERIC(current_time)) return 0;
@@ -540,7 +628,12 @@ int32_t d2s_media_player_set_playing(void *handle, int32_t playing) {
     @autoreleasepool {
         D2SMediaPlayer *context = (D2SMediaPlayer *)handle;
         if (context == NULL || context->player == nil) return -1;
-        if (playing) [context->player playImmediatelyAtRate:1.0f];
+        if (playing) {
+            if (!context->direct_frame_seen) {
+                context->direct_started_at = CFAbsoluteTimeGetCurrent();
+            }
+            [context->player playImmediatelyAtRate:1.0f];
+        }
         else [context->player pause];
         return 0;
     }
@@ -553,7 +646,14 @@ int32_t d2s_media_player_seek(void *handle, double position) {
         [context->item cancelPendingSeeks];
         context->has_last_frame_pts = NO;
         CMTime target = CMTimeMakeWithSeconds(MAX(0.0, position), 600);
-        if (!d2s_media_start_reader(context, target)) return -1;
+        if (d2s_media_uses_direct_output(context)) {
+            context->direct_frame_seen = NO;
+            context->direct_started_at = CFAbsoluteTimeGetCurrent();
+            [context->video_output
+                requestNotificationOfMediaDataChangeWithAdvanceInterval:0.03];
+        } else if (!d2s_media_start_reader(context, target)) {
+            return -1;
+        }
         [context->player seekToTime:target
                     toleranceBefore:kCMTimeZero
                      toleranceAfter:kCMTimeZero];
@@ -589,6 +689,16 @@ int32_t d2s_media_player_status(void *handle) {
     D2SMediaPlayer *context = (D2SMediaPlayer *)handle;
     return context == NULL || context->item == nil
         ? -1 : (int32_t)context->item.status;
+}
+
+const char *d2s_media_player_video_backend(void *handle) {
+    D2SMediaPlayer *context = (D2SMediaPlayer *)handle;
+    if (d2s_media_uses_direct_output(context)) {
+        return "avfoundation-bgra-direct";
+    }
+    return context != NULL && context->hdr
+        ? "avfoundation-p010-iosurface"
+        : "avfoundation-bgra-reader";
 }
 
 const char *d2s_media_player_last_error(void *handle) {
