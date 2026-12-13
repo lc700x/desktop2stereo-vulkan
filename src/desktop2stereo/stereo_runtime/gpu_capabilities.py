@@ -41,6 +41,7 @@ class PrecisionCapability:
     reason: str
     source: ArchitectureSource
     classification: str = "Unavailable"
+    accuracy_percent: float | None = None
 
     @property
     def setting(self) -> PrecisionSetting:
@@ -410,6 +411,7 @@ def precision_capabilities(
                 validation.reason,
                 "runtime",
                 validation.classification,
+                validation.accuracy_percent,
             )
         elif validation.experimental_available and allow_experimental:
             capabilities[mode] = PrecisionCapability(
@@ -418,6 +420,7 @@ def precision_capabilities(
                 f"{validation.reason} Exposed as Experimental only.",
                 "runtime",
                 "Experimental",
+                validation.accuracy_percent,
             )
         else:
             capabilities[mode] = PrecisionCapability(
@@ -426,6 +429,7 @@ def precision_capabilities(
                 validation.reason,
                 "runtime",
                 validation.classification,
+                validation.accuracy_percent,
             )
     return tuple(capabilities[mode] for mode in PRECISION_DISPLAY_ORDER)
 

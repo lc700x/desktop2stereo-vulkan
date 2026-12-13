@@ -775,32 +775,61 @@ class GUIHandlerMixin:
         if dot is None:
             return
         capability = self._precision_capability_map.get(current)
+        performance_hint = self._precision_speed_hint(capability)
+        accuracy_hint = self._precision_accuracy_hint(capability)
+        runtime_detail = performance_hint + accuracy_hint
         if capability is not None and capability.available:
             if capability.classification == "Experimental":
-                dot.value = "🟡 Experimental"
+                dot.value = f"🟡 Experimental{runtime_detail}"
                 dot.tooltip = (
                     f"{current} is measured and quality-valid, but remains in testing "
                     "because it does not meet the strict production gate."
                 )
             elif capability.classification == "Recommended":
-                dot.value = "🟢 Recommended"
+                dot.value = f"🟢 Recommended{runtime_detail}"
                 dot.tooltip = (
                     f"{current} is recommended for this GPU, model, runtime, "
                     "and depth resolution."
                 )
             else:
-                dot.value = f"🟢 {capability.classification}"
+                dot.value = f"🟢 {capability.classification}{runtime_detail}"
                 dot.tooltip = (
                     f"{current} is available for this GPU, model, runtime, "
                     "and depth resolution."
                 )
             return
         if current in {"FP16", "FP32"} and current in (self.precision_dd.options or []):
-            dot.value = "🟢 Available"
+            dot.value = "🟢 Available · Baseline"
             dot.tooltip = f"{current} is available as a GPU baseline."
             return
         dot.value = "🔴 Disabled"
         dot.tooltip = f"{current or 'This precision'} is disabled for the current GPU/model/runtime."
+
+    @staticmethod
+    def _precision_speed_hint(capability):
+        reason = str(getattr(capability, "reason", "") or "")
+        match = re.search(
+            r"pass:\s+([0-9]+(?:\.[0-9]+)?)x|FPS ratio\s+([0-9]+(?:\.[0-9]+)?)",
+            reason,
+        )
+        if not match:
+            return ""
+        return f" · {float(match.group(1) or match.group(2)):.2f}x"
+
+    @staticmethod
+    def _precision_accuracy_hint(capability):
+        accuracy_percent = getattr(capability, "accuracy_percent", None)
+        if isinstance(accuracy_percent, (int, float)):
+            return f" · {max(0.0, min(100.0, float(accuracy_percent))):.2f}%"
+        reason = str(getattr(capability, "reason", "") or "")
+        match = re.search(
+            r"(?:NMAE|normalized MAE)\s+([0-9]+(?:\.[0-9]+)?)",
+            reason,
+        )
+        if not match:
+            return ""
+        accuracy = max(0.0, min(100.0, (1.0 - float(match.group(1))) * 100.0))
+        return f" · {accuracy:.2f}%"
 
     def _gpu_inference_allowed(self):
         label = self.device_dd.value or ""

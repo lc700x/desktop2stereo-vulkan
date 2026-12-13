@@ -64,6 +64,7 @@ class PrecisionValidation:
     reason: str
     classification: PrecisionClassification = "Unavailable"
     experimental_available: bool = False
+    accuracy_percent: float | None = None
 
 
 def _profile_path() -> Path:
@@ -311,11 +312,17 @@ def precision_validation(
         reason = f"{mode.upper()} production gate failed: " + "; ".join(failures) + "."
         if experimental_available:
             reason += " The measured quality-valid result remains available as Experimental."
+        accuracy_percent = (
+            max(0.0, min(100.0, (1.0 - normalized_mae) * 100.0))
+            if normalized_mae is not None
+            else None
+        )
         return PrecisionValidation(
             False,
             reason,
             "Unavailable",
             experimental_available,
+            accuracy_percent,
         )
 
     assert fps_ratio is not None
@@ -333,4 +340,5 @@ def precision_validation(
         ),
         classification,
         True,
+        max(0.0, min(100.0, (1.0 - normalized_mae) * 100.0)),
     )

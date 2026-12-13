@@ -97,27 +97,40 @@ def test_precision_refresh_is_deferred_until_after_startup():
 def test_precision_status_indicator_uses_available_testing_disabled_colors():
     source = inspect.getsource(GUIHandlerMixin._update_precision_status_indicator)
 
-    assert 'dot.value = "🟢 Recommended"' in source
-    assert 'dot.value = "🟡 Experimental"' in source
-    assert 'dot.value = "🔴 Disabled"' in source
-    assert 'capability.classification == "Experimental"' in source
+    assert "🟢 Recommended" in source
+    assert "🟡 Experimental" in source
+    assert "🔴 Disabled" in source
+    assert "capability.classification == \"Experimental\"" in source
+    assert "_precision_speed_hint" in source
 
 
 def test_precision_status_indicator_reacts_to_selected_capability():
     class FakeGui:
         _update_precision_status_indicator = GUIHandlerMixin._update_precision_status_indicator
+        _precision_backend_for_device = GUIHandlerMixin._precision_backend_for_device
+        _precision_speed_hint = staticmethod(GUIHandlerMixin._precision_speed_hint)
+        _precision_accuracy_hint = staticmethod(GUIHandlerMixin._precision_accuracy_hint)
 
         def __init__(self):
+            self.device_dd = SimpleNamespace(value="CUDA 0: NVIDIA GeForce RTX 5070 Ti")
             self.precision_status_dot = SimpleNamespace(value="", tooltip="")
             self.precision_dd = SimpleNamespace(options=["NVFP4", "FP16", "FP32"])
             self._precision_capability_map = {
-                "NVFP4": SimpleNamespace(available=True, classification="Experimental"),
-                "FP16": SimpleNamespace(available=True, classification="Recommended"),
+                "NVFP4": SimpleNamespace(
+                    available=True,
+                    classification="Experimental",
+                    reason="FPS ratio 0.60 is below 1.10x; normalized MAE 0.0500 exceeds 0.050",
+                ),
+                "FP16": SimpleNamespace(
+                    available=True,
+                    classification="Recommended",
+                    reason="FP16 is the default production precision.",
+                ),
             }
 
     gui = FakeGui()
     GUIHandlerMixin._update_precision_status_indicator(gui, "NVFP4")
-    assert gui.precision_status_dot.value == "🟡 Experimental"
+    assert gui.precision_status_dot.value == "🟡 Experimental · 0.60x · 95.00%"
 
     GUIHandlerMixin._update_precision_status_indicator(gui, "FP16")
     assert gui.precision_status_dot.value == "🟢 Recommended"
@@ -129,13 +142,21 @@ def test_precision_status_indicator_reacts_to_selected_capability():
 def test_precision_change_updates_status_dot_immediately():
     class FakeGui:
         _update_precision_status_indicator = GUIHandlerMixin._update_precision_status_indicator
+        _precision_backend_for_device = GUIHandlerMixin._precision_backend_for_device
+        _precision_speed_hint = staticmethod(GUIHandlerMixin._precision_speed_hint)
+        _precision_accuracy_hint = staticmethod(GUIHandlerMixin._precision_accuracy_hint)
 
         def __init__(self):
             self.precision_dd = SimpleNamespace(value="NVFP4")
-            self.device_dd = SimpleNamespace(value="")
+            self.device_dd = SimpleNamespace(value="CUDA 0: NVIDIA GeForce RTX 5070 Ti")
+            self.tensorrt_cb = SimpleNamespace(visible=False, disabled=False)
             self.precision_status_dot = SimpleNamespace(value="🟢 Recommended", tooltip="")
             self._precision_capability_map = {
-                "NVFP4": SimpleNamespace(available=True, classification="Experimental"),
+                "NVFP4": SimpleNamespace(
+                    available=True,
+                    classification="Experimental",
+                    reason="FPS ratio 0.60 is below 1.10x; normalized MAE 0.0500 exceeds 0.050",
+                ),
             }
             self.hot_param_updates = 0
 
@@ -148,5 +169,15 @@ def test_precision_change_updates_status_dot_immediately():
     gui = FakeGui()
     GUIHandlerMixin.on_precision_change(gui, None)
 
-    assert gui.precision_status_dot.value == "🟡 Experimental"
+    assert gui.precision_status_dot.value == "🟡 Experimental · 0.60x · 95.00%"
     assert gui.hot_param_updates == 1
+
+
+def test_precision_speed_hint_reads_pass_and_failure_reasons():
+    passed = SimpleNamespace(reason="FP8 recommended pass: 1.96x FP16 FPS, P95 1.02x, NMAE 0.0004")
+    failed = SimpleNamespace(reason="NVFP4 production gate failed: FPS ratio 0.60 is below 1.10x; normalized MAE 0.0500 exceeds 0.050")
+
+    assert GUIHandlerMixin._precision_speed_hint(passed) == " · 1.96x"
+    assert GUIHandlerMixin._precision_speed_hint(failed) == " · 0.60x"
+    assert GUIHandlerMixin._precision_accuracy_hint(passed) == " · 99.96%"
+    assert GUIHandlerMixin._precision_accuracy_hint(failed) == " · 95.00%"
