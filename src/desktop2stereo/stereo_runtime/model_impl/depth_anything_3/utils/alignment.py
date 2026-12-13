@@ -151,13 +151,10 @@ def set_sky_regions_to_max_depth(
     Returns:
         Tuple of (updated_depth, updated_depth_conf)
     """
-    depth = depth.clone()
-
-    # Set sky regions to max depth and high confidence
-    depth[~non_sky_mask] = max_depth
+    # Set sky regions to max depth and high confidence. Use torch.where so
+    # ONNX export and torch.compile preserve the same branchless semantics.
+    depth = torch.where(non_sky_mask, depth, max_depth)
     if depth_conf is not None:
-        depth_conf = depth_conf.clone()
-        depth_conf[~non_sky_mask] = 1.0
+        depth_conf = torch.where(non_sky_mask, depth_conf, torch.ones_like(depth_conf))
         return depth, depth_conf
-    else:
-        return depth, None
+    return depth, None

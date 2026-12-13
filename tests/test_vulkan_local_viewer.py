@@ -1665,6 +1665,25 @@ def test_depth_preview_uses_one_matched_depth_map_size_not_sbs() -> None:
     assert float(preview.max()) == 1.0
 
 
+def test_depth_preview_applies_result_display_gamma() -> None:
+    torch = __import__("torch")
+    depth = torch.tensor([[[[0.0, 0.25, 1.0]]]])
+    result = SimpleNamespace(
+        depth=depth,
+        output_eye_size=(3, 1),
+        debug_info={"depth_strength": 0.25},
+        display_gamma=0.5,
+    )
+
+    preview = depth_preview_frame(result)
+
+    assert preview[0].permute(1, 2, 0).tolist() == [[
+        [0.0, 0.0, 1.0],
+        [0.5, 0.0, 0.5],
+        [1.0, 0.0, 0.0],
+    ]]
+
+
 def test_depth_preview_maps_hot_reloaded_depth_strength_blue_to_red() -> None:
     torch = __import__("torch")
     depth = torch.tensor([[[[0.0, 0.5, 1.0]]]])

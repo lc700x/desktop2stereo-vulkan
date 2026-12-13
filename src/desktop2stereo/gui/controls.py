@@ -32,6 +32,8 @@ TRANSPARENT_CONTROL_STATES = {
 def _refresh_if_attached(*controls):
     """Refresh controls only when Flet has attached them to a page."""
     for control in controls:
+        if control is None:
+            continue
         try:
             control.update()
         except (RuntimeError, AssertionError):
@@ -371,6 +373,22 @@ class CompactDropdown(ft.Container):
         # surface and transparent Material overlay, without failing at startup.
         if _supports_parameter(ft.PopupMenuButton, "border_radius"):
             popup_kwargs["border_radius"] = self._CORNER_RADIUS
+        current = self.content if isinstance(getattr(self, "content", None), ft.PopupMenuButton) else None
+        if current is not None:
+            current.items = items
+            current.content = self._trigger_surface
+            current.menu_position = ft.PopupMenuPosition.UNDER
+            current.shape = rounded_shape
+            current.style = popup_kwargs["style"]
+            current.tooltip = ""
+            current.theme = ft.Theme(
+                hover_color=ft.Colors.TRANSPARENT,
+                splash_color=ft.Colors.TRANSPARENT,
+                highlight_color=ft.Colors.TRANSPARENT,
+                focus_color=ft.Colors.TRANSPARENT,
+            )
+            _refresh_if_attached(current)
+            return
         self.content = ft.PopupMenuButton(**popup_kwargs)
         self.content.theme = ft.Theme(
             hover_color=ft.Colors.TRANSPARENT,
@@ -412,4 +430,4 @@ class CompactDropdown(ft.Container):
     def options(self, opts):
         self._options = opts
         self._build_menu()
-        _refresh_if_attached(self)
+        _refresh_if_attached(getattr(self, "content", None), self)

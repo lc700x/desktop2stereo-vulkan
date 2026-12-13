@@ -3,10 +3,11 @@
 DISABLE_TRT_KEYWORDS = [
     "dpt-hybrid-midas",
     "depthpro-large",
-    "da3-giant",
-    "da3nested-giant",
-    "video-depth-anything",
 ]
+
+# TensorRT INT8 remains a fail-closed opt-in. Add a model keyword here only
+# after its graph-level quantization scope fails the D2S depth quality gate.
+DISABLE_TRT_INT8_KEYWORDS: list[str] = []
 
 TRT_FIX_KEYWORDS = [
     "depth-anything/DA3-SMALL",

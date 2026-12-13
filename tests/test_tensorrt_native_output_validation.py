@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import torch
-from stereo_runtime.depth_provider import DepthProfileResult
+from stereo_runtime.depth_provider import DepthProfileResult, DepthProviderInfo
 from stereo_runtime.providers.nvidia.tensorrt_native import (
     NativeTensorRtDepthProvider,
     _parse_tensorrt_onnx,
@@ -73,10 +75,51 @@ def test_tensorrt_stabilizes_fp16_residual_for_large_depthpro2_models():
     assert _tensorrt_needs_fp16_residual_stabilization("lc700x/DepthPro2", "DepthPro2-B") is False
 
 
-def test_tensorrt_stabilizes_attention_for_moge3_g():
+def test_tensorrt_stabilizes_attention_for_moge_family():
     assert _tensorrt_needs_attention_stabilization("Ruicheng/moge-3-vitg", "MoGe3-G") is True
-    assert _tensorrt_needs_attention_stabilization("Ruicheng/moge-3-vitl", "MoGe3-L") is False
+    assert _tensorrt_needs_attention_stabilization("Ruicheng/moge-3-vitl", "MoGe3-L") is True
+    assert _tensorrt_needs_attention_stabilization("lc700x/Infinidepth-Large", "InfiniDepth-Large") is True
     assert _tensorrt_needs_attention_stabilization("lc700x/DepthPro2", "DepthPro2-H") is False
+
+
+def test_native_tensorrt_safe_fallback_switches_to_fp32(monkeypatch, tmp_path):
+    import stereo_runtime.providers.nvidia.tensorrt_native as tensorrt_module
+
+    onnx_path = tmp_path / "model_fp16.onnx"
+    engine_path = tmp_path / "model_fp16.trt"
+    onnx_path.write_bytes(b"onnx")
+    engine_path.write_bytes(b"fp16")
+    provider = object.__new__(NativeTensorRtDepthProvider)
+    provider.onnx_path = onnx_path
+    provider.engine_path = engine_path
+    provider.precision = "fp16"
+    provider._safe_fp32_engine_attempted = False
+    provider._engine = object()
+    provider._cuda_graph_prepared = True
+    provider.info = DepthProviderInfo(
+        provider="tensorrt.Runtime",
+        model_name="MoGe3-L",
+        model_id="Ruicheng/moge-3-vitl",
+        depth_resolution=518,
+        cache_dir=str(tmp_path),
+        runtime="tensorrt-native-fp16",
+    )
+    builds = []
+
+    def fake_build(source, target, *, precision, force, workspace_gb):
+        builds.append((source, target, precision, force, workspace_gb))
+        Path(target).write_bytes(b"fp32")
+        return Path(target)
+
+    monkeypatch.setattr(tensorrt_module, "build_native_tensorrt_engine", fake_build)
+
+    assert provider._activate_safe_fp32_engine("no finite values") is True
+    assert provider.precision == "fp32"
+    assert provider.engine_path.name == "model_fp16_fp32safe.trt"
+    assert provider.info.runtime == "tensorrt-native-fp32-safe"
+    assert provider.info.executed_precision == "fp32"
+    assert "GPU FP32/TF32 engine" in provider.info.fallback_reason
+    assert builds[0][2] == "fp32"
 
 
 def test_native_tensorrt_rejects_invalid_fp16_output(monkeypatch):

@@ -1640,6 +1640,12 @@ class GUIProcessMixin:
     # ── save & run ──
 
     def _validate_config_before_run(self):
+        gpu_check = getattr(self, "_gpu_inference_allowed", None)
+        if callable(gpu_check) and not gpu_check():
+            return False, UI_MESSAGES[self.locale].get(
+                "GPU-only depth inference requires a GPU compute device",
+                "GPU-only depth inference requires a GPU compute device",
+            )
         monitor_count = self._get_monitor_count()
         input_monitor_index = self.monitor_label_to_index.get(self.monitor_dd.value)
         output_monitor_index = self.monitor_label_to_index.get(

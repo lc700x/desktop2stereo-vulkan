@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -275,6 +275,67 @@ def _load_da3_checkpoint(model, model_path, torch) -> None:
 
 
 @contextmanager
+def _deterministic_randperm_for_export():
+    """Replace unsupported random/quantile ops during nested-model export.
+
+    PyTorch's ONNX exporter has no aten::randperm, aten::randint, or
+    aten::quantile lowering. Nested DA3 uses these for deterministic sampling
+    and depth/sky alignment. Export-time replacements use ordered samples and
+    min/mean/max quantile approximations; original torch functions are restored
+    immediately after export.
+    """
+
+    original_randperm = torch.randperm
+    original_randint = torch.randint
+    original_quantile = torch.quantile
+
+    def deterministic_randperm(n, *args, **kwargs):
+        kwargs.pop("generator", None)
+        kwargs.pop("out", None)
+        return torch.arange(n, *args, **kwargs)
+
+    def deterministic_randint(*args, **kwargs):
+        size = kwargs.get("size")
+        if size is None:
+            if len(args) >= 3:
+                size = args[2]
+            elif len(args) >= 2 and isinstance(args[1], (tuple, list, torch.Size)):
+                size = args[1]
+        if size is None:
+            count = 1
+        elif isinstance(size, int):
+            count = size
+        else:
+            count = 1
+            for dim in size:
+                count *= int(dim)
+        dtype = kwargs.get("dtype", torch.long)
+        device = kwargs.get("device")
+        return torch.arange(count, dtype=dtype, device=device)
+
+    def deterministic_quantile(input_tensor, q, *args, **kwargs):
+        kwargs.pop("interpolation", None)
+        dim = kwargs.get("dim")
+        keepdim = bool(kwargs.get("keepdim", False))
+        q_value = float(q.detach().item() if hasattr(q, "detach") else q)
+        if q_value >= 0.9:
+            return torch.amax(input_tensor, dim=dim, keepdim=keepdim)
+        if q_value <= 0.1:
+            return torch.amin(input_tensor, dim=dim, keepdim=keepdim)
+        return torch.mean(input_tensor, dim=dim, keepdim=keepdim)
+
+    torch.randperm = deterministic_randperm
+    torch.randint = deterministic_randint
+    torch.quantile = deterministic_quantile
+    try:
+        yield
+    finally:
+        torch.randperm = original_randperm
+        torch.randint = original_randint
+        torch.quantile = original_quantile
+
+
+@contextmanager
 def _quiet_onnx_export_warnings():
     import torch
 
@@ -444,6 +505,8 @@ def load_model_for_dtype(
         model = DepthAnything3(model_name=_da3_preset(model_id))
         _load_da3_checkpoint(model, model_path, torch)
         model = model.to(device=device, dtype=dtype).eval()
+        if "nested" in str(model_id).casefold():
+            model._d2s_nested_export_simple = True
         return DepthOnnxExportWrapper(model).eval()
 
     if _is_video_depth_anything_model(model_id):
@@ -582,7 +645,17 @@ def export_depth_model_onnx(
         f"Exporting ONNX: {output_path.name}. This may take a while; "
         "see the progress bar above."
     )
-    with activity_progress(f"Exporting ONNX: {output_path.name}"), torch.no_grad(), _quiet_onnx_export_warnings():
+    nested_export_context = (
+        _deterministic_randperm_for_export()
+        if "nested" in model_id.casefold()
+        else nullcontext()
+    )
+    with (
+        activity_progress(f"Exporting ONNX: {output_path.name}"),
+        torch.no_grad(),
+        _quiet_onnx_export_warnings(),
+        nested_export_context,
+    ):
         torch.onnx.export(
             model,
             dummy_input,

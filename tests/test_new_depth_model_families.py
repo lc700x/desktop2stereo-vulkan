@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 import torch
 from gui.config import (
     FAMILY_SIZE_TO_MODEL,
@@ -9,9 +10,42 @@ from gui.config import (
 )
 from stereo_runtime.depth_provider import AutoDepthProvider, DepthProfileResult, DepthProviderConfig
 from stereo_runtime.model_artifacts import _model_cache_is_complete, artifact_paths_for_model
-from stereo_runtime.model_impl.custom_models import _flashdepth_config, _moge_point_map_to_depth
+from stereo_runtime.model_impl.custom_models import (
+    _convert_inference_parameters_to_buffers,
+    _flashdepth_config,
+    _moge_point_map_to_depth,
+)
 from stereo_runtime.model_registry import ModelRegistry
-from stereo_runtime.new_model_providers import create_family_provider
+from stereo_runtime.new_model_providers import _torch_compile_kwargs, create_family_provider
+
+
+def test_rocm_flashdepth_compile_disables_cudagraphs(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", "7.16.26332")
+
+    assert _torch_compile_kwargs("flashdepth") == {
+        "mode": "max-autotune-no-cudagraphs"
+    }
+    assert _torch_compile_kwargs("moge-3") == {}
+
+
+def test_non_rocm_flashdepth_compile_keeps_default_backend(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None)
+
+    assert _torch_compile_kwargs("flashdepth") == {}
+
+
+
+def test_moge_inference_parameters_become_state_dict_buffers():
+    module = torch.nn.Linear(2, 3)
+    expected_state = {name: value.detach().clone() for name, value in module.state_dict().items()}
+
+    _convert_inference_parameters_to_buffers(module)
+
+    assert list(module.parameters()) == []
+    assert set(module.buffers()) == {module.weight, module.bias}
+    assert set(module.state_dict()) == set(expected_state)
+    for name, value in module.state_dict().items():
+        assert torch.equal(value, expected_state[name])
 
 
 def test_gui_parser_uses_canonical_model_size_words():
@@ -102,6 +136,34 @@ def test_flashdepth_cache_resolves_nested_snapshot(tmp_path: Path):
     (nested / "iter_14001.pth").write_bytes(b"weights")
 
     assert _model_cache_is_complete(spec, spec.model_dir(tmp_path)) is True
+
+
+def test_torch_compile_family_provider_rejects_cpu_execution():
+    with pytest.raises(RuntimeError, match="requires a GPU device"):
+        create_family_provider(
+            family="flashdepth",
+            model_id="Eyeline-Labs/FlashDepth",
+            model_name="FlashDepth-S",
+            device="cpu",
+            cache_dir="models",
+            use_torch_compile=True,
+        )
+
+
+def test_family_provider_records_compile_fallback_reason():
+    provider = create_family_provider(
+        family="flashdepth",
+        model_id="Eyeline-Labs/FlashDepth",
+        model_name="FlashDepth-S",
+        device="cuda",
+        cache_dir="models",
+        use_torch_compile=True,
+    )
+
+    provider._disable_compiled_path("torch.compile quality mismatch; using GPU eager")
+
+    assert provider.use_torch_compile is False
+    assert "torch.compile quality mismatch" in provider.info.fallback_reason
 
 
 def test_family_provider_reports_compat_profile_and_zero_copy():

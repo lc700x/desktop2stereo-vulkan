@@ -17,6 +17,9 @@ from utils.runtime_exports import RuntimeExports
         ("FP8", "fp8"),
         ("fp8e4m3", "fp8"),
         ("Int8", "int8"),
+        ("NVFP4", "nvfp4"),
+        ("MXFP4", "mxfp4"),
+        ("INT4", "int4"),
         ("float32", "fp32"),
         ("qint8", "int8"),
     ],
@@ -37,6 +40,9 @@ def test_precision_migrates_legacy_fp16_flag():
 def test_precision_round_trips_display_value():
     assert precision_setting("fp8") == "FP8"
     assert precision_setting("int8") == "INT8"
+    assert precision_setting("nvfp4") == "NVFP4"
+    assert precision_setting("mxfp4") == "MXFP4"
+    assert precision_setting("int4") == "INT4"
 
 
 def test_runtime_exports_publishes_precision():

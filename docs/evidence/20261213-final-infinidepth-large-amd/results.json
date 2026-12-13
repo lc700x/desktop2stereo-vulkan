@@ -1,0 +1,194 @@
+[
+  {
+    "platform": "amd",
+    "model": "InfiniDepth-Large",
+    "model_id": "lc700x/InfiniDepth-Large",
+    "family": "infinidepth",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      288,
+      512
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 522.6198999998815,
+      "timings": {
+        "count": 3,
+        "mean_ms": 46.31863333330936,
+        "median_ms": 46.35829999961061,
+        "p95_ms": 46.83920000024955,
+        "fps": 21.589583457784467
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "InfiniDepth-Large",
+        "model_id": "lc700x/InfiniDepth-Large",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--lc700x--InfiniDepth-Large\\model_fp16_288x512.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "raw_disparity",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "full-fidelity",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.14882491528987885
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "InfiniDepth-Large",
+        "model_id": "lc700x/InfiniDepth-Large",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.InfiniDepthOnnxExportWrapper",
+        "input_shape": [
+          288,
+          512
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 12487.770100000034,
+        "timings": {
+          "count": 3,
+          "mean_ms": 145.3221000000061,
+          "median_ms": 145.33849999997983,
+          "p95_ms": 146.09640000026047,
+          "fps": 6.881265822610312
+        },
+        "raw_shape": [
+          1,
+          288,
+          512
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.14915946125984192
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 69708.07990000003,
+        "timings": {
+          "count": 3,
+          "mean_ms": 49.90509999985685,
+          "median_ms": 49.50669999971069,
+          "p95_ms": 51.09230000016396,
+          "fps": 20.038032185144772
+        },
+        "raw_shape": [
+          1,
+          288,
+          512
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.1491893082857132
+        },
+        "provider": {
+          "model_name": "InfiniDepth-Large",
+          "model_id": "lc700x/InfiniDepth-Large",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.InfiniDepthOnnxExportWrapper",
+          "input_shape": [
+            288,
+            512
+          ]
+        },
+        "compile_wall_ms": 69909.22619999992
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.003697514533996582,
+        "mean_abs_diff": 0.0003383979492355138,
+        "cosine": 0.9999986290931702
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0037084221839904785,
+        "mean_abs_diff": 0.000367841130355373,
+        "cosine": 0.9999983906745911
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.001926921308040619,
+        "mean_abs_diff": 3.9312293665716425e-05,
+        "cosine": 0.9999999403953552
+      }
+    },
+    "shape_consistent": true
+  }
+]

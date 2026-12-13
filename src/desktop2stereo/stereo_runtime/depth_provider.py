@@ -19,7 +19,7 @@ from .model_registry import (
     resolve_output_semantics,
 )
 from .output import ensure_bchw, ensure_b1hw
-from .precision import PrecisionMode
+from .precision import PrecisionMode, QUANTIZED_PRECISIONS
 from .progress import DownloadProgress, progress_write, status_write
 from utils.network import huggingface_endpoint_candidates
 
@@ -90,6 +90,10 @@ class DepthProviderInfo:
     coreml_compute_plan: dict[str, Any] | None = None
     coreml_artifact_path: str | None = None
     temporal_history_weight: float = 0.0
+    requested_precision: PrecisionMode | None = None
+    executed_precision: PrecisionMode | None = None
+    gpu_only: bool = False
+    cpu_fallback_rejected: bool = False
 
     def __post_init__(self) -> None:
         if self.raw_output_semantics is None:
@@ -130,10 +134,24 @@ class DepthProfileResult:
     host_readback_bytes: int = 0
     depth_valid: bool = True
     invalid_reason: str | None = None
+    display_gamma: float = 1.0
 
     @property
     def total_ms(self) -> float:
         return self.preprocess_ms + self.model_ms + self.postprocess_ms
+
+    def __post_init__(self) -> None:
+        # The preview is intentionally more readable than the physical DIBR
+        # response. DA3 Z-depth and FlashDepth concentrate useful geometry in
+        # a narrow dark band after inverse-depth normalization, so their debug
+        # previews use a display-only gamma. Quantized quality comparisons still
+        # use the untouched linear response tensors.
+        if self.display_gamma == 1.0:
+            profile = (self.model_profile or "").casefold()
+            if "spatial-temporal-off" in profile:
+                object.__setattr__(self, "display_gamma", 0.35)
+            elif self.raw_output_semantics in {"relative_z_depth", "metric_z_depth"}:
+                object.__setattr__(self, "display_gamma", 0.4)
 
     def to_report(self) -> dict[str, Any]:
         return {
@@ -153,6 +171,7 @@ class DepthProfileResult:
             "invalid_reason": self.invalid_reason,
             "raw_output_semantics": self.raw_output_semantics,
             "dibr_output_semantics": self.dibr_output_semantics,
+            "display_gamma": float(self.display_gamma),
         }
 
 
@@ -164,6 +183,7 @@ class DepthProviderConfig:
     depth_resolution: int = DISTILL_ANY_DEPTH_BASE_RESOLUTION
     patch_size: int = DISTILL_ANY_DEPTH_PATCH_SIZE
     device: str | torch.device = "cuda"
+    gpu_only: bool = False
     cache_dir: str | Path | None = None
     onnx_path: str | Path | None = None
     onnx_dtype: str = "auto"
@@ -324,10 +344,47 @@ def _convert_depth_output_to_dibr_response(
 
 
 def _postprocess_model_depth(depth: torch.Tensor, model_id: str) -> torch.Tensor:
+    raw = ensure_b1hw(depth).float()
+    finite_values = raw[torch.isfinite(raw)]
+    if finite_values.numel() == 0:
+        raise RuntimeError(f"invalid raw depth for {model_id}: no finite values")
+    finite_range = float(finite_values.amax() - finite_values.amin())
+    if finite_range <= 1e-8:
+        raise RuntimeError(
+            f"invalid raw depth for {model_id}: constant finite output (range={finite_range:.3e})"
+        )
     output_semantics = _model_output_semantics(model_id)
-    return _normalize_depth_canonical(
-        _convert_depth_output_to_dibr_response(depth, output_semantics)
+    normalized = _normalize_depth_canonical(
+        _convert_depth_output_to_dibr_response(raw, output_semantics)
     )
+    if not bool(torch.isfinite(normalized).all()) or int((normalized == 0).sum()) != 0:
+        raise RuntimeError(f"invalid normalized depth for {model_id}: non-finite or zero values")
+    normalized_range = float(normalized.amax() - normalized.amin())
+    if normalized_range <= 1e-6:
+        raise RuntimeError(
+            f"invalid normalized depth for {model_id}: constant output (range={normalized_range:.3e})"
+        )
+    return normalized
+
+
+def _depth_outputs_match(
+    eager_output: Any,
+    compiled_output: Any,
+    model_id: str,
+    *,
+    min_cosine: float = 0.99,
+    max_mean_abs_diff: float = 0.05,
+) -> tuple[bool, float, float]:
+    eager_depth = _postprocess_model_depth(_extract_depth_output(eager_output), model_id)
+    compiled_depth = _postprocess_model_depth(_extract_depth_output(compiled_output), model_id)
+    eager_flat = eager_depth.detach().float().flatten()
+    compiled_flat = compiled_depth.detach().float().flatten()
+    mean_abs_diff = float((eager_flat - compiled_flat).abs().mean())
+    eager_centered = eager_flat - eager_flat.mean()
+    compiled_centered = compiled_flat - compiled_flat.mean()
+    denom = eager_centered.square().sum().sqrt() * compiled_centered.square().sum().sqrt()
+    cosine = float((eager_centered * compiled_centered).sum() / denom.clamp_min(1e-12))
+    return cosine >= min_cosine and mean_abs_diff <= max_mean_abs_diff, cosine, mean_abs_diff
 
 
 def _is_infinidepth_model(model_id: str) -> bool:
@@ -671,6 +728,7 @@ class DistillAnyDepthBase518:
         dtype: torch.dtype | None = None,
         local_files_only: bool = False,
         force_download: bool = False,
+        use_torch_compile: bool = False,
         depth_upsample: DepthUpsampleMode = "bilinear",
         depth_upsample_edge_strength: float = 0.35,
     ) -> None:
@@ -679,6 +737,8 @@ class DistillAnyDepthBase518:
         self.dtype = dtype or (torch.float16 if self.device.type == "cuda" else torch.float32)
         self.local_files_only = bool(local_files_only)
         self.force_download = bool(force_download)
+        self.use_torch_compile = bool(use_torch_compile)
+        self._compiled_runner = None
         self.depth_upsample = depth_upsample
         self.depth_upsample_edge_strength = float(depth_upsample_edge_strength)
         self.info = DepthProviderInfo(
@@ -831,6 +891,7 @@ class GenericAutoDepthProvider:
         patch_size: int | None = DISTILL_ANY_DEPTH_PATCH_SIZE,
         local_files_only: bool = False,
         force_download: bool = False,
+        use_torch_compile: bool = False,
         depth_upsample: DepthUpsampleMode = "bilinear",
         depth_upsample_edge_strength: float = 0.35,
     ) -> None:
@@ -843,6 +904,8 @@ class GenericAutoDepthProvider:
         self.patch_size = patch_size
         self.local_files_only = bool(local_files_only)
         self.force_download = bool(force_download)
+        self.use_torch_compile = bool(use_torch_compile)
+        self._compiled_runner = None
         self.depth_upsample = depth_upsample
         self.depth_upsample_edge_strength = float(depth_upsample_edge_strength)
         self.info = DepthProviderInfo(
@@ -904,10 +967,40 @@ class GenericAutoDepthProvider:
         self._model = model.to(self.device).eval()
         return self._model
 
-    def _run_depth_model(self, tensor):
+    def _run_depth_model_eager(self, tensor):
         use_autocast = self.device.type == "cuda" and self.dtype == torch.float16
         with torch.inference_mode(), torch.autocast(device_type=self.device.type, enabled=use_autocast):
             return self.load()(pixel_values=tensor)
+
+    def _run_depth_model(self, tensor):
+        if not self.use_torch_compile:
+            return self._run_depth_model_eager(tensor)
+        if self._compiled_runner is None:
+            self._compiled_runner = torch.compile(
+                self._run_depth_model_eager,
+                dynamic=False,
+                fullgraph=False,
+            )
+        if not self._compiled_validated:
+            eager_output = self._run_depth_model_eager(tensor)
+            compiled_output = self._compiled_runner(tensor)
+            matches, cosine, mean_abs_diff = _depth_outputs_match(
+                eager_output,
+                compiled_output,
+                self.model_name,
+            )
+            if not matches:
+                reason = (
+                    "torch.compile quality mismatch "
+                    f"cosine={cosine:.6f} mean_abs_diff={mean_abs_diff:.6f}; using GPU eager"
+                )
+                print(f"[DepthBackend] {self.model_name}: {reason}", flush=True)
+                self.use_torch_compile = False
+                self._compiled_runner = None
+                return eager_output
+            self._compiled_validated = True
+            return compiled_output
+        return self._compiled_runner(tensor)
 
     def predict(self, rgb: torch.Tensor) -> torch.Tensor:
         return self.predict_profile(rgb).depth
@@ -1344,6 +1437,7 @@ class AutoDepthProvider:
             "cache_dir": cfg.cache_dir,
             "local_files_only": cfg.local_files_only,
             "force_download": cfg.force_download,
+            "use_torch_compile": cfg.use_torch_compile,
             "depth_upsample": cfg.depth_upsample,
             "depth_upsample_edge_strength": cfg.depth_upsample_edge_strength,
         }
@@ -1415,6 +1509,8 @@ class AutoDepthProvider:
             return self._factories
         cfg = self.config
         device_type = self._device_type()
+        if cfg.gpu_only and device_type == "cpu":
+            raise RuntimeError("GPU-only depth inference rejected CPU device selection")
         factories: list[tuple[str, Callable[[], Any]]] = []
         if device_type == "cuda" and not getattr(torch.version, "hip", None):
             from .providers.nvidia.tensorrt_native import NativeTensorRtDepthProvider
@@ -1566,7 +1662,7 @@ class AutoDepthProvider:
                     ),
                 ))
         if device_type == "cpu" or not _is_native_family_model(cfg.model_name or cfg.model_id):
-            if device_type == "cpu" or cfg.allow_pytorch_fallback:
+            if not cfg.gpu_only and (device_type == "cpu" or cfg.allow_pytorch_fallback):
                 factories.append(("CPU", lambda: self._torch_provider("cpu")))
         self._factories = factories
         return factories
@@ -1749,7 +1845,7 @@ class PrecisionFallbackProvider:
 
     def load(self):
         active_precision = self._primary_precision
-        if active_precision in {"int8", "fp8"}:
+        if active_precision in QUANTIZED_PRECISIONS:
             from .depth_quantization import load_validation_sidecar
 
             artifact_path = getattr(self._active, "engine_path", None) or getattr(
@@ -1775,7 +1871,7 @@ class PrecisionFallbackProvider:
     def predict_profile(self, rgb: torch.Tensor) -> DepthProfileResult:
         active_precision = self._primary_precision
         needs_self_validation = (
-            active_precision in {"int8", "fp8"}
+            active_precision in QUANTIZED_PRECISIONS
             and self._fallback_reason is None
             and not self._validation_trusted
             and not self._self_validation_attempted
@@ -1792,29 +1888,46 @@ class PrecisionFallbackProvider:
             self._activate_fallback(exc)
             return getattr(self._active, "predict_profile")(rgb)
 
+        fallback = None
+        fallback_result = None
         try:
             fallback = self._fallback_factory()
             fallback_result = fallback.predict_profile(rgb)
-            from .depth_quantization import compare_depth_maps, depth_image_stats
+            from .depth_quantization import compare_depth_maps, depth_image_stats, detail_noise_limit
 
             primary_stats = depth_image_stats(primary_result.depth)
             fallback_stats = depth_image_stats(fallback_result.depth)
-            comparison = compare_depth_maps(fallback_result.depth, primary_result.depth)
+            comparison = compare_depth_maps(
+                fallback_result.depth,
+                primary_result.depth,
+                max_detail_noise_ratio=detail_noise_limit(active_precision),
+            )
             valid = (
                 fallback_stats.finite
                 and fallback_stats.zero_count == 0
                 and primary_stats.finite
                 and primary_stats.zero_count == 0
-                and comparison.quality_pass
+                and comparison.production_quality_pass
             )
-        except Exception:
-            return primary_result
+        except Exception as exc:
+            reason = (
+                f"{str(active_precision).upper()} self-validation could not complete safely: "
+                f"{type(exc).__name__}: {exc}"
+            )
+            if fallback is None:
+                raise RuntimeError(reason) from exc
+            self._install_fallback(fallback, reason)
+            if fallback_result is not None:
+                return fallback_result
+            return fallback.predict_profile(rgb)
 
         if not valid:
             reason = (
                 f"{str(active_precision).upper()} self-validation failed: "
                 f"Spearman={comparison.spearman:.4f}, "
-                f"NMAE={comparison.normalized_mae:.4f}; "
+                f"NMAE={comparison.normalized_mae:.4f}, "
+                f"boundaryF1={comparison.boundary_f1:.4f}, "
+                f"noise={comparison.detail_noise_ratio:.4f}; "
                 f"falling back to {self._fallback_precision.upper()}"
             )
             self._install_fallback(fallback, reason)
@@ -1842,13 +1955,169 @@ class PrecisionFallbackProvider:
         return getattr(self._active, name)
 
 
+class GpuOnlyProvider:
+    """Reject CPU inference results while delegating to a GPU provider."""
+
+    def __init__(self, provider: Any, config: DepthProviderConfig) -> None:
+        self._provider = provider
+        self._config = config
+        self._requested_precision = config.precision
+        info = getattr(provider, "info", None)
+        if info is not None and hasattr(info, "requested_precision"):
+            try:
+                provider.info = replace(
+                    info,
+                    requested_precision=config.precision,
+                    executed_precision=_executed_precision(info, config.precision),
+                    gpu_only=True,
+                )
+            except (TypeError, AttributeError):
+                pass
+
+    @property
+    def info(self):
+        return getattr(self._provider, "info", None)
+
+    def load(self):
+        load = getattr(self._provider, "load", None)
+        return load() if callable(load) else None
+
+    def _validate_result(self, result: Any) -> Any:
+        depth = getattr(result, "depth", None)
+        device = getattr(depth, "device", None)
+        device_type = str(getattr(device, "type", "")).casefold()
+        if device_type == "cpu":
+            info = self.info
+            reason = "GPU-only inference rejected a CPU depth result"
+            if info is not None and hasattr(info, "cpu_fallback_rejected"):
+                try:
+                    self._provider.info = replace(
+                        info,
+                        gpu_only=True,
+                        cpu_fallback_rejected=True,
+                        fallback_reason=reason,
+                    )
+                except (TypeError, AttributeError):
+                    pass
+            raise RuntimeError(reason)
+        return result
+
+    def predict_profile(self, rgb: torch.Tensor) -> DepthProfileResult:
+        return self._validate_result(self._provider.predict_profile(rgb))
+
+    def predict(self, rgb: torch.Tensor) -> torch.Tensor:
+        return self.predict_profile(rgb).depth
+
+    def close(self) -> None:
+        close = getattr(self._provider, "close", None)
+        if callable(close):
+            close()
+
+    def __getattr__(self, name: str):
+        return getattr(self._provider, name)
+
+
+def _executed_precision(info: Any, requested: PrecisionMode) -> PrecisionMode:
+    runtime = str(getattr(info, "runtime", "") or "").casefold()
+    for mode in ("nvfp4", "mxfp4", "int4", "fp8", "int8", "fp16", "fp32"):
+        if mode in runtime:
+            return mode
+    return requested
+
+
+_PRECISION_FALLBACK_CANDIDATES: dict[PrecisionMode, tuple[PrecisionMode, ...]] = {
+    "int4": ("int8", "fp8", "fp16"),
+    "nvfp4": ("fp8", "fp16"),
+    "int8": ("fp8", "fp16"),
+    "fp8": ("fp16",),
+}
+
+
+def _precision_capability_backend(cfg: DepthProviderConfig) -> str:
+    backend = str(cfg.backend).casefold()
+    if cfg.prefer_native_tensorrt or backend in {
+        "tensorrt_native",
+        "native_tensorrt",
+        "tensorrt_native_graph",
+    }:
+        return "tensorrt_native"
+    if backend in {"migraphx_rocm", "rocm_migraphx", "migraphx"}:
+        return "migraphx_rocm"
+    return backend
+
+
+def _precision_fallback_ladder(
+    cfg: DepthProviderConfig,
+    device: torch.device,
+) -> tuple[PrecisionMode, ...]:
+    """Return only lower precision levels supported by hardware and runtime."""
+
+    candidates = _PRECISION_FALLBACK_CANDIDATES.get(cfg.precision, ())
+    if not candidates:
+        return ()
+
+    hardware: set[PrecisionMode] = set(candidates)
+    available: set[PrecisionMode] = set(candidates)
+    is_gpu = True
+    try:
+        from .gpu_capabilities import detect_gpu_profile, precision_capabilities
+
+        profile = detect_gpu_profile(device)
+        hardware = set(profile.hardware_precisions)
+        available = set(hardware)
+        is_gpu = profile.vendor != "cpu"
+        if is_gpu:
+            capabilities = precision_capabilities(
+                profile,
+                backend=_precision_capability_backend(cfg),
+                model_name=cfg.model_name,
+                long_edge=cfg.depth_resolution,
+            )
+            available = {capability.mode for capability in capabilities if capability.available}
+    except Exception as exc:  # noqa: BLE001 - capability probing must fail closed to FP16
+        print(
+            f"[DepthBackend] precision capability probe failed; using FP16 fallback: "
+            f"{type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        return ("fp16",) if "fp16" in candidates else ()
+
+    ladder = tuple(
+        mode
+        for mode in candidates
+        if mode == "fp16" or (mode in hardware and mode in available)
+    )
+    if "fp16" in candidates and "fp16" not in ladder and is_gpu:
+        ladder += ("fp16",)
+    return ladder
+
+
+def _wrap_gpu_only(provider: Any, cfg: DepthProviderConfig) -> Any:
+    return GpuOnlyProvider(provider, cfg) if cfg.gpu_only else provider
+
+
+def _preferred_fallback_precision(
+    cfg: DepthProviderConfig,
+    device: torch.device,
+) -> PrecisionMode:
+    """Return the next safe precision in the accelerated fallback ladder."""
+
+    if cfg.precision not in QUANTIZED_PRECISIONS:
+        return "fp16"
+    ladder = _precision_fallback_ladder(cfg, device)
+    return ladder[0] if ladder else "fp16"
+
+
 def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = None):
     cfg = config if isinstance(config, DepthProviderConfig) else DepthProviderConfig(**(config or {}))
     backend = cfg.backend
     device = torch.device(cfg.device)
 
+    if cfg.gpu_only and device.type == "cpu":
+        raise RuntimeError("GPU-only depth inference requires a GPU compute device; CPU fallback is disabled")
+
     if backend in {"auto", "automatic", "nvidia_auto"}:
-        return AutoDepthProvider(cfg)
+        return _wrap_gpu_only(AutoDepthProvider(cfg), cfg)
 
     if backend in {"migraphx_rocm", "rocm_migraphx", "migraphx"}:
         from .providers.amd import create_migraphx_rocm_provider
@@ -1866,7 +2135,7 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             force_rebuild=cfg.force_rebuild,
             local_files_only=cfg.local_files_only,
             force_download=cfg.force_download,
-            allow_pytorch_fallback=cfg.allow_pytorch_fallback,
+            allow_pytorch_fallback=cfg.allow_pytorch_fallback and not cfg.gpu_only,
             depth_resolution=cfg.depth_resolution,
             patch_size=cfg.patch_size,
             depth_upsample=cfg.depth_upsample,
@@ -1874,31 +2143,36 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             use_torch_compile=cfg.use_torch_compile,
         )
         provider.profile_sync = bool(cfg.profile_sync)
-        if cfg.precision in {"int8", "fp8"} and cfg.allow_precision_fallback:
+        if cfg.precision in QUANTIZED_PRECISIONS and cfg.allow_precision_fallback:
+            fallback_precision = _preferred_fallback_precision(cfg, device)
             fallback_cfg = replace(
                 cfg,
-                precision="fp16",
-                onnx_dtype="fp16",
+                precision=fallback_precision,
+                onnx_dtype="fp32" if fallback_precision == "fp8" else "fp16",
                 engine_path=None,
                 build_engine=True,
-                allow_precision_fallback=False,
+                allow_precision_fallback=True,
             )
-            return PrecisionFallbackProvider(
-                provider,
-                lambda: create_depth_provider(fallback_cfg),
-                primary_precision=cfg.precision,
-                fallback_precision="fp16",
+            return _wrap_gpu_only(
+                PrecisionFallbackProvider(
+                    provider,
+                    lambda: create_depth_provider(fallback_cfg),
+                    primary_precision=cfg.precision,
+                    fallback_precision=fallback_precision,
+                ),
+                cfg,
             )
-        return provider
+        return _wrap_gpu_only(provider, cfg)
 
     if backend in {"pytorch_rocm", "rocm", "amd_rocm"}:
         if _is_zipdepth_model(cfg.model_id):
-            return _zipdepth_provider_for_config(cfg, device)
+            return _wrap_gpu_only(_zipdepth_provider_for_config(cfg, device), cfg)
         if _is_native_family_model(cfg.model_name or cfg.model_id):
-            return AutoDepthProvider(cfg)._torch_provider(device)
+            return _wrap_gpu_only(AutoDepthProvider(cfg)._torch_provider(device), cfg)
         from .providers.amd import create_pytorch_rocm_provider
 
-        return create_pytorch_rocm_provider(
+        return _wrap_gpu_only(
+            create_pytorch_rocm_provider(
             model_id=cfg.model_id,
             model_name=cfg.model_name,
             device=device,
@@ -1907,70 +2181,83 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             patch_size=cfg.patch_size,
             local_files_only=cfg.local_files_only,
             force_download=cfg.force_download,
+            use_torch_compile=cfg.use_torch_compile,
             depth_upsample=cfg.depth_upsample,
             depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+        ),
+            cfg,
         )
 
     if backend in {"pytorch_xpu", "xpu", "intel_xpu"}:
         if _is_zipdepth_model(cfg.model_id):
-            return _zipdepth_provider_for_config(cfg, device)
+            return _wrap_gpu_only(_zipdepth_provider_for_config(cfg, device), cfg)
         from .providers.intel import create_pytorch_xpu_provider
 
-        return create_pytorch_xpu_provider(
-            model_id=cfg.model_id,
-            model_name=cfg.model_name,
-            device=device,
-            cache_dir=cfg.cache_dir,
-            depth_resolution=cfg.depth_resolution,
-            patch_size=cfg.patch_size,
-            local_files_only=cfg.local_files_only,
-            force_download=cfg.force_download,
-            depth_upsample=cfg.depth_upsample,
-            depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+        return _wrap_gpu_only(
+            create_pytorch_xpu_provider(
+                model_id=cfg.model_id,
+                model_name=cfg.model_name,
+                device=device,
+                cache_dir=cfg.cache_dir,
+                depth_resolution=cfg.depth_resolution,
+                patch_size=cfg.patch_size,
+                local_files_only=cfg.local_files_only,
+                force_download=cfg.force_download,
+                depth_upsample=cfg.depth_upsample,
+                depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+            ),
+            cfg,
         )
 
     if backend in {"directml", "pytorch_directml", "dml"}:
         if _is_zipdepth_model(cfg.model_id):
-            return _zipdepth_provider_for_config(cfg, device)
+            return _wrap_gpu_only(_zipdepth_provider_for_config(cfg, device), cfg)
         from .providers.directml import create_directml_provider
 
-        return create_directml_provider(
-            model_id=cfg.model_id,
-            model_name=cfg.model_name,
-            device=cfg.device,
-            cache_dir=cfg.cache_dir,
-            depth_resolution=cfg.depth_resolution,
-            patch_size=cfg.patch_size,
-            local_files_only=cfg.local_files_only,
-            force_download=cfg.force_download,
-            depth_upsample=cfg.depth_upsample,
-            depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+        return _wrap_gpu_only(
+            create_directml_provider(
+                model_id=cfg.model_id,
+                model_name=cfg.model_name,
+                device=cfg.device,
+                cache_dir=cfg.cache_dir,
+                depth_resolution=cfg.depth_resolution,
+                patch_size=cfg.patch_size,
+                local_files_only=cfg.local_files_only,
+                force_download=cfg.force_download,
+                depth_upsample=cfg.depth_upsample,
+                depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+            ),
+            cfg,
         )
 
     if backend in {"pytorch_mps", "mps", "apple_mps"}:
         if _is_native_family_model(cfg.model_name or cfg.model_id):
-            return AutoDepthProvider(cfg)._torch_provider(device)
+            return _wrap_gpu_only(AutoDepthProvider(cfg)._torch_provider(device), cfg)
         from .providers.apple import create_pytorch_mps_provider
 
-        return create_pytorch_mps_provider(
-            model_id=cfg.model_id,
-            model_name=cfg.model_name,
-            device=device,
-            cache_dir=cfg.cache_dir,
-            depth_resolution=cfg.depth_resolution,
-            patch_size=cfg.patch_size,
-            local_files_only=cfg.local_files_only,
-            force_download=cfg.force_download,
-            depth_upsample=cfg.depth_upsample,
-            depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
-            use_coreml=cfg.use_coreml,
-            recompile_coreml=cfg.recompile_coreml,
-            use_torch_compile=cfg.use_torch_compile,
+        return _wrap_gpu_only(
+            create_pytorch_mps_provider(
+                model_id=cfg.model_id,
+                model_name=cfg.model_name,
+                device=device,
+                cache_dir=cfg.cache_dir,
+                depth_resolution=cfg.depth_resolution,
+                patch_size=cfg.patch_size,
+                local_files_only=cfg.local_files_only,
+                force_download=cfg.force_download,
+                depth_upsample=cfg.depth_upsample,
+                depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+                use_coreml=cfg.use_coreml,
+                recompile_coreml=cfg.recompile_coreml,
+                use_torch_compile=cfg.use_torch_compile,
+            ),
+            cfg,
         )
 
-    if backend in {"tensorrt_native", "native_tensorrt", "tensorrt_native_graph"} or (
-        backend in {"distill_base_nvidia", "nvidia_chain"} and cfg.prefer_native_tensorrt
-    ):
+    if (
+        backend in {"tensorrt_native", "native_tensorrt", "tensorrt_native_graph"}
+        or (backend in {"distill_base_nvidia", "nvidia_chain"} and cfg.prefer_native_tensorrt)
+    ) and device.type == "cuda":
         from .providers.nvidia.tensorrt_native import NativeTensorRtDepthProvider
 
         provider = NativeTensorRtDepthProvider(
@@ -1994,125 +2281,176 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             depth_upsample=cfg.depth_upsample,
             depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
         )
-        if cfg.precision in {"int8", "fp8"} and cfg.allow_precision_fallback:
+        if cfg.precision in QUANTIZED_PRECISIONS and cfg.allow_precision_fallback:
+            fallback_precision = _preferred_fallback_precision(cfg, device)
             fallback_cfg = replace(
                 cfg,
-                precision="fp16",
-                onnx_dtype="fp16",
+                precision=fallback_precision,
+                onnx_dtype="fp32" if fallback_precision == "fp8" else "fp16",
                 engine_path=None,
                 build_engine=True,
-                allow_precision_fallback=False,
+                allow_precision_fallback=True,
             )
-            return PrecisionFallbackProvider(
-                provider,
-                lambda: create_depth_provider(fallback_cfg),
-                primary_precision=cfg.precision,
-                fallback_precision="fp16",
+            return _wrap_gpu_only(
+                PrecisionFallbackProvider(
+                    provider,
+                    lambda: create_depth_provider(fallback_cfg),
+                    primary_precision=cfg.precision,
+                    fallback_precision=fallback_precision,
+                ),
+                cfg,
             )
-        return provider
+        return _wrap_gpu_only(provider, cfg)
 
     ort_available = _onnxruntime_available()
 
-    if backend in {"distill_base_nvidia", "nvidia_chain", "tensorrt", "tensorrt_ort"} and cfg.prefer_tensorrt:
+    if (
+        backend in {"onnx_cuda", "onnx_cuda_iobinding"}
+        and not ort_available
+        and not cfg.allow_pytorch_fallback
+    ):
+        raise RuntimeError("ONNX Runtime is not installed; ONNX CUDA depth provider is unavailable")
+
+    gpu_only_backends = {
+        "tensorrt_native",
+        "tensorrt_ort",
+        "onnx_cuda",
+        "onnx_cuda_iobinding",
+        "migraphx_rocm",
+        "pytorch_cuda",
+        "pytorch_rocm",
+    }
+    if cfg.gpu_only and backend in gpu_only_backends and device.type != "cuda":
+        raise RuntimeError(f"GPU-only depth inference rejected device={device} for backend={backend}")
+
+    if (
+        backend in {"distill_base_nvidia", "nvidia_chain", "tensorrt", "tensorrt_ort"}
+        and cfg.prefer_tensorrt
+        and device.type == "cuda"
+    ):
         if not ort_available:
             if cfg.require_tensorrt or not cfg.allow_pytorch_fallback:
                 raise RuntimeError("ONNX Runtime is not installed; TensorRT ORT depth provider is unavailable")
         else:
             from .providers.nvidia.tensorrt_ort import TensorRtOrtDepthProvider
 
-            return TensorRtOrtDepthProvider(
-                device=device,
-                cache_dir=cfg.cache_dir,
-                onnx_path=cfg.onnx_path,
-                onnx_dtype=cfg.onnx_dtype,
-                trt_cache_dir=cfg.trt_cache_dir,
-                local_files_only=cfg.local_files_only,
-                force_download=cfg.force_download,
-                model_id=cfg.model_id,
-                model_name=cfg.model_name,
-                depth_resolution=cfg.depth_resolution,
-                depth_upsample=cfg.depth_upsample,
-                depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+            return _wrap_gpu_only(
+                TensorRtOrtDepthProvider(
+                    device=device,
+                    cache_dir=cfg.cache_dir,
+                    onnx_path=cfg.onnx_path,
+                    onnx_dtype=cfg.onnx_dtype,
+                    trt_cache_dir=cfg.trt_cache_dir,
+                    local_files_only=cfg.local_files_only,
+                    force_download=cfg.force_download,
+                    model_id=cfg.model_id,
+                    model_name=cfg.model_name,
+                    depth_resolution=cfg.depth_resolution,
+                    depth_upsample=cfg.depth_upsample,
+                    depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+                ),
+                cfg,
             )
 
-    if backend in {"distill_base_nvidia", "nvidia_chain", "onnx_cuda", "onnx_cuda_iobinding"} and cfg.prefer_onnx:
+    if (
+        backend in {"distill_base_nvidia", "nvidia_chain", "onnx_cuda", "onnx_cuda_iobinding"}
+        and cfg.prefer_onnx
+        and device.type == "cuda"
+    ):
         if not ort_available:
             if not cfg.allow_pytorch_fallback:
                 raise RuntimeError("ONNX Runtime is not installed; ONNX CUDA depth provider is unavailable")
         else:
             from .providers.nvidia.onnx_cuda import OnnxCudaDepthProvider
 
-            return OnnxCudaDepthProvider(
-                device=device,
-                cache_dir=cfg.cache_dir,
-                onnx_path=cfg.onnx_path,
-                onnx_dtype=cfg.onnx_dtype,
-                model_id=cfg.model_id,
-                model_name=cfg.model_name,
-                depth_resolution=cfg.depth_resolution,
-                use_iobinding=cfg.use_iobinding,
-                use_dlpack=cfg.use_dlpack,
-                local_files_only=cfg.local_files_only,
-                force_download=cfg.force_download,
-                depth_upsample=cfg.depth_upsample,
-                depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+            return _wrap_gpu_only(
+                OnnxCudaDepthProvider(
+                    device=device,
+                    cache_dir=cfg.cache_dir,
+                    onnx_path=cfg.onnx_path,
+                    onnx_dtype=cfg.onnx_dtype,
+                    model_id=cfg.model_id,
+                    model_name=cfg.model_name,
+                    depth_resolution=cfg.depth_resolution,
+                    use_iobinding=cfg.use_iobinding,
+                    use_dlpack=cfg.use_dlpack,
+                    local_files_only=cfg.local_files_only,
+                    force_download=cfg.force_download,
+                    depth_upsample=cfg.depth_upsample,
+                    depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+                ),
+                cfg,
             )
 
     if backend in {"distill_base_518", "distill_base_nvidia", "nvidia_chain", "tensorrt", "tensorrt_ort", "onnx_cuda", "onnx_cuda_iobinding", "pytorch_cuda", "pytorch"}:
         if device.type == "mps":
             from .providers.apple import create_pytorch_mps_provider
 
-            return create_pytorch_mps_provider(
-                model_id=cfg.model_id,
-                model_name=cfg.model_name,
-                device=device,
-                cache_dir=cfg.cache_dir,
-                depth_resolution=cfg.depth_resolution,
-                patch_size=cfg.patch_size,
-                local_files_only=cfg.local_files_only,
-                force_download=cfg.force_download,
-                depth_upsample=cfg.depth_upsample,
-                depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
-                use_coreml=cfg.use_coreml,
-                recompile_coreml=cfg.recompile_coreml,
-                use_torch_compile=cfg.use_torch_compile,
-            )
-        if _is_zipdepth_model(cfg.model_id):
-            return _zipdepth_provider_for_config(cfg, device)
-        if _is_native_family_model(cfg.model_name or cfg.model_id):
-            return AutoDepthProvider(cfg)._torch_provider(device)
-        if cfg.model_id != DISTILL_ANY_DEPTH_BASE_MODEL_ID:
-            if _is_infinidepth_model(cfg.model_id):
-                return InfiniDepthProvider(
+            return _wrap_gpu_only(
+                create_pytorch_mps_provider(
                     model_id=cfg.model_id,
                     model_name=cfg.model_name,
                     device=device,
                     cache_dir=cfg.cache_dir,
                     depth_resolution=cfg.depth_resolution,
+                    patch_size=cfg.patch_size,
                     local_files_only=cfg.local_files_only,
                     force_download=cfg.force_download,
                     depth_upsample=cfg.depth_upsample,
                     depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+                    use_coreml=cfg.use_coreml,
+                    recompile_coreml=cfg.recompile_coreml,
+                    use_torch_compile=cfg.use_torch_compile,
+                ),
+                cfg,
+            )
+        if _is_zipdepth_model(cfg.model_id):
+            return _wrap_gpu_only(_zipdepth_provider_for_config(cfg, device), cfg)
+        if _is_native_family_model(cfg.model_name or cfg.model_id):
+            return _wrap_gpu_only(AutoDepthProvider(cfg)._torch_provider(device), cfg)
+        if cfg.model_id != DISTILL_ANY_DEPTH_BASE_MODEL_ID:
+            if _is_infinidepth_model(cfg.model_id):
+                return _wrap_gpu_only(
+                    InfiniDepthProvider(
+                        model_id=cfg.model_id,
+                        model_name=cfg.model_name,
+                        device=device,
+                        cache_dir=cfg.cache_dir,
+                        depth_resolution=cfg.depth_resolution,
+                        local_files_only=cfg.local_files_only,
+                        force_download=cfg.force_download,
+                        depth_upsample=cfg.depth_upsample,
+                        depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+                    ),
+                    cfg,
                 )
-            return GenericAutoDepthProvider(
-                model_id=cfg.model_id,
-                model_name=cfg.model_name,
+            return _wrap_gpu_only(
+                GenericAutoDepthProvider(
+                    model_id=cfg.model_id,
+                    model_name=cfg.model_name,
+                    device=device,
+                    cache_dir=cfg.cache_dir,
+                    depth_resolution=cfg.depth_resolution,
+                    patch_size=cfg.patch_size,
+                    local_files_only=cfg.local_files_only,
+                    force_download=cfg.force_download,
+                    use_torch_compile=cfg.use_torch_compile,
+                    depth_upsample=cfg.depth_upsample,
+                    depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+                ),
+                cfg,
+            )
+        return _wrap_gpu_only(
+            DistillAnyDepthBase518(
                 device=device,
                 cache_dir=cfg.cache_dir,
-                depth_resolution=cfg.depth_resolution,
-                patch_size=cfg.patch_size,
                 local_files_only=cfg.local_files_only,
                 force_download=cfg.force_download,
+                use_torch_compile=cfg.use_torch_compile,
                 depth_upsample=cfg.depth_upsample,
                 depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
-            )
-        return DistillAnyDepthBase518(
-            device=device,
-            cache_dir=cfg.cache_dir,
-            local_files_only=cfg.local_files_only,
-            force_download=cfg.force_download,
-            depth_upsample=cfg.depth_upsample,
-            depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
+            ),
+            cfg,
         )
 
     raise ValueError(f"unknown depth backend: {backend}")

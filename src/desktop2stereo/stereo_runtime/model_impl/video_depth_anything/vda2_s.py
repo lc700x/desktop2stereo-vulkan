@@ -97,11 +97,15 @@ class VideoDepthAnything(nn.Module):
         B, T, C, H, W = x_shape
         patch_h, patch_w = H // 14, W // 14
 
-        if cached_hidden_state_list is None and torch.jit.is_tracing():
-            # ONNX export: T=1 makes temporal attention identity
-            # (softmax on 1x1 matrix = 1.0). Use base DPT head to avoid
-            # the temporal module subgraph, whose GroupNorm/GELU ops
-            # TensorRT FP8/FP4 miscompiles for narrow-channel models.
+        if (
+            cached_hidden_state_list is None
+            and torch.jit.is_tracing()
+            and getattr(self, "_d2s_export_base_head", False)
+        ):
+            # The base-head fallback changes the official VDA first-frame
+            # semantics and produces visibly noisy depth. Keep it opt-in only
+            # for low-bit builders that explicitly cannot compile the temporal
+            # graph.
             depth = self._head_forward_base(features, patch_h, patch_w)
             cur_cached_hidden_state_list = []
         else:

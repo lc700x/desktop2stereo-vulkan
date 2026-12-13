@@ -1,0 +1,1353 @@
+{
+  "runs": {
+    "Distill-Any-Depth-Small:518": {
+      "model": "Distill-Any-Depth-Small",
+      "family": "distill-any-depth",
+      "backend": "migraphx_rocm",
+      "long_edge": 518,
+      "status": "ok",
+      "supported_precisions": [
+        "fp16",
+        "int4"
+      ],
+      "runs": {
+        "mxfp4": {
+          "model": "Distill-Any-Depth-Small",
+          "precision": "mxfp4",
+          "status": "unsupported",
+          "error": "MIGraphX MXFP4 weight-constant probe was numerically identical to FP32; the GPU target optimized away weight quantization",
+          "quality_gate_pass": false,
+          "precision_label_pass": false
+        },
+        "fp16": {
+          "model": "Distill-Any-Depth-Small",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 118083.72450000024,
+          "artifact_path": "model_fp16_294x518.mgx",
+          "artifact_size_bytes": 118476667,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.301754355430603
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4592718482017517
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.22134625911712646
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 6.879892000215477,
+            "median_ms": 7.6058500017097685,
+            "p90_ms": 7.888600001024315,
+            "p95_ms": 7.963299998664297,
+            "p99_ms": 8.068600000115111,
+            "min_ms": 5.408099998021498,
+            "max_ms": 8.068600000115111,
+            "fps": 145.35111887929057
+          },
+          "measured_seconds": 5.456737799999246,
+          "peak_vram_mb": 87.33154296875,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Small",
+            "model_id": "xingyang1<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "outputs\\amd-lowbit-matrix-cache\\amd",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp16",
+            "onnx_path": "outputs\\amd-lowbit-matrix-cache\\amd\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp16_294x518.onnx",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        },
+        "int4": {
+          "model": "Distill-Any-Depth-Small",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "int4",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 79339.03329999885,
+          "artifact_path": "model_int4_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 188197050,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3008423447608948
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4813375473022461
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.2267172485589981
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 16.938733999995748,
+            "median_ms": 16.9506000020192,
+            "p90_ms": 17.182399999001063,
+            "p95_ms": 17.19500000035623,
+            "p99_ms": 17.272099998081103,
+            "min_ms": 16.54679999774089,
+            "max_ms": 17.272099998081103,
+            "fps": 59.03628925280077
+          },
+          "measured_seconds": 5.964195000000473,
+          "peak_vram_mb": 238.2333984375,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Small",
+            "model_id": "xingyang1<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "outputs\\amd-lowbit-matrix-cache\\amd",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-int4",
+            "onnx_path": "outputs\\amd-lowbit-matrix-cache\\amd\\models--xingyang1--Distill-Any-Depth-Small-hf\\model_fp16_294x518.onnx",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "int4",
+            "executed_precision": "int4",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9961852431297302,
+              "normalized_mae": 0.020158524966511885,
+              "normalized_rmse": 0.024257025480906563,
+              "boundary_f1": 0.9393407635760019,
+              "max_abs": 0.36474207043647766,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9952695965766907,
+              "normalized_mae": 0.02534304597607215,
+              "normalized_rmse": 0.03925791134174718,
+              "boundary_f1": 0.923120438988516,
+              "max_abs": 0.47506362199783325,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9992993474006653,
+              "normalized_mae": 0.007474048031637374,
+              "normalized_rmse": 0.011260905213018509,
+              "boundary_f1": 0.9792459781407343,
+              "max_abs": 0.15846791863441467,
+              "quality_pass": true
+            }
+          ]
+        }
+      }
+    },
+    "Distill-Any-Depth-Base:518": {
+      "model": "Distill-Any-Depth-Base",
+      "family": "distill-any-depth",
+      "backend": "migraphx_rocm",
+      "long_edge": 518,
+      "status": "ok",
+      "supported_precisions": [
+        "fp16",
+        "int4"
+      ],
+      "runs": {
+        "mxfp4": {
+          "model": "Distill-Any-Depth-Base",
+          "precision": "mxfp4",
+          "status": "unsupported",
+          "error": "MIGraphX MXFP4 weight-constant probe was numerically identical to FP32; the GPU target optimized away weight quantization",
+          "quality_gate_pass": false,
+          "precision_label_pass": false
+        },
+        "fp16": {
+          "model": "Distill-Any-Depth-Base",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 123102.22429999703,
+          "artifact_path": "model_fp16_294x518.mgx",
+          "artifact_size_bytes": 330750726,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.30680838227272034
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4144396185874939
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.23366296291351318
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 11.316895999989356,
+            "median_ms": 11.316699998133117,
+            "p90_ms": 11.464100000011967,
+            "p95_ms": 11.480199998914031,
+            "p99_ms": 13.199000000895467,
+            "min_ms": 10.838299996976275,
+            "max_ms": 13.199000000895467,
+            "fps": 88.36345231068135
+          },
+          "measured_seconds": 5.711207199998171,
+          "peak_vram_mb": 87.33154296875,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Base",
+            "model_id": "lc700x<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "outputs\\amd-lowbit-matrix-cache\\amd",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp16",
+            "onnx_path": "outputs\\amd-lowbit-matrix-cache\\amd\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp16_294x518.onnx",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        },
+        "int4": {
+          "model": "Distill-Any-Depth-Base",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "int4",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 85878.7271000001,
+          "artifact_path": "model_int4_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 470031974,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3082275688648224
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4230508506298065
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.23369860649108887
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 43.61527999993996,
+            "median_ms": 43.595400000413065,
+            "p90_ms": 43.900399999984074,
+            "p95_ms": 43.965600001683924,
+            "p99_ms": 44.07270000228891,
+            "min_ms": 43.135500000062166,
+            "max_ms": 44.07270000228891,
+            "fps": 22.927744588625284
+          },
+          "measured_seconds": 7.321175500001118,
+          "peak_vram_mb": 564.72314453125,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Base",
+            "model_id": "lc700x<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "outputs\\amd-lowbit-matrix-cache\\amd",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-int4",
+            "onnx_path": "outputs\\amd-lowbit-matrix-cache\\amd\\models--lc700x--Distill-Any-Depth-Base-hf\\model_fp16_294x518.onnx",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "int4",
+            "executed_precision": "int4",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9977007508277893,
+              "normalized_mae": 0.009072031796025943,
+              "normalized_rmse": 0.01103485978568236,
+              "boundary_f1": 0.9635785456858172,
+              "max_abs": 0.16675812005996704,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9967877268791199,
+              "normalized_mae": 0.010930040040501061,
+              "normalized_rmse": 0.015556679218444393,
+              "boundary_f1": 0.9473267326732674,
+              "max_abs": 0.2916176915168762,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9998733401298523,
+              "normalized_mae": 0.002648052487447948,
+              "normalized_rmse": 0.004543959039307776,
+              "boundary_f1": 0.9923034907393614,
+              "max_abs": 0.0833897665143013,
+              "quality_pass": true
+            }
+          ]
+        }
+      }
+    },
+    "Distill-Any-Depth-Large:518": {
+      "model": "Distill-Any-Depth-Large",
+      "family": "distill-any-depth",
+      "backend": "migraphx_rocm",
+      "long_edge": 518,
+      "status": "ok",
+      "supported_precisions": [
+        "fp16",
+        "int4"
+      ],
+      "runs": {
+        "mxfp4": {
+          "model": "Distill-Any-Depth-Large",
+          "precision": "mxfp4",
+          "status": "unsupported",
+          "error": "MIGraphX MXFP4 weight-constant probe was numerically identical to FP32; the GPU target optimized away weight quantization",
+          "quality_gate_pass": false,
+          "precision_label_pass": false
+        },
+        "fp16": {
+          "model": "Distill-Any-Depth-Large",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 105027.92159999808,
+          "artifact_path": "model_fp16_294x518.mgx",
+          "artifact_size_bytes": 1026642023,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.30576515197753906
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3906764090061188
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.22870267927646637
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 29.540975999698276,
+            "median_ms": 29.539550001572934,
+            "p90_ms": 29.780299999401905,
+            "p95_ms": 29.80829999796697,
+            "p99_ms": 29.883699997299118,
+            "min_ms": 29.12540000033914,
+            "max_ms": 29.883699997299118,
+            "fps": 33.85128507637032
+          },
+          "measured_seconds": 6.535831000001053,
+          "peak_vram_mb": 87.33154296875,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Large",
+            "model_id": "xingyang1<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "outputs\\amd-lowbit-matrix-cache\\amd",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp16",
+            "onnx_path": "outputs\\amd-lowbit-matrix-cache\\amd\\models--xingyang1--Distill-Any-Depth-Large-hf\\model_fp16_294x518.onnx",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        },
+        "int4": {
+          "model": "Distill-Any-Depth-Large",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "int4",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 160213.13699999882,
+          "artifact_path": "model_int4_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 1386622925,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3099053204059601
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3914107382297516
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.23254822194576263
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 99.38107000030868,
+            "median_ms": 96.7881500000658,
+            "p90_ms": 106.85449999800767,
+            "p95_ms": 115.97400000027847,
+            "p99_ms": 126.80110000292188,
+            "min_ms": 96.04899999976624,
+            "max_ms": 126.80110000292188,
+            "fps": 10.062278460041675
+          },
+          "measured_seconds": 10.101639299999079,
+          "peak_vram_mb": 1554.73583984375,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Large",
+            "model_id": "xingyang1<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "outputs\\amd-lowbit-matrix-cache\\amd",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-int4",
+            "onnx_path": "outputs\\amd-lowbit-matrix-cache\\amd\\models--xingyang1--Distill-Any-Depth-Large-hf\\model_fp16_294x518.onnx",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "int4",
+            "executed_precision": "int4",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9989896416664124,
+              "normalized_mae": 0.007069905473468638,
+              "normalized_rmse": 0.010098631719470655,
+              "boundary_f1": 0.9764000510269167,
+              "max_abs": 0.08673477172851562,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9997401833534241,
+              "normalized_mae": 0.002091973872756902,
+              "normalized_rmse": 0.00397484452866618,
+              "boundary_f1": 0.9794209975584234,
+              "max_abs": 0.1709316372871399,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9999778866767883,
+              "normalized_mae": 0.004783209581881939,
+              "normalized_rmse": 0.0068547390579372655,
+              "boundary_f1": 0.9955021722463583,
+              "max_abs": 0.09248585999011993,
+              "quality_pass": true
+            }
+          ]
+        }
+      }
+    },
+    "Depth-Anything-V2-Small:518": {
+      "model": "Depth-Anything-V2-Small",
+      "family": "depth-anything-v2",
+      "backend": "migraphx_rocm",
+      "long_edge": 518,
+      "status": "ok",
+      "supported_precisions": [
+        "fp16",
+        "int4"
+      ],
+      "runs": {
+        "mxfp4": {
+          "model": "Depth-Anything-V2-Small",
+          "precision": "mxfp4",
+          "status": "unsupported",
+          "error": "MIGraphX MXFP4 weight-constant probe was numerically identical to FP32; the GPU target optimized away weight quantization",
+          "quality_gate_pass": false,
+          "precision_label_pass": false
+        },
+        "fp16": {
+          "model": "Depth-Anything-V2-Small",
+          "family": "depth-anything-v2",
+          "backend": "migraphx_rocm",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 116017.11409999916,
+          "artifact_path": "model_fp16_294x518.mgx",
+          "artifact_size_bytes": 118410187,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3026306927204132
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4370642602443695
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.22816109657287598
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 6.921296000291477,
+            "median_ms": 7.540950000475277,
+            "p90_ms": 7.695899999816902,
+            "p95_ms": 7.750700002361555,
+            "p99_ms": 7.86589999916032,
+            "min_ms": 5.566300002101343,
+            "max_ms": 7.86589999916032,
+            "fps": 144.481611530252
+          },
+          "measured_seconds": 5.560264400002779,
+          "peak_vram_mb": 87.33154296875,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Depth-Anything-V2-Small",
+            "model_id": "depth-anything<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "outputs\\amd-lowbit-matrix-cache\\amd",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp16",
+            "onnx_path": "outputs\\amd-lowbit-matrix-cache\\amd\\models--depth-anything--Depth-Anything-V2-Small-hf\\model_fp16_294x518.onnx",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        },
+        "int4": {
+          "model": "Depth-Anything-V2-Small",
+          "family": "depth-anything-v2",
+          "backend": "migraphx_rocm",
+          "precision": "int4",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 77751.47879999713,
+          "artifact_path": "model_int4_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 188178968,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.2998286187648773
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4544944763183594
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.24098239839076996
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 17.24595200015756,
+            "median_ms": 17.26310000049125,
+            "p90_ms": 17.460300001403084,
+            "p95_ms": 17.556700000568526,
+            "p99_ms": 17.720899999403628,
+            "min_ms": 16.78660000106902,
+            "max_ms": 17.720899999403628,
+            "fps": 57.98462155008109
+          },
+          "measured_seconds": 5.969833999999537,
+          "peak_vram_mb": 238.384765625,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Depth-Anything-V2-Small",
+            "model_id": "depth-anything<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "outputs\\amd-lowbit-matrix-cache\\amd",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-int4",
+            "onnx_path": "outputs\\amd-lowbit-matrix-cache\\amd\\models--depth-anything--Depth-Anything-V2-Small-hf\\model_fp16_294x518.onnx",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "int4",
+            "executed_precision": "int4",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9948739409446716,
+              "normalized_mae": 0.0162030928708512,
+              "normalized_rmse": 0.02101731471671361,
+              "boundary_f1": 0.928103950699852,
+              "max_abs": 0.46378764510154724,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9910659193992615,
+              "normalized_mae": 0.02252965566741097,
+              "normalized_rmse": 0.031506148009746604,
+              "boundary_f1": 0.9051582797326271,
+              "max_abs": 0.5815510749816895,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.999566912651062,
+              "normalized_mae": 0.016376024955071566,
+              "normalized_rmse": 0.02386398313219305,
+              "boundary_f1": 0.980650928019349,
+              "max_abs": 0.2168826162815094,
+              "quality_pass": true
+            }
+          ]
+        }
+      }
+    },
+    "FlashDepth-S:518": {
+      "model": "FlashDepth-S",
+      "family": "flashdepth",
+      "backend": "migraphx_rocm",
+      "long_edge": 518,
+      "status": "ok",
+      "supported_precisions": [
+        "fp16",
+        "int4"
+      ],
+      "runs": {
+        "mxfp4": {
+          "model": "FlashDepth-S",
+          "precision": "mxfp4",
+          "status": "unsupported",
+          "error": "MIGraphX MXFP4 weight-constant probe was numerically identical to FP32; the GPU target optimized away weight quantization",
+          "quality_gate_pass": false,
+          "precision_label_pass": false
+        },
+        "fp16": {
+          "model": "FlashDepth-S",
+          "family": "flashdepth",
+          "backend": "migraphx_rocm",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 8,
+          "build_load_ms": 109031.75620000184,
+          "artifact_path": "flashdepth_s_model_fp16_294x518.mgx",
+          "artifact_size_bytes": 118603720,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3422227203845978
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.49898529052734375
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.12833473086357117
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 400,
+            "mean_ms": 0.6895951562535174,
+            "median_ms": 0.6397562499387277,
+            "p90_ms": 0.9640875000513915,
+            "p95_ms": 1.069049999841809,
+            "p99_ms": 1.1131000001114444,
+            "min_ms": 0.6069625001146051,
+            "max_ms": 1.1266125002293848,
+            "fps": 1450.1261949588982
+          },
+          "measured_seconds": 43.79351070000121,
+          "peak_vram_mb": 124.87255859375,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "FlashDepth-S",
+            "model_id": "Eyeline-Labs<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "outputs\\amd-lowbit-matrix-cache\\amd",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp16",
+            "onnx_path": "outputs\\amd-lowbit-matrix-cache\\amd\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp16_294x518.onnx",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "spatial-temporal-off",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        },
+        "int4": {
+          "model": "FlashDepth-S",
+          "family": "flashdepth",
+          "backend": "migraphx_rocm",
+          "precision": "int4",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 8,
+          "build_load_ms": 81299.11439999705,
+          "artifact_path": "flashdepth_s_model_int4_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 188347644,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3375718593597412
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.5123266577720642
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.12138823419809341
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 400,
+            "mean_ms": 2.014608687488817,
+            "median_ms": 1.9607687499956228,
+            "p90_ms": 2.2271375000855187,
+            "p95_ms": 2.4312375003319175,
+            "p99_ms": 2.540987500196934,
+            "min_ms": 1.8049000000246451,
+            "max_ms": 2.604100000098697,
+            "fps": 496.37431140361394
+          },
+          "measured_seconds": 49.06351780000114,
+          "peak_vram_mb": 266.61474609375,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "FlashDepth-S",
+            "model_id": "Eyeline-Labs<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "outputs\\amd-lowbit-matrix-cache\\amd",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-int4",
+            "onnx_path": "outputs\\amd-lowbit-matrix-cache\\amd\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp16_294x518.onnx",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "spatial-temporal-off",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "int4",
+            "executed_precision": "int4",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.980357825756073,
+              "normalized_mae": 0.02955576095889574,
+              "normalized_rmse": 0.045075520978435174,
+              "boundary_f1": 0.8903662926106289,
+              "max_abs": 0.2793138921260834,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9716665148735046,
+              "normalized_mae": 0.02224665436617531,
+              "normalized_rmse": 0.05576990966692069,
+              "boundary_f1": 0.9045070422535211,
+              "max_abs": 0.7810603380203247,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9978352785110474,
+              "normalized_mae": 0.010188934281282296,
+              "normalized_rmse": 0.019265971706697603,
+              "boundary_f1": 0.9576446280991735,
+              "max_abs": 0.3722890615463257,
+              "quality_pass": true
+            }
+          ]
+        }
+      }
+    }
+  },
+  "environment": {
+    "platform": "amd",
+    "python": "python.exe",
+    "torch": "2.11.0+rocm10.1.0a20260822",
+    "torch_cuda": null,
+    "torch_hip": "7.16.26332",
+    "cuda_available": true,
+    "gpu": "AMD Radeon RX 9060 XT",
+    "gpu_memory_mb": 16304.0,
+    "gpu_capability": [
+      12,
+      0
+    ],
+    "gcn_arch": "gfx1200",
+    "migraphx": "0.1.2"
+  },
+  "benchmark_config": {
+    "warmup": 10,
+    "measured_iterations": 50,
+    "temporal_frames": 8,
+    "sample_count_per_model": 3,
+    "quality_gate": {
+      "min_spearman": 0.9,
+      "max_normalized_mae": 0.1
+    }
+  },
+  "planned_models": [
+    "Depth-Anything-V2-Small",
+    "Distill-Any-Depth-Base",
+    "Distill-Any-Depth-Large",
+    "Distill-Any-Depth-Small",
+    "FlashDepth-S"
+  ],
+  "run_status": "complete"
+}

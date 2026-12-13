@@ -48,6 +48,7 @@ class DistillAnyDepthBaseRocm(_RocmInfoMixin, DistillAnyDepthBase518):
         dtype: torch.dtype | None = None,
         local_files_only: bool = False,
         force_download: bool = False,
+        use_torch_compile: bool = False,
         depth_upsample: DepthUpsampleMode = "bilinear",
         depth_upsample_edge_strength: float = 0.35,
     ) -> None:
@@ -57,6 +58,7 @@ class DistillAnyDepthBaseRocm(_RocmInfoMixin, DistillAnyDepthBase518):
             dtype=dtype,
             local_files_only=local_files_only,
             force_download=force_download,
+            use_torch_compile=use_torch_compile,
             depth_upsample=depth_upsample,
             depth_upsample_edge_strength=depth_upsample_edge_strength,
         )
@@ -76,6 +78,7 @@ class GenericAutoDepthRocmProvider(_RocmInfoMixin, GenericAutoDepthProvider):
         patch_size: int | None = 14,
         local_files_only: bool = False,
         force_download: bool = False,
+        use_torch_compile: bool = False,
         depth_upsample: DepthUpsampleMode = "bilinear",
         depth_upsample_edge_strength: float = 0.35,
     ) -> None:
@@ -89,6 +92,7 @@ class GenericAutoDepthRocmProvider(_RocmInfoMixin, GenericAutoDepthProvider):
             patch_size=patch_size,
             local_files_only=local_files_only,
             force_download=force_download,
+            use_torch_compile=use_torch_compile,
             depth_upsample=depth_upsample,
             depth_upsample_edge_strength=depth_upsample_edge_strength,
         )
@@ -109,6 +113,7 @@ def create_pytorch_rocm_provider(
     patch_size: int | None = 14,
     local_files_only: bool = True,
     force_download: bool = False,
+    use_torch_compile: bool = False,
     depth_upsample: DepthUpsampleMode = "bilinear",
     depth_upsample_edge_strength: float = 0.35,
 ):
@@ -122,6 +127,7 @@ def create_pytorch_rocm_provider(
             patch_size=patch_size,
             local_files_only=local_files_only,
             force_download=force_download,
+            use_torch_compile=use_torch_compile,
             depth_upsample=depth_upsample,
             depth_upsample_edge_strength=depth_upsample_edge_strength,
         )
@@ -130,6 +136,7 @@ def create_pytorch_rocm_provider(
         cache_dir=cache_dir,
         local_files_only=local_files_only,
         force_download=force_download,
+        use_torch_compile=use_torch_compile,
         depth_upsample=depth_upsample,
         depth_upsample_edge_strength=depth_upsample_edge_strength,
     )

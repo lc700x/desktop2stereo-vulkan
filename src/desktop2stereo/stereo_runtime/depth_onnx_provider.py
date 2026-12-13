@@ -50,11 +50,14 @@ def _input_size_from_artifact_name(path: Path) -> tuple[int, int] | None:
 
 
 def _dtype_from_onnx_name(path: Path, fallback: torch.dtype) -> torch.dtype:
-    name = path.name.lower()
-    if "fp32" in name:
-        return torch.float32
-    if "fp16" in name:
+    # Match precision as a standalone filename token. Stabilization suffixes
+    # such as ``attnfp32`` and calibration suffixes such as ``fp32cal`` describe
+    # internal graph precision, not the model input/output contract.
+    tokens = set(path.stem.casefold().replace("-", "_").split("_"))
+    if "fp16" in tokens:
         return torch.float16
+    if "fp32" in tokens:
+        return torch.float32
     return fallback
 
 
@@ -114,6 +117,7 @@ class ModelOnnxPreprocessor:
         self._is_zipdepth = _is_zipdepth_model(model_id)
         self._is_distill = "distill-any-depth" in model_id.casefold()
         self._native_family = family in {"depth-pro-2", "moge-3", "flashdepth"}
+        self._is_flashdepth = family == "flashdepth" or "flashdepth" in model_id.casefold()
         self._patch_size = int(
             patch_size
             if patch_size is not None
@@ -161,9 +165,13 @@ class ModelOnnxPreprocessor:
         _, _, height, width = rgb.shape
         input_h, input_w = self.input_size(height, width)
         use_antialias = (
-            self._is_zipdepth or (self.device.type == "cuda" and not self._native_family)
+            self._is_flashdepth
+            or self._is_zipdepth
+            or (self.device.type == "cuda" and not self._native_family)
         )
-        use_bicubic = use_antialias and not self._is_distill and not self._is_zipdepth
+        use_bicubic = self._is_flashdepth or (
+            use_antialias and not self._is_distill and not self._is_zipdepth
+        )
         tensor = F.interpolate(
             rgb,
             size=(input_h, input_w),
@@ -185,9 +193,13 @@ class ModelOnnxPreprocessor:
         """
         rgb = self._prepare_rgb(rgb)
         use_antialias = (
-            self._is_zipdepth or (self.device.type == "cuda" and not self._native_family)
+            self._is_flashdepth
+            or self._is_zipdepth
+            or (self.device.type == "cuda" and not self._native_family)
         )
-        use_bicubic = use_antialias and not self._is_distill and not self._is_zipdepth
+        use_bicubic = self._is_flashdepth or (
+            use_antialias and not self._is_distill and not self._is_zipdepth
+        )
         tensor = F.interpolate(
             rgb,
             size=(height, width),
@@ -327,7 +339,9 @@ class DistillAnyDepthBaseOnnxCuda:
 
         if hasattr(ort, "preload_dlls"):
             ort.preload_dlls(directory="")
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if self.device.type == "cuda" else ["CPUExecutionProvider"]
+        if self.device.type != "cuda":
+            raise RuntimeError("GPU-only depth inference rejected non-CUDA ONNX device")
+        providers = ["CUDAExecutionProvider"]
         session = ort.InferenceSession(str(self.onnx_path), providers=providers)
         active = session.get_providers()
         if self.device.type == "cuda" and "CUDAExecutionProvider" not in active:
