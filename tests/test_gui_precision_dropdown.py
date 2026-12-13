@@ -29,12 +29,12 @@ def test_precision_dropdown_left_aligns_with_parallel_inference_dropdown():
     source = inspect.getsource(GUIBuilderMixin.build_ui)
 
     assert re.search(
-        r"self\.precision_label_cell = ft\.Container\(.*?width=S\(180\),\s*\)",
+        r"self\.precision_label_cell = ft\.Container\(.*?width=S\(130\),\s*\)",
         source,
         re.DOTALL,
     )
     assert re.search(
-        r"self\.parallel_inference_label_cell = ft\.Container\(.*?width=S\(180\),\s*\)",
+        r"self\.parallel_inference_label_cell = ft\.Container\(.*?width=S\(130\),\s*\)",
         source,
         re.DOTALL,
     )

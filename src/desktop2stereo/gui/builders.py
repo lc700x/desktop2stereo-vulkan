@@ -439,7 +439,7 @@ class GUIBuilderMixin:
         )
         self.precision_label_cell = ft.Container(
             content=self.precision_label,
-            width=S(180),
+            width=S(130),
         )
         self.precision_dd = CompactDropdown(
             options=["FP16", "FP32"],
@@ -458,7 +458,7 @@ class GUIBuilderMixin:
         )
         self.parallel_inference_label_cell = ft.Container(
             content=self.parallel_inference_label,
-            width=S(180),
+            width=S(130),
         )
         self.parallel_inference_dd = CompactDropdown(
             options=self._parallel_inference_options(),
