@@ -68,3 +68,14 @@ output `.work` directory and are removed unless `--keep-work` is supplied.
 The runner never substitutes an unmeasured precision, a CPU provider, or a
 different depth resolution. A model whose weights or artifacts are unavailable
 is reported as unavailable rather than being counted as passing.
+
+After a completed matrix run, point the GUI/runtime at the generated exact
+validation profile:
+
+```text
+D2S_PRECISION_VALIDATION_FILE=<output>/precision/gpu_precision_validation.json
+```
+
+The Precision dropdown remains capability-driven and will expose only modes
+whose exact GPU, runtime, model, and resolution record passed the production
+gate. Keep the previous profile when running only a partial model subset.
