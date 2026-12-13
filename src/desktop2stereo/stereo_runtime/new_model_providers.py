@@ -31,6 +31,18 @@ from .output import ensure_bchw
 FAMILY_PATCH_SIZE = FAMILY_INPUT_MULTIPLE
 
 
+def _torch_compile_kwargs(family: str) -> dict[str, Any]:
+    """Return backend options required for a correct native-family graph.
+
+    FlashDepth's ROCm Inductor path can return finite but spatially corrupted
+    output when CUDA graphs are enabled. The parity gate still validates the
+    result, while this mode keeps the accelerated path usable on AMD.
+    """
+    if family == "flashdepth" and torch.version.hip:
+        return {"mode": "max-autotune-no-cudagraphs"}
+    return {}
+
+
 def _backend_for_device(device: torch.device) -> str:
     if device.type == "cuda":
         return "pytorch_rocm" if torch.version.hip else "pytorch_cuda"
@@ -200,6 +212,17 @@ class _FamilyProvider:
     def _predict_model(self, model: Any, rgb: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError
 
+    def _disable_compiled_path(self, reason: str) -> None:
+        print(f"[DepthBackend] {self.spec.name}: {reason}", flush=True)
+        self.use_torch_compile = False
+        self._compiled_predictor = None
+        self._compiled_validated = False
+        previous = self.info.fallback_reason
+        self.info = replace(
+            self.info,
+            fallback_reason=f"{previous}; {reason}" if previous else reason,
+        )
+
     def predict_profile(self, rgb: torch.Tensor) -> DepthProfileResult:
         model = self.load()
         _sync(self.device)
@@ -211,43 +234,55 @@ class _FamilyProvider:
         _sync(self.device)
         start = time.perf_counter()
         if self.use_torch_compile:
-            if self._compiled_predictor is None:
-                model_for_compile = model
-                self._compiled_predictor = torch.compile(
-                    lambda tensor: self._predict_model(model_for_compile, tensor),
-                    dynamic=False,
-                    fullgraph=False,
-                )
-            if not self._compiled_validated:
-                with torch.inference_mode():
-                    eager_prediction = self._predict_model(model, tensor)
-                    compiled_prediction = self._compiled_predictor(tensor)
-                eager_depth = _postprocess_model_depth(eager_prediction, self.spec.name)
-                compiled_depth = _postprocess_model_depth(compiled_prediction, self.spec.name)
-                eager_flat = eager_depth.detach().float().flatten()
-                compiled_flat = compiled_depth.detach().float().flatten()
-                mean_abs_diff = float((eager_flat - compiled_flat).abs().mean())
-                eager_centered = eager_flat - eager_flat.mean()
-                compiled_centered = compiled_flat - compiled_flat.mean()
-                denom = eager_centered.square().sum().sqrt() * compiled_centered.square().sum().sqrt()
-                cosine = float(
-                    (eager_centered * compiled_centered).sum() / denom.clamp_min(1e-12)
-                )
-                if cosine < 0.99 or mean_abs_diff > 0.05:
-                    reason = (
-                        "torch.compile quality mismatch "
-                        f"cosine={cosine:.6f} mean_abs_diff={mean_abs_diff:.6f}; using GPU eager"
+            try:
+                if self._compiled_predictor is None:
+                    model_for_compile = model
+                    self._compiled_predictor = torch.compile(
+                        lambda tensor: self._predict_model(model_for_compile, tensor),
+                        dynamic=False,
+                        fullgraph=False,
+                        **_torch_compile_kwargs(self.family),
                     )
-                    print(f"[DepthBackend] {self.spec.name}: {reason}", flush=True)
-                    self.use_torch_compile = False
-                    self._compiled_predictor = None
-                    self.info = replace(self.info, fallback_reason=reason)
-                    predicted = eager_prediction
+                if not self._compiled_validated:
+                    with torch.inference_mode():
+                        eager_prediction = self._predict_model(model, tensor)
+                        compiled_prediction = self._compiled_predictor(tensor)
+                    eager_depth = _postprocess_model_depth(eager_prediction, self.spec.name)
+                    compiled_depth = _postprocess_model_depth(compiled_prediction, self.spec.name)
+                    eager_flat = eager_depth.detach().float().flatten()
+                    compiled_flat = compiled_depth.detach().float().flatten()
+                    mean_abs_diff = float((eager_flat - compiled_flat).abs().mean())
+                    eager_centered = eager_flat - eager_flat.mean()
+                    compiled_centered = compiled_flat - compiled_flat.mean()
+                    denom = (
+                        eager_centered.square().sum().sqrt()
+                        * compiled_centered.square().sum().sqrt()
+                    )
+                    cosine = float(
+                        (eager_centered * compiled_centered).sum()
+                        / denom.clamp_min(1e-12)
+                    )
+                    if cosine < 0.99 or mean_abs_diff > 0.05:
+                        reason = (
+                            "torch.compile quality mismatch "
+                            f"cosine={cosine:.6f} mean_abs_diff={mean_abs_diff:.6f}; "
+                            "using GPU eager"
+                        )
+                        self._disable_compiled_path(reason)
+                        predicted = eager_prediction
+                    else:
+                        predicted = compiled_prediction
+                        self._compiled_validated = True
                 else:
-                    predicted = compiled_prediction
-                    self._compiled_validated = True
-            else:
-                predicted = self._compiled_predictor(tensor)
+                    predicted = self._compiled_predictor(tensor)
+            except Exception as exc:  # noqa: BLE001 - fall back to validated GPU eager path
+                reason = (
+                    f"torch.compile failed ({type(exc).__name__}: {exc}); "
+                    "using GPU eager"
+                )
+                self._disable_compiled_path(reason)
+                with torch.inference_mode():
+                    predicted = self._predict_model(model, tensor)
         else:
             predicted = self._predict_model(model, tensor)
         if self.device.type == "cuda" and predicted.device.type != "cuda":

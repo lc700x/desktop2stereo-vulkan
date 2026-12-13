@@ -44,6 +44,7 @@ from stereo_runtime.depth_provider import (
 from stereo_runtime.depth_upsample import _upsample_depth_canonical
 from stereo_runtime.model_artifacts import artifact_paths_for_model
 from stereo_runtime.model_registry import ModelRegistry
+from stereo_runtime.new_model_providers import _torch_compile_kwargs
 from stereo_runtime.onnx_export import export_depth_model_onnx, load_model_for_dtype
 from transformers import AutoModelForDepthEstimation
 
@@ -388,6 +389,7 @@ def _run_pytorch_paths(
             lambda tensor: model(tensor),
             dynamic=False,
             fullgraph=False,
+            **_torch_compile_kwargs(spec.family),
         )
 
         def compiled_call() -> tuple[torch.Tensor, torch.Tensor]:

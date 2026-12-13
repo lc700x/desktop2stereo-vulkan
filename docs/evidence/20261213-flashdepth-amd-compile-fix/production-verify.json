@@ -1,0 +1,30 @@
+{
+  "model": "FlashDepth-S",
+  "production_wrapper": "GpuOnlyProvider",
+  "backend": "pytorch_rocm",
+  "runtime": "flashdepth",
+  "compile_active": true,
+  "compile_validated": true,
+  "fallback_reason": null,
+  "gpu_only": true,
+  "device": "cuda:0",
+  "first_call_ms": 39268.20299999963,
+  "input_shape": [
+    294,
+    518
+  ],
+  "depth_shape": [
+    1,
+    1,
+    294,
+    518
+  ],
+  "stats": {
+    "finite": true,
+    "nonfinite_count": 0,
+    "zero_count": 0,
+    "min_value": 9.999999974752427e-07,
+    "max_value": 1.0,
+    "mean_value": 0.12496024370193481
+  }
+}
