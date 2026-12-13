@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from .model_registry import DepthModelSpec, ModelRegistry, resolve_model_dir
+from .precision import PrecisionMode
 from .progress import stage_progress
 
 OnnxDtypeMode = Literal["auto", "fp16", "fp32"]
@@ -55,7 +56,10 @@ class ModelArtifactPaths:
     onnx_fp16_path: Path
     onnx_fp32_path: Path
     trt_fp16_path: Path
+    trt_int8_path: Path
     migraphx_fp16_path: Path
+    migraphx_fp32_path: Path
+    migraphx_int8_path: Path
     export_height: int
     export_width: int
 
@@ -73,13 +77,36 @@ class ModelArtifactPaths:
             return self.trt_fp16_path.with_name(self.trt_fp16_path.name.replace("model_fp16_", "model_fp32_"))
         raise ValueError(f"unknown TensorRT dtype: {dtype_name!r}")
 
+    def trt_path_for_precision(self, precision: PrecisionMode) -> Path:
+        if precision == "int8":
+            return self.trt_int8_path
+        return self.trt_path_for_dtype(precision)
+
+    def migraphx_path_for_precision(self, precision: PrecisionMode) -> Path:
+        if precision == "fp32":
+            return self.migraphx_fp32_path
+        if precision == "int8":
+            return self.migraphx_int8_path
+        return self.migraphx_fp16_path
+
+    def int8_calibration_path(self, backend: str) -> Path:
+        engine = self.trt_int8_path if backend == "tensorrt" else self.migraphx_int8_path
+        return engine.with_suffix(engine.suffix + ".calib")
+
+    def int8_validation_path(self, backend: str) -> Path:
+        engine = self.trt_int8_path if backend == "tensorrt" else self.migraphx_int8_path
+        return engine.with_suffix(engine.suffix + ".validation.json")
+
     def to_report(self) -> dict[str, str | int]:
         report = asdict(self)
         report["model_dir"] = str(self.model_dir)
         report["onnx_fp16_path"] = str(self.onnx_fp16_path)
         report["onnx_fp32_path"] = str(self.onnx_fp32_path)
         report["trt_fp16_path"] = str(self.trt_fp16_path)
+        report["trt_int8_path"] = str(self.trt_int8_path)
         report["migraphx_fp16_path"] = str(self.migraphx_fp16_path)
+        report["migraphx_fp32_path"] = str(self.migraphx_fp32_path)
+        report["migraphx_int8_path"] = str(self.migraphx_int8_path)
         return report
 
 
@@ -154,7 +181,10 @@ def artifact_paths_for_model(
         onnx_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.onnx",
         onnx_fp32_path=root / f"{artifact_prefix}model_fp32_{export_height}x{export_width}.onnx",
         trt_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.trt",
+        trt_int8_path=root / f"{artifact_prefix}model_int8_{export_height}x{export_width}.trt",
         migraphx_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.mgx",
+        migraphx_fp32_path=root / f"{artifact_prefix}model_fp32_{export_height}x{export_width}.mgx",
+        migraphx_int8_path=root / f"{artifact_prefix}model_int8_{export_height}x{export_width}.mgx",
         export_height=int(export_height),
         export_width=int(export_width),
     )

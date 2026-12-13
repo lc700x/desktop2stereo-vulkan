@@ -578,7 +578,9 @@ class GUIHandlerMixin:
         self.openvino_cb.visible = xpu
         self.openvino_cb.disabled = False
         self.recompile_openvino_cb.visible = self.openvino_cb.value if self.openvino_cb.visible else False
-        self.fp16_cb.visible = not (dml or mps)
+        precision_visible = not (dml or mps)
+        self.precision_label.visible = precision_visible
+        self.precision_dd.visible = precision_visible
         self.acceleration_label.visible = not (dml or other)
         is_windows_or_mac = OS_NAME in ("Windows", "Darwin")
         capture_tool_visible = (
@@ -607,6 +609,18 @@ class GUIHandlerMixin:
             self.update_coreml_visibility_based_on_model(current_model)
         if xpu:
             self.update_openvino_visibility_based_on_model(current_model)
+
+    def on_precision_change(self, e):
+        precision = str(self.precision_dd.value or "").upper()
+        if precision == "INT8" and "CUDA" in (self.device_dd.value or ""):
+            active_cb = self.migraphx_cb if devices_module.IS_ROCM else self.tensorrt_cb
+            if active_cb.visible and not active_cb.disabled:
+                active_cb.value = True
+                if devices_module.IS_ROCM:
+                    self._on_migraphx_toggle(None)
+                else:
+                    self._on_trt_toggle(None)
+        self.on_stereo_hot_param_change(e)
 
     def _on_trt_toggle(self, e):
         if e is not None:
@@ -2367,7 +2381,7 @@ class GUIHandlerMixin:
                 else t["Download Model"]
             )
             self.download_model_btn.tooltip = t["tooltip_download_model"]
-        self.fp16_cb.label = t["FP16"]
+        self.precision_label.value = t["Precision:"]
         self.depth_resolution_label.value = t["Depth Resolution:"]
         self.convergence_label.value = t["Convergence:"]
         self.dynamic_convergence_label.value = t["Dynamic Convergence:"]

@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+import pytest
+from stereo_runtime.precision import (
+    normalize_precision,
+    precision_from_settings,
+    precision_setting,
+)
+from utils.runtime_exports import RuntimeExports
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("FP32", "fp32"),
+        ("fp16", "fp16"),
+        ("Int8", "int8"),
+        ("float32", "fp32"),
+        ("qint8", "int8"),
+    ],
+)
+def test_normalize_precision_accepts_user_and_runtime_spellings(value, expected):
+    assert normalize_precision(value) == expected
+
+
+def test_precision_prefers_new_value_over_legacy_fp16_flag():
+    assert precision_from_settings({"Precision": "INT8", "FP16": False}) == "int8"
+
+
+def test_precision_migrates_legacy_fp16_flag():
+    assert precision_from_settings({"FP16": True}) == "fp16"
+    assert precision_from_settings({"FP16": False}) == "fp32"
+
+
+def test_precision_round_trips_display_value():
+    assert precision_setting("int8") == "INT8"
+
+
+def test_runtime_exports_publishes_precision():
+    assert "precision" in RuntimeExports.__dataclass_fields__

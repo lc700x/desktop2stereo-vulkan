@@ -1,0 +1,141 @@
+"""INT8 validation metrics and acceptance helpers."""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+
+INT8_MIN_SPEARMAN = 0.90
+INT8_MAX_NORMALIZED_MAE = 0.10
+
+
+@dataclass(frozen=True)
+class DepthImageStats:
+    finite: bool
+    nonfinite_count: int
+    zero_count: int
+    min_value: float | None
+    max_value: float | None
+    mean_value: float | None
+
+
+@dataclass(frozen=True)
+class DepthQualityComparison:
+    spearman: float
+    normalized_mae: float
+    normalized_rmse: float
+    max_abs: float
+    quality_pass: bool
+
+
+def depth_image_stats(depth: torch.Tensor) -> DepthImageStats:
+    if not isinstance(depth, torch.Tensor) or depth.numel() == 0:
+        return DepthImageStats(False, 0, 0, None, None, None)
+    values = depth.detach().float()
+    finite = torch.isfinite(values)
+    finite_values = values[finite]
+    nonfinite_count = int((~finite).sum().item())
+    zero_count = int((values == 0).sum().item())
+    if finite_values.numel() == 0:
+        return DepthImageStats(False, nonfinite_count, zero_count, None, None, None)
+    return DepthImageStats(
+        finite=nonfinite_count == 0,
+        nonfinite_count=nonfinite_count,
+        zero_count=zero_count,
+        min_value=float(finite_values.min().item()),
+        max_value=float(finite_values.max().item()),
+        mean_value=float(finite_values.mean().item()),
+    )
+
+
+def _spearman(reference: torch.Tensor, candidate: torch.Tensor) -> float:
+    finite = torch.isfinite(reference) & torch.isfinite(candidate)
+    a = reference[finite]
+    b = candidate[finite]
+    if a.numel() < 2:
+        return 0.0
+    rank_a = torch.argsort(torch.argsort(a)).float()
+    rank_b = torch.argsort(torch.argsort(b)).float()
+    rank_a -= rank_a.mean()
+    rank_b -= rank_b.mean()
+    denom = rank_a.norm() * rank_b.norm()
+    return float((rank_a * rank_b).sum() / denom.clamp_min(1e-8))
+
+
+def compare_depth_maps(reference: torch.Tensor, candidate: torch.Tensor) -> DepthQualityComparison:
+    reference = reference.detach().float()
+    candidate = candidate.detach().float()
+    if tuple(reference.shape) != tuple(candidate.shape):
+        candidate = F.interpolate(
+            candidate,
+            size=reference.shape[-2:],
+            mode="bilinear",
+            align_corners=False,
+        )
+    diff = (reference - candidate).abs()
+    finite = torch.isfinite(diff)
+    diff = diff[finite]
+    mae = float(diff.mean().item()) if diff.numel() else math.inf
+    rmse = float(diff.square().mean().sqrt().item()) if diff.numel() else math.inf
+    max_abs = float(diff.max().item()) if diff.numel() else math.inf
+    spearman = _spearman(reference, candidate)
+    return DepthQualityComparison(
+        spearman=spearman,
+        normalized_mae=mae,
+        normalized_rmse=rmse,
+        max_abs=max_abs,
+        quality_pass=(
+            spearman >= INT8_MIN_SPEARMAN
+            and mae <= INT8_MAX_NORMALIZED_MAE
+        ),
+    )
+
+
+def save_validation_sidecar(path: str | Path, payload: dict[str, Any]) -> None:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def load_validation_sidecar(path: str | Path | None) -> dict[str, Any] | None:
+    if path is None:
+        return None
+    target = Path(path)
+    if not target.is_file():
+        return None
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def validation_report(
+    *,
+    stats: DepthImageStats,
+    comparison: DepthQualityComparison | None,
+    fp32_fps: float | None,
+    int8_fps: float | None,
+) -> dict[str, Any]:
+    performance_pass = bool(
+        fp32_fps is not None
+        and int8_fps is not None
+        and int8_fps > fp32_fps
+    )
+    validity_pass = stats.finite and stats.zero_count == 0 and stats.nonfinite_count == 0
+    accepted = bool(validity_pass and (comparison is None or comparison.quality_pass) and performance_pass)
+    return {
+        "stats": asdict(stats),
+        "comparison": asdict(comparison) if comparison is not None else None,
+        "fp32_fps": fp32_fps,
+        "int8_fps": int8_fps,
+        "validity_pass": validity_pass,
+        "performance_pass": performance_pass,
+        "accepted": accepted,
+    }
