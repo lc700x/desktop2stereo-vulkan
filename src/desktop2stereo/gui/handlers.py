@@ -778,6 +778,8 @@ class GUIHandlerMixin:
         performance_hint = self._precision_speed_hint(capability)
         accuracy_hint = self._precision_accuracy_hint(capability)
         runtime_detail = performance_hint + accuracy_hint
+        if not runtime_detail and current in {"FP16", "FP32"}:
+            runtime_detail = " · Baseline"
         if capability is not None and capability.available:
             if capability.classification == "Experimental":
                 dot.value = f"🟡 Experimental{runtime_detail}"

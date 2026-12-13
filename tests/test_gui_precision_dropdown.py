@@ -133,7 +133,7 @@ def test_precision_status_indicator_reacts_to_selected_capability():
     assert gui.precision_status_dot.value == "🟡 Experimental · 0.60x · 95.00%"
 
     GUIHandlerMixin._update_precision_status_indicator(gui, "FP16")
-    assert gui.precision_status_dot.value == "🟢 Recommended"
+    assert gui.precision_status_dot.value == "🟢 Recommended · Baseline"
 
     GUIHandlerMixin._update_precision_status_indicator(gui, "UNKNOWN")
     assert gui.precision_status_dot.value == "🔴 Disabled"
