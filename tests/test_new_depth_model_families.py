@@ -84,6 +84,9 @@ def test_native_family_registry_variants_and_licenses():
     assert registry.get("DepthPro2-H").license_id == "apple-research-only"
     assert registry.get("DepthPro2-H").output_semantics == "relative_inverse_depth"
     assert registry.get("MoGe3-G").output_semantics == "metric_z_depth"
+    assert registry.resolve_model_id("MoGe3-L") == "microsoft/moge-3-vitl"
+    assert registry.resolve_model_id("MoGe3-G") == "microsoft/moge-3-vitg"
+    assert registry.get("MoGe3-L").license_id == "cc-by-nc-sa-4.0"
     assert registry.get("FlashDepth-Full").compat_profile == "spatial-temporal-off"
 
 

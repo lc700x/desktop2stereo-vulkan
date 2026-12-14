@@ -263,9 +263,20 @@ def _is_zipdepth_model(model_id: str) -> bool:
     return "zipdepth" in str(model_id).lower()
 
 
+def _is_depthpro_v1_model(model_id: str) -> bool:
+    model_lower = str(model_id).lower()
+    return "depthpro" in model_lower and "depthpro2" not in model_lower and "depth-pro-2" not in model_lower
+
+
 def _model_input_size_for_model(
     height: int, width: int, target: int, patch: int, model_id: str
 ) -> tuple[int, int]:
+    if _is_depthpro_v1_model(model_id):
+        # apple/DepthPro-hf fixes inference at 1536x1536, independent of the
+        # captured frame aspect ratio.  Its multi-scale encoder cannot consume
+        # a short side below 384px (0.25 * 1536).
+        edge = max(1, int(target))
+        return edge, edge
     return _model_input_size(
         height,
         width,
@@ -1038,18 +1049,32 @@ class GenericAutoDepthProvider:
             self.model_id,
         )
 
-        is_zipdepth = _is_zipdepth_model(self.model_id)
-        use_bicubic = self.device.type == "cuda" and not is_zipdepth
-        tensor = F.interpolate(
-            rgb,
-            size=(input_h, input_w),
-            mode="bicubic" if use_bicubic else "bilinear",
-            align_corners=False,
-            antialias=use_bicubic or is_zipdepth,
-        ).to(self.dtype)
+        if _is_depthpro_v1_model(self.model_id):
+            # Match apple/DepthPro-hf's official processor: rescale and
+            # ImageNet-normalize in FP32, then resize to 1536x1536 without
+            # antialiasing before handing the tensor to the network.
+            mean, std = _normalization_tensors_for_model(self.model_id, self.device, torch.float32)
+            tensor = ((rgb - mean) / std)
+            tensor = F.interpolate(
+                tensor,
+                size=(input_h, input_w),
+                mode="bilinear",
+                align_corners=False,
+                antialias=False,
+            ).to(self.dtype)
+        else:
+            is_zipdepth = _is_zipdepth_model(self.model_id)
+            use_bicubic = self.device.type == "cuda" and not is_zipdepth
+            tensor = F.interpolate(
+                rgb,
+                size=(input_h, input_w),
+                mode="bicubic" if use_bicubic else "bilinear",
+                align_corners=False,
+                antialias=use_bicubic or is_zipdepth,
+            ).to(self.dtype)
 
-        mean, std = _normalization_tensors_for_model(self.model_id, self.device, self.dtype)
-        tensor = (tensor - mean) / std
+            mean, std = _normalization_tensors_for_model(self.model_id, self.device, self.dtype)
+            tensor = (tensor - mean) / std
         record("depth_pre_end")
         preprocess_ms = (time.perf_counter() - start) * 1000.0
 
@@ -1330,10 +1355,12 @@ def _normalization_tensors_for_model(model_id: str, device: torch.device, dtype:
     if _is_zipdepth_model(model_id) or "moge" in model_lower:
         mean_values = [0.0, 0.0, 0.0]
         std_values = [1.0, 1.0, 1.0]
-    elif "depthpro2" in model_lower or "flashdepth" in model_lower:
+    elif "depthpro" in model_lower or "flashdepth" in model_lower:
+        # DepthPro v1 and DepthPro2 both follow the official ImageNet
+        # normalization contract published with their image processors.
         mean_values = [0.485, 0.456, 0.406]
         std_values = [0.229, 0.224, 0.225]
-    elif any(key in model_lower for key in ("depthpro", "zoedepth", "dpt")):
+    elif any(key in model_lower for key in ("zoedepth", "dpt")):
         mean_values = [0.5, 0.5, 0.5]
         std_values = [0.5, 0.5, 0.5]
     else:

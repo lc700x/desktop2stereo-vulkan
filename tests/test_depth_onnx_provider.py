@@ -448,6 +448,41 @@ def test_infinidepth_onnx_preprocessor_uses_patch_16_without_normalization():
     assert float(actual.max()) <= 1.0
 
 
+def test_depthpro_large_onnx_preprocessor_uses_official_square_contract():
+    import torch.nn.functional as F
+
+    rgb = torch.rand(1, 3, 63, 97)
+    preprocessor = ModelOnnxPreprocessor(
+        model_id="apple/DepthPro-hf",
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        fixed_input_size=(16, 16),
+    )
+
+    assert preprocessor.input_size(63, 97) == (16, 16)
+    assert preprocessor._target_resolution == 1536
+
+    actual = preprocessor(rgb)
+    mean = torch.tensor((0.485, 0.456, 0.406)).view(1, 3, 1, 1)
+    std = torch.tensor((0.229, 0.224, 0.225)).view(1, 3, 1, 1)
+    normalized = (rgb - mean) / std
+    expected = F.interpolate(
+        normalized,
+        size=(16, 16),
+        mode="bilinear",
+        align_corners=False,
+        antialias=False,
+    )
+
+    assert torch.allclose(actual, expected, atol=1e-6, rtol=1e-6)
+
+
+def test_depthpro_large_native_input_is_square_at_target_resolution():
+    from stereo_runtime.depth_provider import _model_input_size_for_model
+
+    assert _model_input_size_for_model(868, 1540, 1536, 14, "apple/DepthPro-hf") == (1536, 1536)
+
+
 def test_depthpro2_onnx_preprocessor_uses_training_alignment():
     preprocessor = ModelOnnxPreprocessor(
         model_id="lc700x/DepthPro2",

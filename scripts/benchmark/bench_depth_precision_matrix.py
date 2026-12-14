@@ -244,8 +244,11 @@ def _sanitize_payload(value: Any) -> Any:
     return value
 
 
-def requested_size(long_edge: int) -> tuple[int, int]:
+def requested_size(long_edge: int, model_id: str | None = None) -> tuple[int, int]:
     width = max(1, int(long_edge))
+    model_lower = str(model_id or "").lower()
+    if "depthpro" in model_lower and "depthpro2" not in model_lower and "depth-pro-2" not in model_lower:
+        return width, width
     height = max(1, round(width * 294.0 / 518.0))
     return height, width
 
@@ -372,12 +375,12 @@ def environment_report(platform: str) -> dict[str, Any]:
     return report
 
 
-def _read_rgb(path: Path, long_edge: int, temporal_frame: int = 0):
+def _read_rgb(path: Path, long_edge: int, temporal_frame: int = 0, model_id: str | None = None):
     import torch
     from PIL import Image
 
     image = Image.open(path).convert("RGB")
-    height, width = requested_size(long_edge)
+    height, width = requested_size(long_edge, model_id)
     image = image.resize((width, height), Image.Resampling.BICUBIC)
     rgb = torch.frombuffer(bytearray(image.tobytes()), dtype=torch.uint8)
     rgb = rgb.view(height, width, 3).permute(2, 0, 1).float().div_(255.0).unsqueeze(0)
@@ -416,7 +419,7 @@ def _artifact_root_candidates(args: argparse.Namespace, platform: str) -> list[P
 def _artifact_paths(spec: Any, root: Path, long_edge: int):
     from stereo_runtime.model_artifacts import artifact_paths_for_model
 
-    height, width = requested_size(long_edge)
+    height, width = requested_size(long_edge, spec.model_id)
     return artifact_paths_for_model(
         spec.name,
         cache_dir=root,
@@ -458,7 +461,7 @@ def _ensure_artifacts(spec: Any, args: argparse.Namespace, platform: str, long_e
         if platform == "amd" and requested_modes & QUANTIZED and not paths.onnx_fp32_path.is_file():
             from stereo_runtime.model_artifacts import prepare_model_artifacts
 
-            height, width = requested_size(long_edge)
+            height, width = requested_size(long_edge, spec.model_id)
             try:
                 prepared = prepare_model_artifacts(
                     spec.name,
@@ -480,7 +483,7 @@ def _ensure_artifacts(spec: Any, args: argparse.Namespace, platform: str, long_e
         return None, None, "no local ONNX/engine artifact and --download was not requested"
     from stereo_runtime.model_artifacts import prepare_model_artifacts
 
-    height, width = requested_size(long_edge)
+    height, width = requested_size(long_edge, spec.model_id)
     download_root = Path(args.cache_dir) / platform
     try:
         prepared = prepare_model_artifacts(
@@ -546,7 +549,7 @@ def _provider_for(
         onnx_dtype="fp32" if source_onnx == fp32 else "fp16",
         precision=precision,
         calibration_dir=samples_dir,
-        build_engine=True,
+        build_engine=not engine_path.is_file(),
         force_rebuild=bool(
             args.force_rebuild
             or (
@@ -717,6 +720,32 @@ def _check_precision(provider: Any, precision: str, sample_depths: list[Any]) ->
     return True, None
 
 
+def _resume_mode_complete(run: dict[str, Any] | None, *, retry_terminal_failures: bool) -> bool:
+    """Return whether a saved mode may be reused by ``--resume``.
+
+    Completed failures are terminal measurements. Resume must not silently
+    retry them after their generated artifacts have been cleaned up; explicit
+    force-rebuild flags opt into a retry instead.
+    """
+
+    status = str((run or {}).get("status") or "")
+    if status in {"ok", "unsupported"}:
+        return True
+    if retry_terminal_failures:
+        return False
+    return status in {"failed", "quality_failed", "unavailable"}
+
+
+def _select_quality_reference(fp32_reference: list[Any], fp16_reference: list[Any]) -> tuple[list[Any], str | None]:
+    """Prefer FP32 for accuracy; retain FP16 only as the speed baseline."""
+
+    if fp32_reference:
+        return fp32_reference, "fp32"
+    if fp16_reference:
+        return fp16_reference, "fp16"
+    return [], None
+
+
 def _run_mode(
     *,
     platform: str,
@@ -759,7 +788,7 @@ def _run_mode(
             load()
         antialias_strength = max(0.0, float(args.depth_antialias_strength))
         first_frames = [
-            _read_rgb(path, long_edge, frame)
+            _read_rgb(path, long_edge, frame, spec.model_id)
             for path in sample_paths
             for frame in range(run["temporal_frames"])
         ]
@@ -778,7 +807,7 @@ def _run_mode(
         depths: list[Any] = []
         for sample_path in sample_paths:
             frames = [
-                _read_rgb(sample_path, long_edge, frame)
+                _read_rgb(sample_path, long_edge, frame, spec.model_id)
                 for frame in range(run["temporal_frames"])
             ]
             reset = getattr(provider, "reset", None)
@@ -808,7 +837,7 @@ def _run_mode(
         timings: list[float] = []
         for _ in range(max(0, int(args.warmup))):
             frames = [
-                _read_rgb(sample_paths[0], long_edge, frame)
+                _read_rgb(sample_paths[0], long_edge, frame, spec.model_id)
                 for frame in range(run["temporal_frames"])
             ]
             for result, depth in _iter_depth(provider, frames, antialias_strength=antialias_strength):
@@ -817,7 +846,7 @@ def _run_mode(
         measured_start = time.perf_counter()
         for _ in range(max(1, int(args.iters))):
             frames = [
-                _read_rgb(sample_paths[0], long_edge, frame)
+                _read_rgb(sample_paths[0], long_edge, frame, spec.model_id)
                 for frame in range(run["temporal_frames"])
             ]
             iteration_start = time.perf_counter()
@@ -996,10 +1025,14 @@ def run_platform(args: argparse.Namespace) -> int:
                 args.force_rebuild_quantized = True
         existing_runs = existing_entry.get("runs", {}) if isinstance(existing_entry, dict) else {}
         if existing_runs:
+            retry_terminal_failures = bool(args.force_rebuild or args.force_rebuild_quantized)
             pending_modes = [
                 mode
                 for mode in modes
-                if existing_runs.get(mode, {}).get("status") not in {"ok", "unsupported"}
+                if not _resume_mode_complete(
+                    existing_runs.get(mode),
+                    retry_terminal_failures=retry_terminal_failures,
+                )
             ]
             pending_unavailable = [
                 mode
@@ -1055,7 +1088,8 @@ def run_platform(args: argparse.Namespace) -> int:
             "runs": runs,
         }
         sample_paths, _ = _sample_inputs(Path(args.samples_dir), long_edge, spec.family in TEMPORAL_FAMILIES, args.temporal_frames)
-        reference: list[Any] = []
+        fp32_reference: list[Any] = []
+        fp16_reference: list[Any] = []
         for mode in modes:
             if mode not in {"fp16", "fp32"} and "fp16" not in modes:
                 continue
@@ -1071,9 +1105,13 @@ def run_platform(args: argparse.Namespace) -> int:
                 sample_paths=sample_paths,
                 args=args,
             )
+            if mode == "fp32":
+                fp32_reference = depths
             if mode == "fp16":
-                reference = depths
+                fp16_reference = depths
             if mode in QUANTIZED:
+                reference, reference_precision = _select_quality_reference(fp32_reference, fp16_reference)
+                run["quality_reference_precision"] = reference_precision
                 if reference:
                     try:
                         run["quality"] = [
@@ -1091,7 +1129,7 @@ def run_platform(args: argparse.Namespace) -> int:
                 else:
                     run["quality"] = []
                     run["quality_gate_pass"] = False
-                    run["error"] = run.get("error") or "FP16 reference unavailable"
+                    run["error"] = run.get("error") or f"{str(reference_precision or 'floating-point').upper()} reference unavailable"
                 if run["status"] == "ok" and not run["quality_gate_pass"]:
                     run["status"] = "quality_failed"
             state["runs"][key]["runs"][mode] = run
@@ -1209,6 +1247,7 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
                     default=None,
                 ),
                 "quality_pass": run.get("quality_gate_pass"),
+                "quality_reference_precision": run.get("quality_reference_precision"),
                 "precision_label_pass": run.get("precision_label_pass"),
                 "gpu_only": (run.get("provider") or {}).get("gpu_only"),
                 "cpu_fallback_rejected": (run.get("provider") or {}).get("cpu_fallback_rejected"),
@@ -1303,6 +1342,7 @@ def _runtime_validation_profile(states: list[dict[str, Any]], rows: list[dict[st
             "artifact_path": row.get("artifact_path"),
             "artifact_size_bytes": row.get("artifact_size_bytes"),
             "quality_pass": bool(row.get("quality_pass")),
+            "quality_reference_precision": row.get("quality_reference_precision"),
             "finite": bool(row.get("finite")),
             "zero_free": zero_count == 0 if zero_count is not None else False,
             "nonfinite_count": row.get("nonfinite_count"),
