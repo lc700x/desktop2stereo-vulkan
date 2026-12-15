@@ -633,6 +633,26 @@ def _parse_tensorrt_onnx(parser: Any, onnx_path: Path) -> bool:
         return parser.parse(data)
 
 
+def _tensorrt_qdq_network_summary(trt: Any, network: Any) -> dict[str, int]:
+    """Count explicit Q/DQ layers imported into a TensorRT network before build."""
+
+    layer_types = getattr(trt, "LayerType", None)
+    quantize_type = getattr(layer_types, "QUANTIZE", None)
+    dequantize_type = getattr(layer_types, "DEQUANTIZE", None)
+    quantize_layers = 0
+    dequantize_layers = 0
+    for index in range(int(getattr(network, "num_layers", 0))):
+        layer = network.get_layer(index)
+        if quantize_type is not None and layer.type == quantize_type:
+            quantize_layers += 1
+        if dequantize_type is not None and layer.type == dequantize_type:
+            dequantize_layers += 1
+    return {
+        "quantize_layers": quantize_layers,
+        "dequantize_layers": dequantize_layers,
+    }
+
+
 def _make_tensorrt_entropy_calibrator(
     trt: Any,
     samples: Sequence[torch.Tensor],
@@ -758,12 +778,16 @@ def build_native_tensorrt_engine(
             calibration_data=calibration_data or (),
         )
     elif precision == "int8":
-        from stereo_runtime.onnx_fp8_quantization import quantize_onnx_int8_modelopt
+        from stereo_runtime.migraphx_quantization import quantize_onnx_int8_qdq
 
+        # Full-graph transformer INT8 quantizes attention/MLP/depth-head paths
+        # and produces speckled depth rankings even when outputs stay finite.
+        # Use the validated symmetric Conv-only Q/DQ graph; unsupported float
+        # layers are lowered to FP16 below (weak-typed INT8 cannot mix FP8).
         quantization_source = engine_path.with_name(
-            f"{engine_path.stem}_int8_modelopt_qdq.onnx"
+            f"{engine_path.stem}_int8_qdq.onnx"
         )
-        quantize_onnx_int8_modelopt(
+        quantize_onnx_int8_qdq(
             onnx_path,
             quantization_source,
             calibration_data=calibration_data or (),
@@ -808,6 +832,19 @@ def build_native_tensorrt_engine(
     if not parsed:
         errors = [str(parser.get_error(index)) for index in range(parser.num_errors)]
         raise RuntimeError("TensorRT ONNX parse failed: " + "; ".join(errors))
+    if precision == "int8" and hasattr(trt.LayerType, "QUANTIZE") and hasattr(trt.LayerType, "DEQUANTIZE"):
+        qdq_network = _tensorrt_qdq_network_summary(trt, network)
+        if qdq_network["quantize_layers"] == 0 or qdq_network["dequantize_layers"] == 0:
+            raise RuntimeError(
+                "TensorRT INT8 build did not import explicit Q/DQ layers; refusing an "
+                f"implicit calibrated fallback: {qdq_network}"
+            )
+        print(
+            "[TensorRT] Imported explicit INT8 Q/DQ layers: "
+            f"quantize={qdq_network['quantize_layers']} "
+            f"dequantize={qdq_network['dequantize_layers']}",
+            flush=True,
+        )
 
     config = builder.create_builder_config()
     if stabilize_sensitive_layers:
@@ -850,12 +887,13 @@ def build_native_tensorrt_engine(
         config.set_flag(trt.BuilderFlag.FP16)
     elif precision == "int8":
         config.set_flag(trt.BuilderFlag.INT8)
-        # TensorRT weak-typed networks reject INT8+FP8 mixed precision on
-        # Blackwell. Keep FP16 as the validated fallback for INT8 graphs;
-        # FP8 remains a separate target-precision build.
+        # Non-quantized layers are explicitly lowered to FP16, so TensorRT
+        # requires FP16 to be configured in the builder. Keep the explicit
+        # Q/DQ scales authoritative with OBEY_PRECISION_CONSTRAINTS and do not
+        # attach an implicit entropy calibrator.
         config.set_flag(trt.BuilderFlag.FP16)
-        if hasattr(trt.QuantizationFlag, "CALIBRATE_BEFORE_FUSION"):
-            config.set_quantization_flag(trt.QuantizationFlag.CALIBRATE_BEFORE_FUSION)
+        if hasattr(trt.BuilderFlag, "OBEY_PRECISION_CONSTRAINTS"):
+            config.set_flag(trt.BuilderFlag.OBEY_PRECISION_CONSTRAINTS)
     elif precision in {"nvfp4", "mxfp4"}:
         if not hasattr(trt.BuilderFlag, "FP4"):
             raise RuntimeError("This TensorRT build does not expose BuilderFlag.FP4")
@@ -880,17 +918,6 @@ def build_native_tensorrt_engine(
     profile = builder.create_optimization_profile()
     profile.set_shape(input_tensor.name, input_shape, input_shape, input_shape)
     config.add_optimization_profile(profile)
-    calibrator = None
-    if precision == "int8":
-        calibrator = _make_tensorrt_entropy_calibrator(
-            trt,
-            calibration_data or (),
-            calibration_cache_path,
-            device=torch.device("cuda"),
-        )
-        config.int8_calibrator = calibrator
-        if hasattr(config, "set_calibration_profile"):
-            config.set_calibration_profile(profile)
 
     build_desc = f"Building TensorRT engine: {engine_path.name}"
     monitor = _attach_tensorrt_progress_monitor(trt, config, build_desc)
