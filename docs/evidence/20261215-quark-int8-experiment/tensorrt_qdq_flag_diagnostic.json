@@ -1,0 +1,98 @@
+{
+  "target": "Distill-Any-Depth-Base",
+  "graph": "mixed INT8 + FP16 (attention-excluded, channel weights)",
+  "runtime": "TensorRT 10.14.1.48.post1",
+  "metric": "per-sample raw-output Spearman vs TensorRT FP32 engine",
+  "samples": [
+    "sea.jpg",
+    "sky.jpg",
+    "suolve.png"
+  ],
+  "note": "Enabling BuilderFlag.FP16 with explicit Quark Q/DQ layers corrupts TensorRT output. Explicit QDQ must use INT8 + OBEY_PRECISION_CONSTRAINTS without FP16 weak typing; FP16 casts already embedded in the ONNX graph preserve FP16 for non-quantized ops.",
+  "variants": {
+    "INT8+FP16+OBEY_PRECISION_CONSTRAINTS": {
+      "spearman": [
+        0.9385,
+        0.8849,
+        -0.2338
+      ],
+      "mean_abs_diff": [
+        4.8563,
+        4.9921,
+        0.945
+      ]
+    },
+    "INT8+FP16": {
+      "spearman": [
+        0.9203,
+        0.7715,
+        0.2485
+      ],
+      "mean_abs_diff": [
+        4.0053,
+        4.505,
+        1.4194
+      ]
+    },
+    "INT8": {
+      "spearman": [
+        0.9889,
+        0.9676,
+        0.8934
+      ],
+      "mean_abs_diff": [
+        0.5394,
+        0.3269,
+        1.0078
+      ]
+    },
+    "INT8+OBEY_PRECISION_CONSTRAINTS": {
+      "spearman": [
+        0.9884,
+        0.9675,
+        0.8971
+      ],
+      "mean_abs_diff": [
+        0.4964,
+        0.332,
+        1.0487
+      ]
+    },
+    "INT8+TF32": {
+      "spearman": [
+        0.9889,
+        0.9676,
+        0.8934
+      ],
+      "mean_abs_diff": [
+        0.5394,
+        0.3269,
+        1.0078
+      ]
+    },
+    "FP16+OBEY_PRECISION_CONSTRAINTS": {
+      "spearman": [
+        0.753,
+        0.6986,
+        -0.3863
+      ],
+      "mean_abs_diff": [
+        3.1121,
+        3.5712,
+        3.9875
+      ]
+    },
+    "FP16": {
+      "spearman": [
+        0.8816,
+        0.8433,
+        -0.2564
+      ],
+      "mean_abs_diff": [
+        3.284,
+        3.6527,
+        3.4495
+      ]
+    }
+  }
+}

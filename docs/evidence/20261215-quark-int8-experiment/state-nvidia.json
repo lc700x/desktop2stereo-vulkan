@@ -1,0 +1,1367 @@
+{
+  "platform": "nvidia",
+  "environment": {
+    "platform": "nvidia",
+    "python": "python.exe",
+    "torch": "2.11.0+cu128",
+    "torch_cuda": "12.8",
+    "torch_hip": null,
+    "cuda_available": true,
+    "gpu": "NVIDIA GeForce RTX 5070 Ti",
+    "gpu_memory_mb": 16275.75,
+    "gpu_capability": [
+      12,
+      0
+    ],
+    "gcn_arch": "sm_120",
+    "tensorrt": "10.14.1.48.post1"
+  },
+  "benchmark_config": {
+    "warmup": 10,
+    "iterations": 50,
+    "validation_samples": 3,
+    "speed_gate": {
+      "min_fps_ratio": 1.1,
+      "max_p95_ratio": 1.05
+    },
+    "quality_gate": {
+      "min_spearman": 0.98,
+      "max_normalized_mae": 0.05,
+      "min_boundary_f1": 0.85,
+      "int8_detail_noise_ratio": 0.35
+    },
+    "cpu_fallback": false
+  },
+  "models": {
+    "Distill-Any-Depth-Base": {
+      "model": "Distill-Any-Depth-Base",
+      "model_id": "lc700x/Distill-Any-Depth-Base-hf",
+      "family": "distill-any-depth",
+      "long_edge": 518,
+      "request_height": 294,
+      "request_width": 518,
+      "validation_samples": [
+        "sea.jpg",
+        "sky.jpg",
+        "suolve.png"
+      ],
+      "runs": {
+        "fp32": {
+          "mode": "fp32",
+          "label": "FP32",
+          "status": "ok",
+          "error": null,
+          "gpu_only": true,
+          "cpu_fallback_rejected": true,
+          "compile_seconds": 0.006394099998942693,
+          "artifact_size_bytes": 391324340,
+          "load_seconds": 0.22545030000037514,
+          "engine_input_size": [
+            294,
+            518
+          ],
+          "engine_input_dtype": "torch.float32",
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.24002417922019958
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.20068977773189545
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.36285001039505005
+            }
+          ],
+          "quality": [],
+          "quality_pass": true,
+          "finite": true,
+          "zero_free": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "spearman": null,
+          "normalized_mae": null,
+          "normalized_rmse": null,
+          "boundary_f1": null,
+          "detail_noise_ratio": null,
+          "raw_output_semantics": "relative_inverse_depth",
+          "artifacts": [
+            "visuals/nvidia/Distill-Any-Depth-Base/fp32/sea_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/fp32/sky_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/fp32/suolve_depth.png"
+          ],
+          "fps": 114.21835809109842,
+          "mean_ms": 8.755159999782336,
+          "median_ms": 8.595500000410539,
+          "p90_ms": 9.189899999910267,
+          "p95_ms": 9.425399999599904,
+          "p99_ms": 9.639699999752338,
+          "min_ms": 8.457099998850026,
+          "max_ms": 9.639699999752338,
+          "iterations": 50,
+          "warmup": 10,
+          "peak_vram_mb": 488.0,
+          "speed_baseline_mode": "fp32",
+          "classification": "baseline"
+        },
+        "fp16": {
+          "mode": "fp16",
+          "label": "FP16",
+          "status": "quality_failed",
+          "error": null,
+          "gpu_only": true,
+          "cpu_fallback_rejected": true,
+          "compile_seconds": 0.00017120000120485201,
+          "artifact_size_bytes": 198446556,
+          "load_seconds": 0.2781636999989132,
+          "engine_input_size": [
+            294,
+            518
+          ],
+          "engine_input_dtype": "torch.float16",
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.23994770646095276
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.20082858204841614
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.36043795943260193
+            }
+          ],
+          "quality": [
+            {
+              "spearman": 0.9999991059303284,
+              "normalized_mae": 0.0002818313965767263,
+              "normalized_rmse": 0.0005444054738967881,
+              "boundary_f1": 0.990752368991894,
+              "max_abs": 0.010562539100646973,
+              "detail_noise_ratio": 0.011695658539489912,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": true,
+              "noise_pass": true,
+              "boundary_pass": true,
+              "quality_pass": true,
+              "production_quality_pass": true
+            },
+            {
+              "spearman": 0.999997615814209,
+              "normalized_mae": 0.0002399326540490837,
+              "normalized_rmse": 0.0005270961590397109,
+              "boundary_f1": 0.9733495238703904,
+              "max_abs": 0.0061517134308815,
+              "detail_noise_ratio": 0.010321321750743984,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": true,
+              "noise_pass": true,
+              "boundary_pass": true,
+              "quality_pass": true,
+              "production_quality_pass": true
+            },
+            {
+              "spearman": 0.9998563528060913,
+              "normalized_mae": 0.004371188493695906,
+              "normalized_rmse": 0.005581245719354486,
+              "boundary_f1": 0.6199451052150046,
+              "max_abs": 0.022608458995819092,
+              "detail_noise_ratio": 0.0930754533335163,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": true,
+              "noise_pass": true,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            }
+          ],
+          "quality_pass": false,
+          "finite": true,
+          "zero_free": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "spearman": 0.9999510248502096,
+          "normalized_mae": 0.001630984181440572,
+          "normalized_rmse": 0.0022175824507636617,
+          "boundary_f1": 0.8613489993590964,
+          "detail_noise_ratio": 0.03836414454125007,
+          "raw_output_semantics": "relative_inverse_depth",
+          "artifacts": [
+            "visuals/nvidia/Distill-Any-Depth-Base/fp16/sea_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/fp16/sea_diff.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/fp16/sky_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/fp16/sky_diff.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/fp16/suolve_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/fp16/suolve_diff.png"
+          ],
+          "fps": 257.39667969408566,
+          "mean_ms": 3.885053999874799,
+          "median_ms": 3.459199999269913,
+          "p90_ms": 4.008199999589124,
+          "p95_ms": 4.405699999551871,
+          "p99_ms": 17.692399998850306,
+          "min_ms": 3.364900001542992,
+          "max_ms": 17.692399998850306,
+          "iterations": 50,
+          "warmup": 10,
+          "peak_vram_mb": 240.0,
+          "speed_baseline_mode": "fp32",
+          "classification": "quality_failed"
+        },
+        "legacy_int8": {
+          "mode": "legacy_int8",
+          "label": "Legacy INT8",
+          "status": "ok",
+          "source": "production gpu_precision_validation.json",
+          "fps": 53.198042907372866,
+          "mean_ms": 18.797684000164736,
+          "p95_ms": 36.06870000112394,
+          "quality_pass": true,
+          "spearman": 0.9717734456062317,
+          "normalized_mae": 0.026380684836131884,
+          "boundary_f1": 0.20763146772927607,
+          "detail_noise_ratio": null,
+          "speed_baseline_mode": "fp32",
+          "fps_ratio_vs_baseline": 0.4657573773293353,
+          "p95_ratio_vs_baseline": 3.826755363449298,
+          "speed_gate_pass": false,
+          "classification": "quality_pass_no_speed_gain"
+        },
+        "quark_int8": {
+          "mode": "quark_int8",
+          "label": "Quark INT8",
+          "status": "quality_failed",
+          "error": null,
+          "gpu_only": true,
+          "cpu_fallback_rejected": true,
+          "qdq_summary": {
+            "quantize_nodes": 255,
+            "dequantize_nodes": 358,
+            "scale_count": 613,
+            "zero_point_count": 613,
+            "quantized_compute_ops": {
+              "Conv": 31,
+              "Gemm": 72,
+              "MatMul": 24,
+              "ConvTranspose": 2
+            },
+            "total_quantized_compute_ops": 129,
+            "domains": [
+              "",
+              "ai.onnx"
+            ]
+          },
+          "compile_seconds": 27.716921100000036,
+          "artifact_size_bytes": 130147964,
+          "load_seconds": 0.20339419999982056,
+          "engine_input_size": [
+            294,
+            518
+          ],
+          "engine_input_dtype": "torch.float32",
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.27666741609573364
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.2246779054403305
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.49170297384262085
+            }
+          ],
+          "quality": [
+            {
+              "spearman": 0.8789032101631165,
+              "normalized_mae": 0.053504239944924696,
+              "normalized_rmse": 0.08174065389962079,
+              "boundary_f1": 0.5457476430071808,
+              "max_abs": 0.3563002347946167,
+              "detail_noise_ratio": 0.3240502238714184,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": true,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            },
+            {
+              "spearman": 0.8071601390838623,
+              "normalized_mae": 0.026815103140406204,
+              "normalized_rmse": 0.036949203760248725,
+              "boundary_f1": 0.4631423653798869,
+              "max_abs": 0.23753690719604492,
+              "detail_noise_ratio": 0.2970600842085138,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": true,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            },
+            {
+              "spearman": 0.30180609226226807,
+              "normalized_mae": 0.3054543594378109,
+              "normalized_rmse": 0.36568677184621223,
+              "boundary_f1": 0.022906284629829927,
+              "max_abs": 0.9999989867210388,
+              "detail_noise_ratio": 3.9723136061250215,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": false,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            }
+          ],
+          "quality_pass": false,
+          "finite": true,
+          "zero_free": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "spearman": 0.6626231471697489,
+          "normalized_mae": 0.1285912341743806,
+          "normalized_rmse": 0.16145887650202725,
+          "boundary_f1": 0.3439320976722992,
+          "detail_noise_ratio": 1.5311413047349847,
+          "raw_output_semantics": "relative_inverse_depth",
+          "artifacts": [
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8/sea_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8/sea_diff.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8/sky_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8/sky_diff.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8/suolve_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8/suolve_diff.png"
+          ],
+          "fps": 177.00687743140637,
+          "mean_ms": 5.649497999802406,
+          "median_ms": 5.546899998989829,
+          "p90_ms": 6.11409999874013,
+          "p95_ms": 6.19869999900402,
+          "p99_ms": 6.291100000453298,
+          "min_ms": 5.4335999993782025,
+          "max_ms": 6.291100000453298,
+          "iterations": 50,
+          "warmup": 10,
+          "peak_vram_mb": 194.0,
+          "speed_baseline_mode": "fp32",
+          "classification": "quality_failed",
+          "speed_gate_pass": false,
+          "quark_weight_granularity": "channel",
+          "quark_report": {
+            "quark_version": "0.14",
+            "onnx_version": "1.22.0",
+            "calibration_samples": 10,
+            "excluded_nodes": [],
+            "quantize_seconds": 42.18081720000009,
+            "output_bytes": 99002590,
+            "migraphx_output_bytes": null,
+            "raw_qdq_summary": {
+              "quantize_nodes": 255,
+              "dequantize_nodes": 358,
+              "scale_count": 613,
+              "zero_point_count": 613,
+              "quantized_compute_ops": {
+                "Conv": 2,
+                "Gemm": 8
+              },
+              "total_quantized_compute_ops": 10,
+              "domains": [
+                "",
+                "ai.onnx"
+              ]
+            },
+            "final_qdq_summary": {
+              "quantize_nodes": 255,
+              "dequantize_nodes": 358,
+              "scale_count": 613,
+              "zero_point_count": 613,
+              "quantized_compute_ops": {
+                "Conv": 3,
+                "Gemm": 8
+              },
+              "total_quantized_compute_ops": 11,
+              "domains": [
+                "",
+                "ai.onnx"
+              ]
+            },
+            "fp16_lowering": true,
+            "config": {
+              "activation": "per-tensor symmetric INT8",
+              "weight": "per-channel symmetric INT8",
+              "calibration": "LayerwisePercentile",
+              "ops": [
+                "Conv",
+                "MatMul",
+                "Gemm"
+              ],
+              "force_quantize_no_input_check": true
+            }
+          }
+        },
+        "quark_int8_mixattn": {
+          "mode": "quark_int8_mixattn",
+          "label": "Quark INT8 + FP16 mixed",
+          "status": "quality_failed",
+          "error": null,
+          "gpu_only": true,
+          "cpu_fallback_rejected": true,
+          "qdq_summary": {
+            "quantize_nodes": 183,
+            "dequantize_nodes": 286,
+            "scale_count": 469,
+            "zero_point_count": 469,
+            "quantized_compute_ops": {
+              "Conv": 31,
+              "Gemm": 72,
+              "MatMul": 12,
+              "ConvTranspose": 2
+            },
+            "total_quantized_compute_ops": 117,
+            "domains": [
+              "",
+              "ai.onnx"
+            ]
+          },
+          "compile_seconds": 19.685114899999462,
+          "artifact_size_bytes": 129762004,
+          "load_seconds": 0.1963408999999956,
+          "engine_input_size": [
+            294,
+            518
+          ],
+          "engine_input_dtype": "torch.float32",
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.2831735610961914
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.22409313917160034
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3290407061576843
+            }
+          ],
+          "quality": [
+            {
+              "spearman": 0.9962109327316284,
+              "normalized_mae": 0.04696268512168015,
+              "normalized_rmse": 0.06866862754418522,
+              "boundary_f1": 0.831512489706286,
+              "max_abs": 0.2321116328239441,
+              "detail_noise_ratio": 0.21439535509535282,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": true,
+              "noise_pass": true,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            },
+            {
+              "spearman": 0.999137282371521,
+              "normalized_mae": 0.025195733114325252,
+              "normalized_rmse": 0.043186963817149364,
+              "boundary_f1": 0.6597053502196949,
+              "max_abs": 0.1442718207836151,
+              "detail_noise_ratio": 0.15347018387067227,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": true,
+              "noise_pass": true,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            },
+            {
+              "spearman": 0.8945964574813843,
+              "normalized_mae": 0.08953810236320052,
+              "normalized_rmse": 0.11968637788472879,
+              "boundary_f1": 0.02618186231010186,
+              "max_abs": 0.5496742725372314,
+              "detail_noise_ratio": 1.4651887856247998,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": false,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            }
+          ],
+          "quality_pass": false,
+          "finite": true,
+          "zero_free": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "spearman": 0.9633148908615112,
+          "normalized_mae": 0.05389884019973531,
+          "normalized_rmse": 0.07718065641535446,
+          "boundary_f1": 0.505799900745361,
+          "detail_noise_ratio": 0.6110181081969416,
+          "raw_output_semantics": "relative_inverse_depth",
+          "artifacts": [
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8_mixattn/sea_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8_mixattn/sea_diff.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8_mixattn/sky_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8_mixattn/sky_diff.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8_mixattn/suolve_depth.png",
+            "visuals/nvidia/Distill-Any-Depth-Base/quark_int8_mixattn/suolve_diff.png"
+          ],
+          "fps": 180.15434183164209,
+          "mean_ms": 5.550795999879483,
+          "median_ms": 5.474800000229152,
+          "p90_ms": 5.813099998704274,
+          "p95_ms": 6.01239999923564,
+          "p99_ms": 6.033999999999651,
+          "min_ms": 5.345399998986977,
+          "max_ms": 6.033999999999651,
+          "iterations": 50,
+          "warmup": 10,
+          "peak_vram_mb": 216.0,
+          "speed_baseline_mode": "fp32",
+          "classification": "quality_failed",
+          "speed_gate_pass": false,
+          "quark_weight_granularity": "channel",
+          "quark_report": {
+            "quark_version": "0.14",
+            "onnx_version": "1.22.0",
+            "calibration_samples": 10,
+            "excluded_nodes": [
+              "/model/backbone/encoder/layer.0/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.0/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.1/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.1/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.10/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.10/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.11/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.11/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.2/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.2/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.3/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.3/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.4/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.4/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.5/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.5/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.6/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.6/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.7/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.7/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.8/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.8/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.9/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.9/attention/attention/MatMul_1"
+            ],
+            "quantize_seconds": 43.99542309999924,
+            "output_bytes": 98844870,
+            "migraphx_output_bytes": null,
+            "raw_qdq_summary": {
+              "quantize_nodes": 183,
+              "dequantize_nodes": 286,
+              "scale_count": 469,
+              "zero_point_count": 469,
+              "quantized_compute_ops": {
+                "Conv": 1,
+                "Gemm": 2
+              },
+              "total_quantized_compute_ops": 3,
+              "domains": [
+                "",
+                "ai.onnx"
+              ]
+            },
+            "final_qdq_summary": {
+              "quantize_nodes": 183,
+              "dequantize_nodes": 286,
+              "scale_count": 469,
+              "zero_point_count": 469,
+              "quantized_compute_ops": {
+                "Conv": 2,
+                "Gemm": 2
+              },
+              "total_quantized_compute_ops": 4,
+              "domains": [
+                "",
+                "ai.onnx"
+              ]
+            },
+            "fp16_lowering": true,
+            "config": {
+              "activation": "per-tensor symmetric INT8",
+              "weight": "per-channel symmetric INT8",
+              "calibration": "LayerwisePercentile",
+              "ops": [
+                "Conv",
+                "MatMul",
+                "Gemm"
+              ],
+              "force_quantize_no_input_check": true
+            },
+            "attention_exclusions": [
+              "/model/backbone/encoder/layer.0/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.0/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.1/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.1/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.10/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.10/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.11/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.11/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.2/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.2/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.3/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.3/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.4/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.4/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.5/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.5/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.6/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.6/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.7/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.7/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.8/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.8/attention/attention/MatMul_1",
+              "/model/backbone/encoder/layer.9/attention/attention/MatMul",
+              "/model/backbone/encoder/layer.9/attention/attention/MatMul_1"
+            ]
+          }
+        }
+      },
+      "legacy_validation_reference": {
+        "status": "ok",
+        "fps": 53.198042907372866,
+        "mean_ms": 18.797684000164736,
+        "p95_ms": 36.06870000112394,
+        "quality_pass": true,
+        "spearman": 0.9717734456062317,
+        "normalized_mae": 0.026380684836131884,
+        "boundary_f1": 0.20763146772927607,
+        "detail_noise_ratio": null
+      }
+    },
+    "DepthPro2-B": {
+      "model": "DepthPro2-B",
+      "model_id": "lc700x/DepthPro2",
+      "family": "depth-pro-2",
+      "long_edge": 512,
+      "request_height": 291,
+      "request_width": 512,
+      "validation_samples": [
+        "sea.jpg",
+        "sky.jpg",
+        "suolve.png"
+      ],
+      "runs": {
+        "fp32": {
+          "mode": "fp32",
+          "label": "FP32",
+          "status": "ok",
+          "error": null,
+          "gpu_only": true,
+          "cpu_fallback_rejected": true,
+          "compile_seconds": 0.007405199999993783,
+          "artifact_size_bytes": 390054868,
+          "load_seconds": 0.2764078999989579,
+          "engine_input_size": [
+            288,
+            512
+          ],
+          "engine_input_dtype": "torch.float32",
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.1933087706565857
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.18511250615119934
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.31902220845222473
+            }
+          ],
+          "quality": [],
+          "quality_pass": true,
+          "finite": true,
+          "zero_free": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "spearman": null,
+          "normalized_mae": null,
+          "normalized_rmse": null,
+          "boundary_f1": null,
+          "detail_noise_ratio": null,
+          "raw_output_semantics": "relative_inverse_depth",
+          "artifacts": [
+            "visuals/nvidia/DepthPro2-B/fp32/sea_depth.png",
+            "visuals/nvidia/DepthPro2-B/fp32/sky_depth.png",
+            "visuals/nvidia/DepthPro2-B/fp32/suolve_depth.png"
+          ],
+          "fps": 134.41290192082712,
+          "mean_ms": 7.439761999848997,
+          "median_ms": 7.282600000507955,
+          "p90_ms": 7.978499999808264,
+          "p95_ms": 8.083900000201538,
+          "p99_ms": 8.362300000953837,
+          "min_ms": 7.101600000169128,
+          "max_ms": 8.362300000953837,
+          "iterations": 50,
+          "warmup": 10,
+          "peak_vram_mb": 464.0,
+          "speed_baseline_mode": "fp32",
+          "classification": "baseline"
+        },
+        "fp16": {
+          "mode": "fp16",
+          "label": "FP16",
+          "status": "quality_failed",
+          "error": null,
+          "gpu_only": true,
+          "cpu_fallback_rejected": true,
+          "compile_seconds": 0.00023850000070524402,
+          "artifact_size_bytes": 199142524,
+          "load_seconds": 0.27004850000048464,
+          "engine_input_size": [
+            288,
+            512
+          ],
+          "engine_input_dtype": "torch.float16",
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.2166675180196762
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.19442418217658997
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.41560685634613037
+            }
+          ],
+          "quality": [
+            {
+              "spearman": 0.9983901381492615,
+              "normalized_mae": 0.03340666645643478,
+              "normalized_rmse": 0.06562727514525027,
+              "boundary_f1": 0.786585076609269,
+              "max_abs": 0.21781116724014282,
+              "detail_noise_ratio": 0.18478890926249408,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": true,
+              "noise_pass": true,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            },
+            {
+              "spearman": 0.999889075756073,
+              "normalized_mae": 0.010670840668393208,
+              "normalized_rmse": 0.021545620681903913,
+              "boundary_f1": 0.795260835398658,
+              "max_abs": 0.1157102882862091,
+              "detail_noise_ratio": 0.08267840192707958,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": true,
+              "noise_pass": true,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            },
+            {
+              "spearman": 0.7748304605484009,
+              "normalized_mae": 0.15723167294755222,
+              "normalized_rmse": 0.26783558940975677,
+              "boundary_f1": 0.28592441266598567,
+              "max_abs": 0.9999989867210388,
+              "detail_noise_ratio": 0.7394172677731127,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": false,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            }
+          ],
+          "quality_pass": false,
+          "finite": true,
+          "zero_free": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "spearman": 0.9243698914845785,
+          "normalized_mae": 0.06710306002412673,
+          "normalized_rmse": 0.11833616174563699,
+          "boundary_f1": 0.6225901082246376,
+          "detail_noise_ratio": 0.33562819298756214,
+          "raw_output_semantics": "relative_inverse_depth",
+          "artifacts": [
+            "visuals/nvidia/DepthPro2-B/fp16/sea_depth.png",
+            "visuals/nvidia/DepthPro2-B/fp16/sea_diff.png",
+            "visuals/nvidia/DepthPro2-B/fp16/sky_depth.png",
+            "visuals/nvidia/DepthPro2-B/fp16/sky_diff.png",
+            "visuals/nvidia/DepthPro2-B/fp16/suolve_depth.png",
+            "visuals/nvidia/DepthPro2-B/fp16/suolve_diff.png"
+          ],
+          "fps": 315.8491858120898,
+          "mean_ms": 3.166067999918596,
+          "median_ms": 3.095499999290041,
+          "p90_ms": 3.3499999990453944,
+          "p95_ms": 3.770900000745314,
+          "p99_ms": 3.8275000006251503,
+          "min_ms": 2.925499999037129,
+          "max_ms": 3.8275000006251503,
+          "iterations": 50,
+          "warmup": 10,
+          "peak_vram_mb": 238.0,
+          "speed_baseline_mode": "fp32",
+          "classification": "quality_failed"
+        },
+        "legacy_int8": {
+          "mode": "legacy_int8",
+          "label": "Legacy INT8",
+          "status": "failed",
+          "source": "production gpu_precision_validation.json",
+          "fps": null,
+          "mean_ms": null,
+          "p95_ms": null,
+          "quality_pass": false,
+          "spearman": null,
+          "normalized_mae": null,
+          "boundary_f1": null,
+          "detail_noise_ratio": null,
+          "speed_baseline_mode": "fp32",
+          "classification": "failed",
+          "speed_gate_pass": false
+        },
+        "quark_int8": {
+          "mode": "quark_int8",
+          "label": "Quark INT8",
+          "status": "quality_failed",
+          "error": null,
+          "gpu_only": true,
+          "cpu_fallback_rejected": true,
+          "qdq_summary": {
+            "quantize_nodes": 217,
+            "dequantize_nodes": 296,
+            "scale_count": 513,
+            "zero_point_count": 513,
+            "quantized_compute_ops": {
+              "Conv": 31,
+              "MatMul": 36,
+              "Gemm": 36,
+              "ConvTranspose": 3
+            },
+            "total_quantized_compute_ops": 106,
+            "domains": [
+              "",
+              "ai.onnx"
+            ]
+          },
+          "compile_seconds": 34.96384939999916,
+          "artifact_size_bytes": 103385428,
+          "load_seconds": 0.15721519999897282,
+          "engine_input_size": [
+            288,
+            512
+          ],
+          "engine_input_dtype": "torch.float32",
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.27180784940719604
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.21716681122779846
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4466972351074219
+            }
+          ],
+          "quality": [
+            {
+              "spearman": 0.8726754188537598,
+              "normalized_mae": 0.10498374320719928,
+              "normalized_rmse": 0.1409337432700703,
+              "boundary_f1": 0.14874163285788403,
+              "max_abs": 0.6262105703353882,
+              "detail_noise_ratio": 1.1488434826890155,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": false,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            },
+            {
+              "spearman": 0.8248366713523865,
+              "normalized_mae": 0.037190182156780584,
+              "normalized_rmse": 0.055013173556376624,
+              "boundary_f1": 0.22567500531500245,
+              "max_abs": 0.4584669768810272,
+              "detail_noise_ratio": 0.5688676793725197,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": false,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            },
+            {
+              "spearman": 0.5424329042434692,
+              "normalized_mae": 0.24314134261257564,
+              "normalized_rmse": 0.29080728961862223,
+              "boundary_f1": 0.17306091562618237,
+              "max_abs": 0.9999989867210388,
+              "detail_noise_ratio": 3.3329638758175295,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": false,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            }
+          ],
+          "quality_pass": false,
+          "finite": true,
+          "zero_free": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "spearman": 0.7466483314832052,
+          "normalized_mae": 0.12843842265885183,
+          "normalized_rmse": 0.1622514021483564,
+          "boundary_f1": 0.18249251793302293,
+          "detail_noise_ratio": 1.6835583459596881,
+          "raw_output_semantics": "relative_inverse_depth",
+          "artifacts": [
+            "visuals/nvidia/DepthPro2-B/quark_int8/sea_depth.png",
+            "visuals/nvidia/DepthPro2-B/quark_int8/sea_diff.png",
+            "visuals/nvidia/DepthPro2-B/quark_int8/sky_depth.png",
+            "visuals/nvidia/DepthPro2-B/quark_int8/sky_diff.png",
+            "visuals/nvidia/DepthPro2-B/quark_int8/suolve_depth.png",
+            "visuals/nvidia/DepthPro2-B/quark_int8/suolve_diff.png"
+          ],
+          "fps": 219.35751062275185,
+          "mean_ms": 4.558768000060809,
+          "median_ms": 4.467700000532204,
+          "p90_ms": 4.942300000038813,
+          "p95_ms": 5.215699999098433,
+          "p99_ms": 5.283000000417815,
+          "min_ms": 4.311200000302051,
+          "max_ms": 5.283000000417815,
+          "iterations": 50,
+          "warmup": 10,
+          "peak_vram_mb": 202.0,
+          "speed_baseline_mode": "fp32",
+          "classification": "quality_failed",
+          "speed_gate_pass": false,
+          "quark_weight_granularity": "channel",
+          "quark_report": {
+            "quark_version": "0.14",
+            "onnx_version": "1.22.0",
+            "calibration_samples": 10,
+            "excluded_nodes": [],
+            "quantize_seconds": 33.80140019999999,
+            "output_bytes": 99705315,
+            "migraphx_output_bytes": null,
+            "raw_qdq_summary": {
+              "quantize_nodes": 217,
+              "dequantize_nodes": 296,
+              "scale_count": 513,
+              "zero_point_count": 513,
+              "quantized_compute_ops": {
+                "Conv": 10,
+                "MatMul": 22,
+                "Gemm": 31,
+                "ConvTranspose": 2
+              },
+              "total_quantized_compute_ops": 65,
+              "domains": [
+                "",
+                "ai.onnx"
+              ]
+            },
+            "final_qdq_summary": {
+              "quantize_nodes": 217,
+              "dequantize_nodes": 296,
+              "scale_count": 513,
+              "zero_point_count": 513,
+              "quantized_compute_ops": {
+                "Conv": 7,
+                "MatMul": 23,
+                "Gemm": 33,
+                "ConvTranspose": 2
+              },
+              "total_quantized_compute_ops": 65,
+              "domains": [
+                "",
+                "ai.onnx"
+              ]
+            },
+            "fp16_lowering": true,
+            "config": {
+              "activation": "per-tensor symmetric INT8",
+              "weight": "per-channel symmetric INT8",
+              "calibration": "LayerwisePercentile",
+              "ops": [
+                "Conv",
+                "MatMul",
+                "Gemm"
+              ],
+              "force_quantize_no_input_check": true
+            }
+          }
+        },
+        "quark_int8_mixattn": {
+          "mode": "quark_int8_mixattn",
+          "label": "Quark INT8 + FP16 mixed",
+          "status": "quality_failed",
+          "error": null,
+          "gpu_only": true,
+          "cpu_fallback_rejected": true,
+          "qdq_summary": {
+            "quantize_nodes": 145,
+            "dequantize_nodes": 224,
+            "scale_count": 369,
+            "zero_point_count": 369,
+            "quantized_compute_ops": {
+              "Conv": 31,
+              "MatMul": 12,
+              "Gemm": 36,
+              "ConvTranspose": 3
+            },
+            "total_quantized_compute_ops": 82,
+            "domains": [
+              "",
+              "ai.onnx"
+            ]
+          },
+          "compile_seconds": 20.669147599999633,
+          "artifact_size_bytes": 103246516,
+          "load_seconds": 0.15626500000144006,
+          "engine_input_size": [
+            288,
+            512
+          ],
+          "engine_input_dtype": "torch.float32",
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.23390476405620575
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.20885322988033295
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.5148499011993408
+            }
+          ],
+          "quality": [
+            {
+              "spearman": 0.9391551613807678,
+              "normalized_mae": 0.05227839965311077,
+              "normalized_rmse": 0.07481835733363053,
+              "boundary_f1": 0.21332705439133504,
+              "max_abs": 0.40878602862358093,
+              "detail_noise_ratio": 0.7789944065255617,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": false,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            },
+            {
+              "spearman": 0.7474175691604614,
+              "normalized_mae": 0.02871274099247246,
+              "normalized_rmse": 0.03822510560788239,
+              "boundary_f1": 0.24510855494322598,
+              "max_abs": 0.272409588098526,
+              "detail_noise_ratio": 0.5255670628353617,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": false,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            },
+            {
+              "spearman": -0.13881118595600128,
+              "normalized_mae": 0.44207288766579417,
+              "normalized_rmse": 0.5136609176541854,
+              "boundary_f1": 0.1721063213138724,
+              "max_abs": 0.9999989867210388,
+              "detail_noise_ratio": 2.332934744915842,
+              "detail_noise_limit": 0.35,
+              "fidelity_pass": false,
+              "noise_pass": false,
+              "boundary_pass": false,
+              "quality_pass": false,
+              "production_quality_pass": false
+            }
+          ],
+          "quality_pass": false,
+          "finite": true,
+          "zero_free": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "spearman": 0.5159205148617426,
+          "normalized_mae": 0.1743546761037925,
+          "normalized_rmse": 0.20890146019856612,
+          "boundary_f1": 0.21018064354947782,
+          "detail_noise_ratio": 1.2124987380922552,
+          "raw_output_semantics": "relative_inverse_depth",
+          "artifacts": [
+            "visuals/nvidia/DepthPro2-B/quark_int8_mixattn/sea_depth.png",
+            "visuals/nvidia/DepthPro2-B/quark_int8_mixattn/sea_diff.png",
+            "visuals/nvidia/DepthPro2-B/quark_int8_mixattn/sky_depth.png",
+            "visuals/nvidia/DepthPro2-B/quark_int8_mixattn/sky_diff.png",
+            "visuals/nvidia/DepthPro2-B/quark_int8_mixattn/suolve_depth.png",
+            "visuals/nvidia/DepthPro2-B/quark_int8_mixattn/suolve_diff.png"
+          ],
+          "fps": 226.0310973573405,
+          "mean_ms": 4.42417000002024,
+          "median_ms": 4.331750000346801,
+          "p90_ms": 4.821399999855203,
+          "p95_ms": 4.915400000754744,
+          "p99_ms": 5.251900000075693,
+          "min_ms": 4.235799999150913,
+          "max_ms": 5.251900000075693,
+          "iterations": 50,
+          "warmup": 10,
+          "peak_vram_mb": 200.0,
+          "speed_baseline_mode": "fp32",
+          "classification": "quality_failed",
+          "speed_gate_pass": false,
+          "quark_weight_granularity": "channel",
+          "quark_report": {
+            "quark_version": "0.14",
+            "onnx_version": "1.22.0",
+            "calibration_samples": 10,
+            "excluded_nodes": [
+              "/blocks.0/attn/MatMul",
+              "/blocks.0/attn/MatMul_1",
+              "/blocks.1/attn/MatMul",
+              "/blocks.1/attn/MatMul_1",
+              "/blocks.10/attn/MatMul",
+              "/blocks.10/attn/MatMul_1",
+              "/blocks.11/attn/MatMul",
+              "/blocks.11/attn/MatMul_1",
+              "/blocks.2/attn/MatMul",
+              "/blocks.2/attn/MatMul_1",
+              "/blocks.3/attn/MatMul",
+              "/blocks.3/attn/MatMul_1",
+              "/blocks.4/attn/MatMul",
+              "/blocks.4/attn/MatMul_1",
+              "/blocks.5/attn/MatMul",
+              "/blocks.5/attn/MatMul_1",
+              "/blocks.6/attn/MatMul",
+              "/blocks.6/attn/MatMul_1",
+              "/blocks.7/attn/MatMul",
+              "/blocks.7/attn/MatMul_1",
+              "/blocks.8/attn/MatMul",
+              "/blocks.8/attn/MatMul_1",
+              "/blocks.9/attn/MatMul",
+              "/blocks.9/attn/MatMul_1"
+            ],
+            "quantize_seconds": 34.91729730000043,
+            "output_bytes": 99594603,
+            "migraphx_output_bytes": null,
+            "raw_qdq_summary": {
+              "quantize_nodes": 145,
+              "dequantize_nodes": 224,
+              "scale_count": 369,
+              "zero_point_count": 369,
+              "quantized_compute_ops": {
+                "Conv": 10,
+                "MatMul": 12,
+                "Gemm": 29,
+                "ConvTranspose": 2
+              },
+              "total_quantized_compute_ops": 53,
+              "domains": [
+                "",
+                "ai.onnx"
+              ]
+            },
+            "final_qdq_summary": {
+              "quantize_nodes": 145,
+              "dequantize_nodes": 224,
+              "scale_count": 369,
+              "zero_point_count": 369,
+              "quantized_compute_ops": {
+                "Conv": 10,
+                "MatMul": 13,
+                "Gemm": 28,
+                "ConvTranspose": 2
+              },
+              "total_quantized_compute_ops": 53,
+              "domains": [
+                "",
+                "ai.onnx"
+              ]
+            },
+            "fp16_lowering": true,
+            "config": {
+              "activation": "per-tensor symmetric INT8",
+              "weight": "per-channel symmetric INT8",
+              "calibration": "LayerwisePercentile",
+              "ops": [
+                "Conv",
+                "MatMul",
+                "Gemm"
+              ],
+              "force_quantize_no_input_check": true
+            },
+            "attention_exclusions": [
+              "/blocks.0/attn/MatMul",
+              "/blocks.0/attn/MatMul_1",
+              "/blocks.1/attn/MatMul",
+              "/blocks.1/attn/MatMul_1",
+              "/blocks.10/attn/MatMul",
+              "/blocks.10/attn/MatMul_1",
+              "/blocks.11/attn/MatMul",
+              "/blocks.11/attn/MatMul_1",
+              "/blocks.2/attn/MatMul",
+              "/blocks.2/attn/MatMul_1",
+              "/blocks.3/attn/MatMul",
+              "/blocks.3/attn/MatMul_1",
+              "/blocks.4/attn/MatMul",
+              "/blocks.4/attn/MatMul_1",
+              "/blocks.5/attn/MatMul",
+              "/blocks.5/attn/MatMul_1",
+              "/blocks.6/attn/MatMul",
+              "/blocks.6/attn/MatMul_1",
+              "/blocks.7/attn/MatMul",
+              "/blocks.7/attn/MatMul_1",
+              "/blocks.8/attn/MatMul",
+              "/blocks.8/attn/MatMul_1",
+              "/blocks.9/attn/MatMul",
+              "/blocks.9/attn/MatMul_1"
+            ]
+          }
+        }
+      },
+      "legacy_validation_reference": {
+        "status": "failed",
+        "fps": null,
+        "mean_ms": null,
+        "p95_ms": null,
+        "quality_pass": false,
+        "spearman": null,
+        "normalized_mae": null,
+        "boundary_f1": null,
+        "detail_noise_ratio": null
+      }
+    }
+  }
+}

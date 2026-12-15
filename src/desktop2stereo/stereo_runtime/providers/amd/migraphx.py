@@ -36,6 +36,67 @@ def _migraphx_output_index(name: str) -> int:
     return int(suffix or 0)
 
 
+def _flush_process_stdout() -> None:
+    """Flush both Python and C++ stdout before/after file-descriptor capture."""
+
+    import ctypes
+    import sys
+
+    sys.stdout.flush()
+    for library_name in (None, "msvcrt", "libc.so.6"):
+        try:
+            library = ctypes.CDLL(library_name) if library_name else ctypes.CDLL(None)
+            library.fflush(None)
+            return
+        except Exception:  # noqa: BLE001, S112 - best-effort flush across C runtimes
+            continue
+
+
+def _capture_migraphx_program_text(program: Any) -> str:
+    """Capture MIGraphX's C++ ``program.print()`` output without a huge to_py()."""
+
+    print_method = getattr(program, "print", None)
+    if not callable(print_method):
+        return ""
+
+    import os
+    import sys
+    import tempfile
+
+    sys.stdout.flush()
+    with tempfile.TemporaryFile(mode="w+b") as temporary:
+        saved_fd = os.dup(1)
+        try:
+            os.dup2(temporary.fileno(), 1)
+            print_method()
+            _flush_process_stdout()
+            temporary.seek(0)
+            return temporary.read().decode("utf-8", errors="replace")
+        finally:
+            try:
+                os.dup2(saved_fd, 1)
+            finally:
+                os.close(saved_fd)
+
+
+def _verify_migraphx_quantized_kernels(program: Any) -> dict[str, int]:
+    """Fail closed unless a compiled MIGraphX graph contains INT8 kernels."""
+
+    listing = _capture_migraphx_program_text(program).casefold()
+    counts = {
+        token: listing.count(token)
+        for token in ("quant_convolution", "quant_dot", "quant_gemm", "quantizelinear")
+    }
+    int8_kernel_count = sum(
+        counts[token] for token in ("quant_convolution", "quant_dot", "quant_gemm")
+    )
+    if int8_kernel_count == 0:
+        raise RuntimeError(
+            "MIGraphX prequantized INT8 graph compiled without quant_convolution/quant_dot/quant_gemm kernels"
+        )
+    return counts
+
+
 def _try_migraphx_fp8_fallback(mx: Any, program: Any) -> bool:
     """Prefer FP8 for non-quantized layers when the runtime supports it.
 
@@ -76,13 +137,20 @@ def build_migraphx_graph(
     force_fp32: bool = False,
     force: bool = False,
     stabilize_attention: bool = False,
+    prequantized_qdq: bool = False,
 ) -> Path:
     onnx_path = Path(onnx_path)
     graph_path = Path(graph_path)
     explicit_precision = precision is not None
     if precision is None:
         precision = "fp32" if force_fp32 else "fp16" if (fp16 is not False) else "fp32"
-    if precision in {"int8", "fp8"} and not calibration_data:
+    if prequantized_qdq and precision != "int8":
+        raise ValueError("prequantized_qdq is only supported for INT8 MIGraphX builds")
+    if prequantized_qdq:
+        # Always compile and verify the supplied Q/DQ graph instead of trusting
+        # a stale cached MIGraphX artifact.
+        force = True
+    if precision in {"int8", "fp8"} and not calibration_data and not prequantized_qdq:
         raise ValueError(f"{precision.upper()} MIGraphX builds require calibration data")
     if graph_path.exists() and not force and not stabilize_attention:
         if not onnx_path.exists() or graph_path.stat().st_mtime_ns >= onnx_path.stat().st_mtime_ns:
@@ -118,27 +186,44 @@ def build_migraphx_graph(
     temporary_quantized_source: Path | None = None
     fp8_fallback_program: Any | None = None
     if precision == "int8":
-        # MIGraphX's built-in INT8 pass quantizes every Conv and MatMul input
-        # in one block. On transformer-style depth models the compounded
-        # activation error destroys the output ordering. Offline QLinear
-        # quantization keeps the float32 boundary and limits integer kernels
-        # to convolution layers, which is safer and compilable on MIGraphX.
-        from stereo_runtime.migraphx_quantization import (
-            quantize_onnx_int8_for_migraphx,
-            remove_onnx_with_external_data,
-        )
+        if prequantized_qdq:
+            # Compile the supplied Q/DQ graph as-is. MIGraphX 0.1.2's
+            # quantize_fp16 optimize pass strips constant zero points, and
+            # simplify_qdq then drops the Q/DQ pairs instead of producing
+            # quantized kernels. The Quark helper lowers non-QDQ float ops to
+            # FP16 in ONNX while preserving zero-point inputs.
+            from stereo_runtime.migraphx_quantization import validate_prequantized_qdq_onnx
 
-        quantization_source = graph_path.with_name(f"{graph_path.stem}_int8.onnx")
-        temporary_quantized_source = quantization_source
-        try:
-            quantize_onnx_int8_for_migraphx(
-                onnx_path,
-                quantization_source,
-                calibration_data=calibration_data or (),
+            qdq_summary = validate_prequantized_qdq_onnx(onnx_path)
+            print(
+                "[MIGraphX] Validated prequantized INT8 QDQ graph: "
+                f"Q={qdq_summary['quantize_nodes']} "
+                f"DQ={qdq_summary['dequantize_nodes']} "
+                f"compute_ops={qdq_summary['total_quantized_compute_ops']}",
+                flush=True,
             )
-        except Exception:  # noqa: BLE001 - preserve the original quantization failure
-            remove_onnx_with_external_data(quantization_source)
-            raise
+        else:
+            # MIGraphX's built-in INT8 pass quantizes every Conv and MatMul input
+            # in one block. On transformer-style depth models the compounded
+            # activation error destroys the output ordering. Offline QLinear
+            # quantization keeps the float32 boundary and limits integer kernels
+            # to convolution layers, which is safer and compilable on MIGraphX.
+            from stereo_runtime.migraphx_quantization import (
+                quantize_onnx_int8_for_migraphx,
+                remove_onnx_with_external_data,
+            )
+
+            quantization_source = graph_path.with_name(f"{graph_path.stem}_int8.onnx")
+            temporary_quantized_source = quantization_source
+            try:
+                quantize_onnx_int8_for_migraphx(
+                    onnx_path,
+                    quantization_source,
+                    calibration_data=calibration_data or (),
+                )
+            except Exception:  # noqa: BLE001 - preserve the original quantization failure
+                remove_onnx_with_external_data(quantization_source)
+                raise
     elif precision in {"int4", "mxfp4"}:
         from stereo_runtime.migraphx_lowbit_quantization import prepare_lowbit_onnx
         from stereo_runtime.migraphx_quantization import remove_onnx_with_external_data
@@ -190,7 +275,7 @@ def build_migraphx_graph(
                 # Do not run a full-graph FP16 pass after FP8 quantization: on
                 # transformer depth models it can collapse the output to a
                 # constant. Remaining unsupported ops stay in their safe type.
-        if precision in {"int8", "int4", "mxfp4"}:
+        if precision in {"int8", "int4", "mxfp4"} and not prequantized_qdq:
             # Parse the validated quantized graph first, then lower remaining
             # floating-point operations inside MIGraphX. ONNX-level lowering
             # breaks parser-sensitive boundaries such as Resize.
@@ -210,6 +295,15 @@ def build_migraphx_graph(
         try:
             with activity_progress(f"Building MIGraphX graph: {graph_path.name}"):
                 prog.compile(target, offload_copy=False)
+            if prequantized_qdq:
+                with activity_progress(f"Verifying MIGraphX INT8 kernels: {graph_path.name}"):
+                    kernel_summary = _verify_migraphx_quantized_kernels(prog)
+                print(
+                    "[MIGraphX] Verified INT8 graph kernels: "
+                    f"quant_convolution={kernel_summary['quant_convolution']} "
+                    f"quant_dot={kernel_summary['quant_dot']}",
+                    flush=True,
+                )
         except Exception as exc:  # noqa: BLE001 - retry the safe FP16 fallback graph
             if fp8_fallback_program is None:
                 raise

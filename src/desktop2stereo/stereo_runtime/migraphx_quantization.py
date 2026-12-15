@@ -418,6 +418,230 @@ def lower_onnx_float_ops_to_fp16(
     return target
 
 
+def _onnx_constant_tensor_map(model: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return initializer and Constant-node tensors keyed by output name."""
+
+    import numpy as np
+    from onnx import numpy_helper
+
+    initializers = {item.name: item for item in model.graph.initializer}
+    constants: dict[str, Any] = {}
+    for node in model.graph.node:
+        if node.op_type != "Constant" or not node.output:
+            continue
+        attribute = next((item for item in node.attribute if item.name == "value"), None)
+        if attribute is not None and attribute.t is not None:
+            constants[node.output[0]] = attribute.t
+            continue
+        for item in node.attribute:
+            if item.name == "value_float":
+                constants[node.output[0]] = numpy_helper.from_array(
+                    np.asarray([item.f], dtype=np.float32)
+                )
+                break
+            if item.name == "value_floats":
+                constants[node.output[0]] = numpy_helper.from_array(
+                    np.asarray(list(item.floats), dtype=np.float32)
+                )
+                break
+            if item.name == "value_int":
+                constants[node.output[0]] = numpy_helper.from_array(
+                    np.asarray([item.i], dtype=np.int64)
+                )
+                break
+            if item.name == "value_ints":
+                constants[node.output[0]] = numpy_helper.from_array(
+                    np.asarray(list(item.ints), dtype=np.int64)
+                )
+                break
+    return initializers, constants
+
+
+def validate_prequantized_qdq_onnx(path: str | Path) -> dict[str, Any]:
+    """Validate an offline-produced standard INT8 Q/DQ ONNX graph.
+
+    The Quark experiment compiles pre-quantized graphs directly rather than
+    re-running ORT/ModelOpt quantization inside TensorRT or MIGraphX.  This
+    validator fails closed when custom domains, non-standard quantization
+    operators, non-constant scales, or missing Q/DQ pairs are encountered.
+    All Q/DQ scale tensors must be finite and strictly positive.
+    """
+
+    import numpy as np
+    import onnx
+
+    source = Path(path)
+    if not source.is_file():
+        raise FileNotFoundError(f"ONNX file not found: {source}")
+    try:
+        model = onnx.load(str(source), load_external_data=False)
+    except Exception as exc:
+        raise QuantizationUnavailableError(
+            f"failed to load prequantized QDQ ONNX {source.name}: {exc}"
+        ) from exc
+
+    allowed_domains = {"", "ai.onnx"}
+    unsupported_domains = sorted(
+        {
+            str(node.domain or "")
+            for node in model.graph.node
+            if str(node.domain or "") not in allowed_domains
+        }
+    )
+    if unsupported_domains:
+        raise QuantizationUnavailableError(
+            "pre-quantized INT8 graph contains unsupported operator domains: "
+            f"{unsupported_domains}"
+        )
+
+    forbidden_quant_ops = {
+        "ExtendedQuantizeLinear",
+        "ExtendedDequantizeLinear",
+        "BFPQuantizeDequantize",
+        "MXQuantizeDequantize",
+    }
+    forbidden = sorted(
+        {
+            node.op_type
+            for node in model.graph.node
+            if node.op_type in forbidden_quant_ops
+            or "bfp" in node.op_type.casefold()
+            or "mxquant" in node.op_type.casefold()
+        }
+    )
+    if forbidden:
+        raise QuantizationUnavailableError(
+            "pre-quantized INT8 graph contains custom/block or MX quantized operators: "
+            f"{forbidden}"
+        )
+
+    forbidden_tensor_types = {
+        value
+        for name in ("FLOAT8E4M3FN", "FLOAT8E5M2", "FLOAT4E2M1")
+        if (value := getattr(onnx.TensorProto, name, None)) is not None
+    }
+    if any(int(item.data_type) in forbidden_tensor_types for item in model.graph.initializer):
+        raise QuantizationUnavailableError(
+            "pre-quantized INT8 graph contains FP8/FP4 initializers; standard INT8 QDQ was required"
+        )
+
+    initializers, constants = _onnx_constant_tensor_map(model)
+    quantize_count = 0
+    dequantize_count = 0
+    scale_count = 0
+    zero_point_count = 0
+    dequantized_outputs: set[str] = set()
+
+    for node in model.graph.node:
+        if node.op_type not in {"QuantizeLinear", "DequantizeLinear"}:
+            continue
+        if node.op_type == "QuantizeLinear":
+            quantize_count += 1
+        else:
+            dequantize_count += 1
+        if len(node.input) < 2 or not node.input[1]:
+            raise QuantizationUnavailableError(
+                f"{node.op_type} node {node.name!r} is missing its required scale input"
+            )
+        scale_name = node.input[1]
+        scale_tensor = initializers.get(scale_name) or constants.get(scale_name)
+        if scale_tensor is None:
+            raise QuantizationUnavailableError(
+                f"{node.op_type} node {node.name!r} has non-constant scale {scale_name!r}"
+            )
+        scale = _initializer_array(scale_tensor, source.parent)
+        if (
+            scale.size == 0
+            or scale.ndim > 1
+            or not np.issubdtype(scale.dtype, np.floating)
+            or not bool(np.isfinite(scale).all())
+            or bool(np.any(scale <= 0.0))
+        ):
+            raise QuantizationUnavailableError(
+                f"{node.op_type} node {node.name!r} has an invalid scale tensor "
+                f"(shape={tuple(scale.shape)}, dtype={scale.dtype})"
+            )
+        scale_count += 1
+
+        if len(node.input) >= 3 and node.input[2]:
+            zero_name = node.input[2]
+            zero_tensor = initializers.get(zero_name) or constants.get(zero_name)
+            if zero_tensor is None:
+                raise QuantizationUnavailableError(
+                    f"{node.op_type} node {node.name!r} has non-constant zero_point {zero_name!r}"
+                )
+            zero_point = _initializer_array(zero_tensor, source.parent)
+            if zero_point.dtype not in (np.dtype(np.int8), np.dtype(np.uint8)):
+                raise QuantizationUnavailableError(
+                    f"{node.op_type} node {node.name!r} has unsupported zero_point dtype "
+                    f"{zero_point.dtype}"
+                )
+            zero_point_count += 1
+
+        if node.op_type == "DequantizeLinear":
+            dequantized_outputs.update(name for name in node.output if name)
+
+    if quantize_count == 0 or dequantize_count == 0:
+        raise QuantizationUnavailableError(
+            "pre-quantized INT8 graph must contain both QuantizeLinear and DequantizeLinear nodes"
+        )
+
+    quantized_compute_ops: dict[str, int] = {}
+    dequantized_values = set(dequantized_outputs)
+    counted_indices: set[int] = set()
+    passthrough_ops = {
+        "Reshape",
+        "Transpose",
+        "Squeeze",
+        "Unsqueeze",
+        "Identity",
+        "Cast",
+        "Pad",
+        "Slice",
+    }
+    # Hold one wrapper per node for the full reachability loop. Protobuf
+    # repeated-container access can recreate wrapper objects whose Python
+    # ``id()`` values are reused, which would make identity-based deduplication
+    # undercount quantized operators on large graphs.
+    node_entries = list(enumerate(model.graph.node))
+    changed = True
+    while changed:
+        changed = False
+        for index, node in node_entries:
+            if node.op_type in {"QuantizeLinear", "DequantizeLinear", "Constant"}:
+                continue
+            if not any(name in dequantized_values for name in node.input):
+                continue
+            if (
+                node.op_type in {"Conv", "ConvTranspose", "MatMul", "Gemm"}
+                and index not in counted_indices
+            ):
+                counted_indices.add(index)
+                quantized_compute_ops[node.op_type] = quantized_compute_ops.get(node.op_type, 0) + 1
+            if node.op_type in passthrough_ops:
+                for name in node.output:
+                    if name and name not in dequantized_values:
+                        dequantized_values.add(name)
+                        changed = True
+
+    total_quantized_compute_ops = sum(quantized_compute_ops.values())
+    if total_quantized_compute_ops == 0:
+        raise QuantizationUnavailableError(
+            "pre-quantized INT8 graph has no quantized Conv/MatMul/Gemm consumers"
+        )
+
+    return {
+        "path": str(source),
+        "quantize_nodes": quantize_count,
+        "dequantize_nodes": dequantize_count,
+        "scale_count": scale_count,
+        "zero_point_count": zero_point_count,
+        "quantized_compute_ops": quantized_compute_ops,
+        "total_quantized_compute_ops": total_quantized_compute_ops,
+        "domains": sorted(allowed_domains),
+    }
+
+
 def onnx_source_is_float32(path: str | Path) -> bool:
     """Return whether an ONNX graph is suitable as an FP32 quantization source.
 

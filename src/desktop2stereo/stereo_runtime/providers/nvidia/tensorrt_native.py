@@ -633,6 +633,26 @@ def _parse_tensorrt_onnx(parser: Any, onnx_path: Path) -> bool:
         return parser.parse(data)
 
 
+def _tensorrt_qdq_network_summary(trt: Any, network: Any) -> dict[str, int]:
+    """Count Q/DQ layers imported into a TensorRT network before build."""
+
+    layer_types = getattr(trt, "LayerType", None)
+    quantize_type = getattr(layer_types, "QUANTIZE", None)
+    dequantize_type = getattr(layer_types, "DEQUANTIZE", None)
+    quantize_layers = 0
+    dequantize_layers = 0
+    for index in range(int(getattr(network, "num_layers", 0))):
+        layer = network.get_layer(index)
+        if quantize_type is not None and layer.type == quantize_type:
+            quantize_layers += 1
+        if dequantize_type is not None and layer.type == dequantize_type:
+            dequantize_layers += 1
+    return {
+        "quantize_layers": quantize_layers,
+        "dequantize_layers": dequantize_layers,
+    }
+
+
 def _make_tensorrt_entropy_calibrator(
     trt: Any,
     samples: Sequence[torch.Tensor],
@@ -707,15 +727,20 @@ def build_native_tensorrt_engine(
     workspace_gb: int = 4,
     force: bool = False,
     stabilize_sensitive_layers: bool = False,
+    prequantized_qdq: bool = False,
 ) -> Path:
     onnx_path = Path(onnx_path)
     engine_path = Path(engine_path)
     precision = _resolve_build_precision(precision=precision, fp16=fp16)
+    if prequantized_qdq and precision != "int8":
+        raise ValueError("prequantized_qdq is only supported for INT8 TensorRT builds")
+    if prequantized_qdq:
+        force = True
     if engine_path.exists() and not force:
         return engine_path
     if not onnx_path.exists():
         raise FileNotFoundError(f"ONNX file not found: {onnx_path}")
-    if precision == "int8" and not calibration_data:
+    if precision == "int8" and not calibration_data and not prequantized_qdq:
         raise ValueError("INT8 TensorRT builds require calibration data")
     if precision == "int4" and not calibration_data:
         raise ValueError("INT4 TensorRT builds require calibration data")
@@ -733,7 +758,8 @@ def build_native_tensorrt_engine(
         f" precision={precision}"
         f" calibration_samples={len(calibration_data or ())}"
         f" workspace_gb={workspace_gb}"
-        f" force={force}",
+        f" force={force}"
+        f" prequantized_qdq={prequantized_qdq}",
         flush=True,
     )
 
@@ -758,16 +784,29 @@ def build_native_tensorrt_engine(
             calibration_data=calibration_data or (),
         )
     elif precision == "int8":
-        from stereo_runtime.onnx_fp8_quantization import quantize_onnx_int8_modelopt
+        if prequantized_qdq:
+            from stereo_runtime.migraphx_quantization import validate_prequantized_qdq_onnx
 
-        quantization_source = engine_path.with_name(
-            f"{engine_path.stem}_int8_modelopt_qdq.onnx"
-        )
-        quantize_onnx_int8_modelopt(
-            onnx_path,
-            quantization_source,
-            calibration_data=calibration_data or (),
-        )
+            qdq_summary = validate_prequantized_qdq_onnx(onnx_path)
+            print(
+                "[TensorRT] Validated prequantized INT8 QDQ graph: "
+                f"Q={qdq_summary['quantize_nodes']} "
+                f"DQ={qdq_summary['dequantize_nodes']} "
+                f"compute_ops={qdq_summary['total_quantized_compute_ops']}",
+                flush=True,
+            )
+            quantization_source = onnx_path
+        else:
+            from stereo_runtime.onnx_fp8_quantization import quantize_onnx_int8_modelopt
+
+            quantization_source = engine_path.with_name(
+                f"{engine_path.stem}_int8_modelopt_qdq.onnx"
+            )
+            quantize_onnx_int8_modelopt(
+                onnx_path,
+                quantization_source,
+                calibration_data=calibration_data or (),
+            )
     elif precision in {"nvfp4", "mxfp4", "int4"}:
         from stereo_runtime.onnx_fp4_quantization import prepare_quantized_onnx
 
@@ -782,7 +821,7 @@ def build_native_tensorrt_engine(
             calibration_data=calibration_data or (),
         )
 
-    if precision in {"int8", "fp8", "int4", "nvfp4", "mxfp4"}:
+    if precision in {"int8", "fp8", "int4", "nvfp4", "mxfp4"} and not prequantized_qdq:
         from stereo_runtime.migraphx_quantization import lower_onnx_float_ops_to_fp16
 
         if quantization_source == onnx_path:
@@ -808,6 +847,19 @@ def build_native_tensorrt_engine(
     if not parsed:
         errors = [str(parser.get_error(index)) for index in range(parser.num_errors)]
         raise RuntimeError("TensorRT ONNX parse failed: " + "; ".join(errors))
+    if prequantized_qdq:
+        qdq_network = _tensorrt_qdq_network_summary(trt, network)
+        if qdq_network["quantize_layers"] == 0 or qdq_network["dequantize_layers"] == 0:
+            raise RuntimeError(
+                "TensorRT prequantized INT8 build did not import any Q/DQ layers: "
+                f"{qdq_network}"
+            )
+        print(
+            "[TensorRT] Imported prequantized Q/DQ layers: "
+            f"quantize={qdq_network['quantize_layers']} "
+            f"dequantize={qdq_network['dequantize_layers']}",
+            flush=True,
+        )
 
     config = builder.create_builder_config()
     if stabilize_sensitive_layers:
@@ -850,12 +902,22 @@ def build_native_tensorrt_engine(
         config.set_flag(trt.BuilderFlag.FP16)
     elif precision == "int8":
         config.set_flag(trt.BuilderFlag.INT8)
-        # TensorRT weak-typed networks reject INT8+FP8 mixed precision on
-        # Blackwell. Keep FP16 as the validated fallback for INT8 graphs;
-        # FP8 remains a separate target-precision build.
-        config.set_flag(trt.BuilderFlag.FP16)
-        if hasattr(trt.QuantizationFlag, "CALIBRATE_BEFORE_FUSION"):
-            config.set_quantization_flag(trt.QuantizationFlag.CALIBRATE_BEFORE_FUSION)
+        if prequantized_qdq:
+            # Explicit Q/DQ graphs already contain FP16 Casts around
+            # non-quantized float work. Enabling TensorRT's weak FP16 builder
+            # flag on the same graph rewrites Q/DQ typing and can corrupt mixed
+            # INT8+FP16 graphs (observed on Quark QDQ + Distill Base). Keep
+            # TensorRT in explicit-INT8 mode and honor the graph's precision
+            # constraints instead.
+            if hasattr(trt.BuilderFlag, "OBEY_PRECISION_CONSTRAINTS"):
+                config.set_flag(trt.BuilderFlag.OBEY_PRECISION_CONSTRAINTS)
+        else:
+            # TensorRT weak-typed networks reject INT8+FP8 mixed precision on
+            # Blackwell. Keep FP16 as the validated fallback for calibrated
+            # INT8 graphs; FP8 remains a separate target-precision build.
+            config.set_flag(trt.BuilderFlag.FP16)
+            if hasattr(trt.QuantizationFlag, "CALIBRATE_BEFORE_FUSION"):
+                config.set_quantization_flag(trt.QuantizationFlag.CALIBRATE_BEFORE_FUSION)
     elif precision in {"nvfp4", "mxfp4"}:
         if not hasattr(trt.BuilderFlag, "FP4"):
             raise RuntimeError("This TensorRT build does not expose BuilderFlag.FP4")
@@ -881,7 +943,7 @@ def build_native_tensorrt_engine(
     profile.set_shape(input_tensor.name, input_shape, input_shape, input_shape)
     config.add_optimization_profile(profile)
     calibrator = None
-    if precision == "int8":
+    if precision == "int8" and not prequantized_qdq:
         calibrator = _make_tensorrt_entropy_calibrator(
             trt,
             calibration_data or (),
