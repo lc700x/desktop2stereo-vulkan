@@ -273,6 +273,7 @@ def test_measured_amd_quantized_mode_is_hidden_when_slower(monkeypatch, tmp_path
         "spearman": 0.999,
         "normalized_mae": 0.002,
         "boundary_f1": 0.99,
+        "detail_noise_ratio": 0.05,
     }
     profile_path = tmp_path / "amd-precision.json"
     profile_path.write_text(
@@ -325,16 +326,6 @@ def test_measured_amd_quantized_mode_is_hidden_when_slower(monkeypatch, tmp_path
         mx_module=FakeMIGraphX,
         quantization_probe=_amd_quant_probe,
     ) == ("FP16", "FP32")
-
-    assert precision_settings(
-        profile,
-        backend=BACKEND_MIGRAPHX,
-        model_name="Depth-Anything-V2-Small",
-        long_edge=518,
-        mx_module=FakeMIGraphX,
-        quantization_probe=_amd_quant_probe,
-        allow_experimental=True,
-    ) == ("INT4", "INT8", "FP8", "FP16", "FP32")
 
 
 def test_mxfp4_is_always_hidden_from_production():

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from stereo_runtime.gpu_capabilities import GpuComputeProfile
-from stereo_runtime.precision_validation import precision_validation
+from stereo_runtime.precision_validation import DEFAULT_PROFILE_PATH, precision_validation
 
 
 def _profile() -> GpuComputeProfile:
@@ -41,6 +41,7 @@ def _candidate(
     spearman: float = 0.999,
     normalized_mae: float = 0.002,
     boundary_f1: float = 0.99,
+    detail_noise_ratio: float | None = 0.1,
     quality_pass: bool = True,
     finite: bool = True,
     zero_free: bool = True,
@@ -61,7 +62,7 @@ def _candidate(
         "normalized_mae": normalized_mae,
         "normalized_rmse": normalized_mae * 1.2,
         "boundary_f1": boundary_f1,
-        "detail_noise_ratio": 0.1,
+        "detail_noise_ratio": detail_noise_ratio,
         "artifact_path": "model_int8_294x518.trt",
         "artifact_size_bytes": 123456,
     }
@@ -135,8 +136,7 @@ def test_measured_slower_quantization_is_rejected(tmp_path, monkeypatch):
 
     assert decision is not None
     assert decision.available is False
-    assert decision.experimental_available is True
-    assert "available as Experimental" in decision.reason
+    assert "Experimental" not in decision.reason
     assert "FPS ratio" in decision.reason
 
 
@@ -235,9 +235,96 @@ def test_p95_and_production_labels_are_required(tmp_path, monkeypatch):
 
     assert decision is not None
     assert decision.available is False
-    assert decision.experimental_available is False
     assert "P95 latency ratio" in decision.reason
     assert "requested precision" in decision.reason
+
+
+def test_missing_or_excessive_detail_noise_ratio_is_rejected(tmp_path, monkeypatch):
+    missing_dir = tmp_path / "missing-noise"
+    missing_dir.mkdir()
+    _write_profile(
+        missing_dir,
+        monkeypatch,
+        mode="fp8",
+        candidate=_candidate(detail_noise_ratio=None),
+    )
+
+    missing = precision_validation(
+        _profile(),
+        model_name="model-a",
+        mode="fp8",
+        backend="tensorrt_native",
+        long_edge=518,
+    )
+
+    assert missing is not None
+    assert missing.available is False
+    assert "detail noise ratio is missing" in missing.reason
+
+    excessive_dir = tmp_path / "excessive-noise"
+    excessive_dir.mkdir()
+    _write_profile(
+        excessive_dir,
+        monkeypatch,
+        mode="fp8",
+        candidate=_candidate(detail_noise_ratio=0.26),
+    )
+
+    excessive = precision_validation(
+        _profile(),
+        model_name="model-a",
+        mode="fp8",
+        backend="tensorrt_native",
+        long_edge=518,
+    )
+
+    assert excessive is not None
+    assert excessive.available is False
+    assert "detail noise ratio" in excessive.reason
+
+
+def test_bundled_profile_contains_only_production_approved_quantized_modes():
+    profile = json.loads(DEFAULT_PROFILE_PATH.read_text(encoding="utf-8"))
+    quantized = {"int8", "fp8", "nvfp4", "mxfp4", "int4"}
+    shipped: dict[tuple[str, str, str], list[str]] = {}
+
+    for platform, architectures in profile["platforms"].items():
+        for architecture, entry in architectures.items():
+            for model_name, model_entry in entry.get("models", {}).items():
+                modes = sorted(quantized.intersection(model_entry))
+                if modes:
+                    shipped[(platform, architecture, model_name)] = modes
+
+    assert shipped == {
+        ("nvidia", "sm_120", "Metric-Video-Depth-Anything-Large"): ["fp8"],
+        ("nvidia", "sm_120", "depth-anything-large"): ["fp8"],
+    }
+
+
+def test_bundled_profile_exposes_both_retained_fp8_modes(monkeypatch):
+    import stereo_runtime.precision_validation as validation_module
+
+    monkeypatch.delenv("D2S_PRECISION_VALIDATION_FILE", raising=False)
+    profile = json.loads(DEFAULT_PROFILE_PATH.read_text(encoding="utf-8"))
+    models = profile["platforms"]["nvidia"]["sm_120"]["models"]
+
+    for model_name, entry in models.items():
+        monkeypatch.setattr(
+            validation_module,
+            "_runtime_fingerprint",
+            lambda *_args, fingerprint=entry["fingerprint"]: fingerprint,
+        )
+        decision = precision_validation(
+            _profile(),
+            model_name=model_name,
+            mode="fp8",
+            backend="tensorrt_native",
+            long_edge=518,
+        )
+
+        assert decision is not None
+        assert decision.available is True
+        assert decision.classification == "Recommended"
 
 
 def test_unmeasured_model_returns_no_decision(monkeypatch, tmp_path):

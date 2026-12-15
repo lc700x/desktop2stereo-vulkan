@@ -205,7 +205,6 @@ def precision_capabilities(
     model_name: str | None = None,
     long_edge: int | None = None,
     include_unmeasured: bool = False,
-    allow_experimental: bool = False,
     trt_module: Any | None = None,
     mx_module: Any | None = None,
     quantization_probe: Callable[[PrecisionMode], tuple[bool, str]] | None = None,
@@ -214,8 +213,9 @@ def precision_capabilities(
 
     Normal GUI and runtime calls expose quantized modes only when the bundled
     measured profile matches the exact GPU, runtime, model, and depth
-    resolution. ``include_unmeasured=True`` is reserved for benchmark and
-    developer inspection and deliberately bypasses the measured profile gate so
+    resolution and passes the production accuracy, validity, and speed gate.
+    ``include_unmeasured=True`` is reserved for benchmark and developer
+    inspection and deliberately bypasses the measured profile gate so
     hardware-supported modes can still be tested or revalidated.
     """
 
@@ -413,15 +413,6 @@ def precision_capabilities(
                 validation.classification,
                 validation.accuracy_percent,
             )
-        elif validation.experimental_available and allow_experimental:
-            capabilities[mode] = PrecisionCapability(
-                mode,
-                True,
-                f"{validation.reason} Exposed as Experimental only.",
-                "runtime",
-                "Experimental",
-                validation.accuracy_percent,
-            )
         else:
             capabilities[mode] = PrecisionCapability(
                 mode,
@@ -441,7 +432,6 @@ def precision_settings(
     model_name: str | None,
     long_edge: int | None = None,
     include_unmeasured: bool = False,
-    allow_experimental: bool = False,
     trt_module: Any | None = None,
     mx_module: Any | None = None,
     quantization_probe: Callable[[PrecisionMode], tuple[bool, str]] | None = None,
@@ -454,7 +444,6 @@ def precision_settings(
             model_name=model_name,
             long_edge=long_edge,
             include_unmeasured=include_unmeasured,
-            allow_experimental=allow_experimental,
             trt_module=trt_module,
             mx_module=mx_module,
             quantization_probe=quantization_probe,

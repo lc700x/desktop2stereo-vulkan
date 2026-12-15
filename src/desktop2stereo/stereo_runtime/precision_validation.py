@@ -29,7 +29,23 @@ MAX_NORMALIZED_MAE = 0.05
 MIN_BOUNDARY_F1 = 0.85
 MIN_FPS_RATIO = 1.10
 MAX_P95_RATIO = 1.05
+FP8_MAX_DETAIL_NOISE_RATIO = 0.25
+INT8_MAX_DETAIL_NOISE_RATIO = 0.35
 PRODUCTION_PROFILE_SCHEMA_VERSION = 2
+
+_DETAIL_NOISE_LIMITS = {
+    "fp8": FP8_MAX_DETAIL_NOISE_RATIO,
+    "int8": INT8_MAX_DETAIL_NOISE_RATIO,
+    "nvfp4": INT8_MAX_DETAIL_NOISE_RATIO,
+    "mxfp4": INT8_MAX_DETAIL_NOISE_RATIO,
+    "int4": INT8_MAX_DETAIL_NOISE_RATIO,
+}
+
+
+def detail_noise_limit(mode: str | None) -> float:
+    """Return the validated high-frequency noise budget for one precision."""
+    return _DETAIL_NOISE_LIMITS.get(str(mode or "").casefold(), INT8_MAX_DETAIL_NOISE_RATIO)
+
 
 PrecisionClassification = Literal[
     "Recommended",
@@ -63,7 +79,6 @@ class PrecisionValidation:
     available: bool
     reason: str
     classification: PrecisionClassification = "Unavailable"
-    experimental_available: bool = False
     accuracy_percent: float | None = None
 
 
@@ -278,6 +293,15 @@ def precision_validation(
     if boundary_f1 is None or boundary_f1 < MIN_BOUNDARY_F1:
         failures.append(f"boundary F1 {boundary_f1!r} is below {MIN_BOUNDARY_F1:.2f}")
 
+    noise_limit = detail_noise_limit(mode)
+    detail_noise_ratio = _number(candidate.get("detail_noise_ratio"))
+    if detail_noise_ratio is None:
+        failures.append("detail noise ratio is missing")
+    elif detail_noise_ratio > noise_limit:
+        failures.append(
+            f"detail noise ratio {detail_noise_ratio!r} exceeds {noise_limit:.2f}"
+        )
+
     baseline = entry.get("fp16")
     if not isinstance(baseline, dict):
         failures.append("the FP16 baseline measurement is missing")
@@ -308,37 +332,29 @@ def precision_validation(
             )
 
     if failures:
-        experimental_available = not hard_failures
         reason = f"{mode.upper()} production gate failed: " + "; ".join(failures) + "."
-        if experimental_available:
-            reason += " The measured quality-valid result remains available as Experimental."
         accuracy_percent = (
             max(0.0, min(100.0, (1.0 - normalized_mae) * 100.0))
             if normalized_mae is not None
             else None
         )
-        return PrecisionValidation(
-            False,
-            reason,
-            "Unavailable",
-            experimental_available,
-            accuracy_percent,
-        )
+        return PrecisionValidation(False, reason, "Unavailable", accuracy_percent)
 
     assert fps_ratio is not None
     assert p95_ratio is not None
     assert spearman is not None
     assert normalized_mae is not None
     assert boundary_f1 is not None
+    assert detail_noise_ratio is not None
     classification = _classification(mode)
     return PrecisionValidation(
         True,
         (
             f"{mode.upper()} {classification.lower()} pass: {fps_ratio:.2f}x FP16 FPS, "
             f"P95 {p95_ratio:.2f}x, Spearman {spearman:.4f}, "
-            f"NMAE {normalized_mae:.4f}, boundary F1 {boundary_f1:.4f}."
+            f"NMAE {normalized_mae:.4f}, boundary F1 {boundary_f1:.4f}, "
+            f"noise {detail_noise_ratio:.4f}."
         ),
         classification,
-        True,
         max(0.0, min(100.0, (1.0 - normalized_mae) * 100.0)),
     )

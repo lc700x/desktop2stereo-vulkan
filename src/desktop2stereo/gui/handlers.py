@@ -711,7 +711,6 @@ class GUIHandlerMixin:
                 backend=backend,
                 model_name=model_name,
                 long_edge=long_edge,
-                allow_experimental=True,
             )
             return profile, capabilities, None
         except Exception as exc:  # noqa: BLE001 - probe failures are reported to the UI
@@ -757,8 +756,8 @@ class GUIHandlerMixin:
             tooltip_parts.append(f"Backend: {self._precision_backend_for_device() or 'GPU'}")
         tooltip_parts.append("Available: " + ", ".join(available))
         tooltip_parts.append(
-            "Production policy: FP16 is the default; measured quality-valid modes that "
-            "miss the production speed/quality threshold remain selectable as Experimental."
+            "Production policy: FP16 is the default; only modes that pass the measured "
+            "quality, finite/zero, GPU-only, and speed gates are listed."
         )
         if hidden:
             tooltip_parts.append("Hidden: " + " | ".join(hidden))

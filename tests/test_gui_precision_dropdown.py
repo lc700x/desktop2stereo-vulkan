@@ -79,7 +79,7 @@ def test_precision_menu_is_capability_driven():
     assert "detect_gpu_profile" in compute_source
     assert "precision_capabilities" in compute_source
     assert "long_edge=long_edge" in compute_source
-    assert "allow_experimental=True" in compute_source
+    assert "allow_experimental" not in compute_source
     assert "cap.available" in apply_source
     assert "cap.classification" in apply_source
     assert "self.precision_dd.options = options" in apply_source

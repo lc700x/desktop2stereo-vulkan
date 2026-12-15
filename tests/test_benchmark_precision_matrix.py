@@ -13,7 +13,7 @@ def _benchmark_module():
     return module
 
 
-def _row(*, precision: str, fps: float, status: str = "ok") -> dict:
+def _row(*, precision: str, fps: float, status: str = "ok", detail_noise_ratio: float = 0.05) -> dict:
     return {
         "precision": precision,
         "status": status,
@@ -28,6 +28,7 @@ def _row(*, precision: str, fps: float, status: str = "ok") -> dict:
         "spearman": 0.999,
         "normalized_mae": 0.002,
         "boundary_f1": 0.99,
+        "detail_noise_ratio": detail_noise_ratio,
     }
 
 
@@ -65,6 +66,90 @@ def test_requested_size_uses_official_square_for_depthpro_large_only():
     assert benchmark.requested_size(1536, "apple/DepthPro-hf") == (1536, 1536)
     assert benchmark.requested_size(518, "lc700x/DepthPro2") == (294, 518)
     assert benchmark.requested_size(518, "depth-anything/Depth-Anything-V2-Base-hf") == (294, 518)
+
+
+def test_runtime_profile_keeps_only_production_approved_modes():
+    benchmark = _benchmark_module()
+    state = {
+        "_platform": "nvidia",
+        "environment": {
+            "gpu": "Test GPU",
+            "torch": "2.11.0+cu128",
+            "torch_cuda": "12.8",
+            "torch_hip": None,
+            "tensorrt": "10.14.1",
+            "gpu_capability": (12, 0),
+        },
+        "benchmark_config": {
+            "implementation_sha256": "a" * 64,
+            "warmup": 10,
+            "measured_iterations": 50,
+        },
+    }
+    rows = [
+        {
+            "platform": "nvidia",
+            "model": "Model-A",
+            "family": "example-family",
+            "long_edge": 518,
+            **_row(precision="fp16", fps=100.0),
+        },
+        {
+            "platform": "nvidia",
+            "model": "Model-A",
+            "family": "example-family",
+            "long_edge": 518,
+            **_row(precision="fp32", fps=75.0),
+        },
+        {
+            "platform": "nvidia",
+            "model": "Model-A",
+            "family": "example-family",
+            "long_edge": 518,
+            **_row(precision="int8", fps=90.0),
+        },
+        {
+            "platform": "nvidia",
+            "model": "Model-A",
+            "family": "example-family",
+            "long_edge": 518,
+            **_row(precision="fp8", fps=120.0),
+        },
+        {
+            "platform": "nvidia",
+            "model": "Model-A",
+            "family": "example-family",
+            "long_edge": 518,
+            **_row(precision="nvfp4", fps=125.0, detail_noise_ratio=0.36),
+        },
+        {
+            "platform": "nvidia",
+            "model": "Model-A",
+            "family": "example-family",
+            "long_edge": 518,
+            **_row(precision="mxfp4", fps=130.0),
+        },
+        {
+            "platform": "nvidia",
+            "model": "Model-B",
+            "family": "example-family",
+            "long_edge": 518,
+            **_row(precision="fp16", fps=100.0),
+        },
+        {
+            "platform": "nvidia",
+            "model": "Model-B",
+            "family": "example-family",
+            "long_edge": 518,
+            **_row(precision="int8", fps=80.0),
+        },
+    ]
+
+    profile = benchmark._runtime_validation_profile([state], rows)
+
+    models = profile["platforms"]["nvidia"]["sm_120"]["models"]
+    assert set(models) == {"Model-A"}
+    assert set(models["Model-A"]) == {"family", "long_edge", "fingerprint", "fp16", "fp8"}
 
 
 def test_acceptance_ledger_marks_slower_quantized_mode_as_rejected():

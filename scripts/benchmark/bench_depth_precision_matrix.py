@@ -109,6 +109,8 @@ def _cleanup_model_artifacts(paths: Any, cache_dir: Path) -> None:
 def _accelerated_mode_passes(row: dict[str, Any], baseline: dict[str, Any]) -> bool:
     """A production accelerated mode must be valid, accurate, GPU-only, and faster."""
 
+    from stereo_runtime.precision_validation import detail_noise_limit
+
     baseline_fps = baseline.get("fps")
     candidate_fps = row.get("fps")
     baseline_p95 = baseline.get("p95_ms")
@@ -116,6 +118,8 @@ def _accelerated_mode_passes(row: dict[str, Any], baseline: dict[str, Any]) -> b
     spearman = row.get("spearman")
     normalized_mae = row.get("normalized_mae")
     boundary_f1 = row.get("boundary_f1")
+    detail_noise_ratio = row.get("detail_noise_ratio")
+    noise_limit = detail_noise_limit(row.get("precision"))
     fps_ratio = (
         float(candidate_fps) / float(baseline_fps)
         if isinstance(baseline_fps, (int, float))
@@ -144,6 +148,8 @@ def _accelerated_mode_passes(row: dict[str, Any], baseline: dict[str, Any]) -> b
         and float(normalized_mae) <= MAX_NORMALIZED_MAE
         and isinstance(boundary_f1, (int, float))
         and float(boundary_f1) >= MIN_BOUNDARY_F1
+        and isinstance(detail_noise_ratio, (int, float))
+        and float(detail_noise_ratio) <= noise_limit
         and fps_ratio is not None
         and fps_ratio >= MIN_FPS_RATIO
         and p95_ratio is not None
@@ -1257,7 +1263,16 @@ def _flatten(state: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _runtime_validation_profile(states: list[dict[str, Any]], rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build the fail-closed profile consumed by GUI and runtime gates."""
+    """Build the fail-closed profile consumed by GUI and runtime gates.
+
+    Only production-approved quantized modes are written into the runtime
+    profile. Raw failing/slower rows remain in results.json for diagnosis.
+    """
+
+    from stereo_runtime.precision_validation import (
+        FP8_MAX_DETAIL_NOISE_RATIO,
+        INT8_MAX_DETAIL_NOISE_RATIO,
+    )
 
     environment_by_platform = {
         str(state.get("_platform") or ""): state
@@ -1356,6 +1371,38 @@ def _runtime_validation_profile(states: list[dict[str, Any]], rows: list[dict[st
             "gpu_only": bool(row.get("gpu_only")),
             "cpu_fallback_rejected": bool(row.get("cpu_fallback_rejected")),
         }
+
+    # The bundled runtime profile is a production allow-list, not a raw
+    # benchmark dump. Keep only modes that pass every production gate and
+    # drop models that have no approved quantized option for this GPU.
+    for platform_architectures in platforms.values():
+        if not isinstance(platform_architectures, dict):
+            continue
+        for architecture_entry in platform_architectures.values():
+            if not isinstance(architecture_entry, dict):
+                continue
+            models = architecture_entry.get("models")
+            if not isinstance(models, dict):
+                continue
+            for model_name in list(models):
+                model_entry = models[model_name]
+                baseline = model_entry.get("fp16")
+                baseline = baseline if isinstance(baseline, dict) else {}
+                approved = False
+                for mode in ("int8", "fp8", "nvfp4", "int4"):
+                    candidate = model_entry.get(mode)
+                    if not isinstance(candidate, dict):
+                        continue
+                    candidate_with_precision = {**candidate, "precision": mode}
+                    if _accelerated_mode_passes(candidate_with_precision, baseline):
+                        approved = True
+                    else:
+                        model_entry.pop(mode, None)
+                model_entry.pop("mxfp4", None)
+                model_entry.pop("fp32", None)
+                if not approved:
+                    models.pop(model_name, None)
+
     return {
         "schema_version": 2,
         "source": "Desktop2Stereo GPU precision matrix benchmark",
@@ -1365,6 +1412,12 @@ def _runtime_validation_profile(states: list[dict[str, Any]], rows: list[dict[st
             "min_boundary_f1": MIN_BOUNDARY_F1,
             "min_fps_ratio": MIN_FPS_RATIO,
             "max_p95_ratio": MAX_P95_RATIO,
+            "detail_noise_limits": {
+                "fp8": FP8_MAX_DETAIL_NOISE_RATIO,
+                "int8": INT8_MAX_DETAIL_NOISE_RATIO,
+                "nvfp4": INT8_MAX_DETAIL_NOISE_RATIO,
+                "int4": INT8_MAX_DETAIL_NOISE_RATIO,
+            },
         },
         "platforms": platforms,
     }
