@@ -13,6 +13,31 @@ Quark calibrates on the 10 bundled calibration samples; inference runs only on t
 | AMD | AMD Radeon RX 9060 XT | migraphx_rocm | `2.11.0+rocm10.1.0a20260822` | MIGraphX 0.1.2 |
 | NVIDIA | NVIDIA GeForce RTX 5070 Ti | tensorrt_native | `2.11.0+cu128` | TensorRT 10.14.1.48.post1 |
 
+## Reproduction
+
+The experiment is isolated from production settings and writes intermediate exports to `outputs/quark-int8-experiment-cache/` until the report stage. The isolated Quark environment should use AMD Quark 0.14 and must not be installed into the application Python environment.
+
+```powershell
+python scripts/benchmark/run_quark_int8_experiment.py prepare
+python scripts/benchmark/run_quark_int8_experiment.py quantize --quark-python <quark-venv>/Scripts/python.exe --granularity all
+python scripts/benchmark/run_quark_int8_experiment.py benchmark --platform amd --quark-python <quark-venv>/Scripts/python.exe
+python scripts/benchmark/run_quark_int8_experiment.py benchmark --platform nvidia --quark-python <quark-venv>/Scripts/python.exe
+python scripts/benchmark/run_quark_int8_experiment.py report --cleanup-cache
+```
+
+- `prepare` exports FP32/FP16 ONNX graphs at 512 for `DepthPro2-B` and 518 for `Distill-Any-Depth-Base`, then creates the 10-sample calibration archive.
+- `quantize` runs AMD Quark standard symmetric INT8 Q/DQ in the isolated environment; no custom MX/BFP operators are used.
+- `benchmark` compiles the prequantized QDQ graph directly on MIGraphX or TensorRT, rejects CPU fallback, validates finite/non-zero depth, and records timing, quality, and visual evidence.
+- `report --cleanup-cache` aggregates results and removes the experimental cache directory when requested.
+
+## Implementation Summary
+
+- `migraphx_quantization.py` validates prequantized Q/DQ graphs fail-closed: standard domains only, constant finite positive scales, valid INT8/UINT8 zero points, and real Q/DQ-backed compute operations.
+- `providers/amd/migraphx.py` accepts prequantized QDQ ONNX directly, skips the destructive MIGraphX FP16 post-pass, and verifies compiled `quant_convolution` / `quant_dot` kernels.
+- `providers/nvidia/tensorrt_native.py` accepts prequantized QDQ ONNX without ModelOpt/ORT re-quantization, verifies imported Q/DQ layers, and uses INT8 + `OBEY_PRECISION_CONSTRAINTS` without the FP16 builder flag for explicit QDQ graphs.
+- `scripts/benchmark/quark_quantize_onnx.py` and `scripts/benchmark/run_quark_int8_experiment.py` implement isolated quantization, GPU-only benchmarking, quality gates, and portable evidence generation.
+- Production precision profiles, `gpu_precision_validation.json`, the GUI precision menu, and PR #12 are intentionally unchanged by this experiment.
+
 ## Key Findings
 
 - All Quark QDQ variants executed on GPU with zero NaN/Inf and zero zero-valued depth samples. MIGraphX verification confirmed real INT8 kernels (`quant_convolution` / `quant_dot`); TensorRT imported the Q/DQ layers.
@@ -109,8 +134,17 @@ Quark calibrates on the 10 bundled calibration samples; inference runs only on t
 - `quality_failed`: the model ran but failed NaN/zero/quality gates.
 - `failed` / `quantize_failed`: compilation or quantization failed; no fallback was attempted.
 
-## Notes
+## Cleanup and Retention
 
+The experiment keeps only the final evidence directory in the repository. The repository-side experimental cache (`outputs/quark-int8-experiment-cache/`) and the isolated Quark virtual environment are removed after the run. The lab-machine cleanup scope is:
+
+- temporary ONNX/ONNX-data model exports and test model directories created during export, calibration, and benchmarking;
+- MIGraphX/ROCm compiler temporary directories (`comgr-*`), `main-gfx1200-*.hipi*` intermediates, and pytest temporary directories;
+- the Desktop2Stereo pip cache and Hugging Face model cache.
+
+Retain only this evidence directory: 92 files, 7.5 MiB total, containing the report, JSON/CSV results, depth maps, difference maps, and contact sheets. Machine-specific paths, user-installed SDKs/drivers, and unrelated application caches are outside the cleanup scope.
+
+## Notes
 
 - Production legacy INT8 values shown as `reference_only` are read from the existing `gpu_precision_validation.json`; they are not production changes.
 - The Quark experiment does not modify `gpu_precision_validation.json`, the GUI precision menu, or PR #12.
