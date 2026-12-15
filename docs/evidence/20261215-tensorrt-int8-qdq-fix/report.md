@@ -25,11 +25,11 @@ the builder uses `INT8 + FP16 + OBEY_PRECISION_CONSTRAINTS` with no implicit ent
 All timings were measured in one run with the same FP32 and FP16 cached engines as references.
 The INT8 engine was rebuilt from its ONNX graph for this fix.
 
-| Precision | Status | FPS | Mean latency | P95 latency | Accuracy vs FP32 | Spearman (worst) | NMAE (worst) | Boundary F1 (worst) | Noise ratio (worst) | NaN/Inf | Zeros | GPU only |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| FP32 | Reference | 33.25 | 30.08 ms | 33.52 ms | n/a | n/a | n/a | n/a | n/a | 0 | 0 | yes |
-| FP16 | Baseline | 94.85 | 10.54 ms | 11.45 ms | n/a | n/a | n/a | n/a | n/a | 0 | 0 | yes |
-| INT8 (Conv-only Q/DQ) | **Passed** | **103.42** | **9.67 ms** | **10.03 ms** | **98.65%** | **0.99219** | **1.3459%** | **0.93958** | **0.07122** | **0** | **0** | **yes** |
+| Precision | Status | FPS | Mean latency | P95 latency | Peak VRAM | Accuracy vs FP32 | Spearman (worst) | NMAE (worst) | Boundary F1 (worst) | Noise ratio (worst) | NaN/Inf | Zeros | GPU only |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| FP32 | Reference | 33.25 | 30.08 ms | 33.52 ms | 1416 MiB | n/a | n/a | n/a | n/a | n/a | 0 | 0 | yes |
+| FP16 | Baseline | 94.85 | 10.54 ms | 11.45 ms | 742 MiB | n/a | n/a | n/a | n/a | n/a | 0 | 0 | yes |
+| INT8 (Conv-only Q/DQ) | **Passed** | **103.42** | **9.67 ms** | **10.03 ms** | **1638 MiB** | **98.65%** | **0.99219** | **1.3459%** | **0.93958** | **0.07122** | **0** | **0** | **yes** |
 
 - INT8 throughput is **1.09x FP16** and **3.11x FP32** in this run.
 - The INT8 quality gate passed with conservative worst-case values across all three samples:
@@ -41,6 +41,16 @@ The INT8 engine was rebuilt from its ONNX graph for this fix.
   (quality gate failed) even though all samples were finite and nonzero. Adaptive exclusions,
   FP32 high-precision fallback, and calibrator changes did not recover an acceptable map; the
   Conv-only explicit Q/DQ graph restored it.
+
+## GPU memory
+
+The passing Conv-only Q/DQ INT8 path is a fidelity fix, not a VRAM optimization. In the
+controlled run it measured **1638 MiB peak device usage** (resident delta / allocator peak)
+versus **742 MiB for FP16** and **1416 MiB for FP32**. The INT8 engine plan is slightly smaller
+on disk, about 617 MiB versus about 644 MiB for FP16, but TensorRT's runtime intermediate and
+scratch allocations for the Q/DQ graph more than offset that saving. The earlier full-graph
+ModelOpt INT8 diagnostic used about 1302 MiB peak VRAM with a 341 MiB engine plan, but it
+failed the depth-quality gate and is not a production candidate.
 
 ## Visual check
 
