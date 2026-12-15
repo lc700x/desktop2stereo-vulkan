@@ -74,6 +74,21 @@ def test_video_depth_artifacts_use_temporal_contract_names():
         assert paths.migraphx_fp16_path.name == "temporal_model_fp16_294x518.mgx"
 
 
+def test_depthpro_large_artifacts_use_official_square_size():
+    paths = artifact_paths_for_model(
+        "DepthPro-Large",
+        cache_dir="models",
+        export_height=868,
+        export_width=1540,
+    )
+
+    assert paths.onnx_fp16_path.name == "model_fp16_1536x1536.onnx"
+    assert paths.onnx_fp32_path.name == "model_fp32_1536x1536.onnx"
+    assert paths.trt_fp16_path.name == "model_fp16_1536x1536.trt"
+    assert paths.migraphx_fp16_path.name == "model_fp16_1536x1536.mgx"
+    assert (paths.export_height, paths.export_width) == (1536, 1536)
+
+
 def test_infinidepth_artifact_paths_use_patch_16_export_size():
     paths = artifact_paths_for_model("InfiniDepth-Base", cache_dir="models", export_height=294, export_width=518)
 

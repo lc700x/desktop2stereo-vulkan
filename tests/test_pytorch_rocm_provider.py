@@ -202,8 +202,8 @@ def test_create_migraphx_rocm_provider_preserves_model_id_and_size(monkeypatch, 
             model_name="DepthPro-Large",
             device="cpu",
             cache_dir=tmp_path,
-            onnx_path=tmp_path / "model_fp16_868x1540.onnx",
-            engine_path=tmp_path / "model_fp16_868x1540.mgx",
+            onnx_path=tmp_path / "model_fp16_1536x1536.onnx",
+            engine_path=tmp_path / "model_fp16_1536x1536.mgx",
             depth_resolution=1536,
             patch_size=14,
             allow_pytorch_fallback=False,
@@ -214,7 +214,7 @@ def test_create_migraphx_rocm_provider_preserves_model_id_and_size(monkeypatch, 
     assert provider.info.model_id == "apple/DepthPro-hf"
     assert provider.info.model_name == "DepthPro-Large"
     assert provider.info.depth_resolution == 1536
-    assert provider.preprocessor.input_size(2160, 3840) == (868, 1540)
+    assert provider.preprocessor.input_size(2160, 3840) == (1536, 1536)
 
 
 def test_create_migraphx_rocm_provider_resolves_missing_onnx_before_rebuild(monkeypatch, tmp_path):

@@ -98,8 +98,8 @@ def test_native_tensorrt_safe_fallback_switches_to_fp32(monkeypatch, tmp_path):
     provider._cuda_graph_prepared = True
     provider.info = DepthProviderInfo(
         provider="tensorrt.Runtime",
-        model_name="MoGe3-L",
-        model_id="Ruicheng/moge-3-vitl",
+        model_name="Distill-Any-Depth-Base",
+        model_id="lc700x/Distill-Any-Depth-Base-hf",
         depth_resolution=518,
         cache_dir=str(tmp_path),
         runtime="tensorrt-native-fp16",
@@ -120,6 +120,37 @@ def test_native_tensorrt_safe_fallback_switches_to_fp32(monkeypatch, tmp_path):
     assert provider.info.executed_precision == "fp32"
     assert "GPU FP32/TF32 engine" in provider.info.fallback_reason
     assert builds[0][2] == "fp32"
+
+
+def test_native_tensorrt_refuses_driver_risking_moge_fp32_fallback(monkeypatch, tmp_path):
+    import stereo_runtime.providers.nvidia.tensorrt_native as tensorrt_module
+
+    onnx_path = tmp_path / "model_fp16.onnx"
+    engine_path = tmp_path / "model_fp16.trt"
+    onnx_path.write_bytes(b"onnx")
+    engine_path.write_bytes(b"fp16")
+    provider = object.__new__(NativeTensorRtDepthProvider)
+    provider.onnx_path = onnx_path
+    provider.engine_path = engine_path
+    provider.precision = "fp16"
+    provider._safe_fp32_engine_attempted = False
+    provider.info = DepthProviderInfo(
+        provider="tensorrt.Runtime",
+        model_name="MoGe3-L",
+        model_id="microsoft/moge-3-vitl",
+        depth_resolution=518,
+        cache_dir=str(tmp_path),
+        runtime="tensorrt-native-fp16",
+    )
+
+    def fail_build(*args, **kwargs):
+        raise AssertionError("MoGe FP32/TF32 fallback must not rebuild TensorRT")
+
+    monkeypatch.setattr(tensorrt_module, "build_native_tensorrt_engine", fail_build)
+
+    assert provider._activate_safe_fp32_engine("no finite values") is False
+    assert provider.precision == "fp16"
+    assert provider._safe_fp32_engine_attempted is False
 
 
 def test_native_tensorrt_rejects_invalid_fp16_output(monkeypatch):

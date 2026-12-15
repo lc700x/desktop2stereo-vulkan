@@ -1264,6 +1264,26 @@ class DistillAnyDepthBaseNativeTensorRt:
     def _activate_safe_fp32_engine(self, reason: str) -> bool:
         if self.precision != "fp16" or self._safe_fp32_engine_attempted:
             return False
+        info = getattr(self, "info", None)
+        model_key = " ".join(
+            str(value or "")
+            for value in (
+                getattr(self, "model_id", None),
+                getattr(self, "model_name", None),
+                getattr(info, "model_id", None),
+                getattr(info, "model_name", None),
+            )
+        ).casefold()
+        if "moge" in model_key:
+            # TensorRT 10.14 on Blackwell can abort the display driver while
+            # compiling a MoGe FP32/TF32 Myelin fallback (ForeignNode/Clip).
+            # Fail closed instead of attempting a driver-risking rebuild.
+            print(
+                "[TensorRT] refusing automatic FP32/TF32 rebuild for MoGe after "
+                f"invalid FP16 output: {reason}",
+                flush=True,
+            )
+            return False
         self._safe_fp32_engine_attempted = True
         safe_engine_path = self.engine_path.with_name(
             f"{self.engine_path.stem}_fp32safe{self.engine_path.suffix}"

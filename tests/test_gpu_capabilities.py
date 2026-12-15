@@ -273,6 +273,7 @@ def test_measured_amd_quantized_mode_is_hidden_when_slower(monkeypatch, tmp_path
         "spearman": 0.999,
         "normalized_mae": 0.002,
         "boundary_f1": 0.99,
+        "detail_noise_ratio": 0.05,
     }
     profile_path = tmp_path / "amd-precision.json"
     profile_path.write_text(

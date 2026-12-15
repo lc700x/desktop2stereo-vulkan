@@ -12,29 +12,17 @@ import torch
 import torch.nn.functional as F
 
 from .precision_validation import (
+    FP8_MAX_DETAIL_NOISE_RATIO as FP8_MAX_DETAIL_NOISE_RATIO,
+    INT8_MAX_DETAIL_NOISE_RATIO,
     MAX_NORMALIZED_MAE,
     MIN_BOUNDARY_F1,
     MIN_FPS_RATIO,
     MIN_SPEARMAN,
+    detail_noise_limit as detail_noise_limit,
 )
 
 INT8_MIN_SPEARMAN = MIN_SPEARMAN
 INT8_MAX_NORMALIZED_MAE = MAX_NORMALIZED_MAE
-INT8_MAX_DETAIL_NOISE_RATIO = 0.35
-FP8_MAX_DETAIL_NOISE_RATIO = 0.25
-_DETAIL_NOISE_LIMITS = {
-    "fp8": FP8_MAX_DETAIL_NOISE_RATIO,
-    "int8": INT8_MAX_DETAIL_NOISE_RATIO,
-    "nvfp4": INT8_MAX_DETAIL_NOISE_RATIO,
-    "mxfp4": INT8_MAX_DETAIL_NOISE_RATIO,
-    "int4": INT8_MAX_DETAIL_NOISE_RATIO,
-}
-
-
-def detail_noise_limit(precision: str | None) -> float:
-    """Return the validated high-frequency noise budget for one precision."""
-
-    return _DETAIL_NOISE_LIMITS.get(str(precision or "").casefold(), INT8_MAX_DETAIL_NOISE_RATIO)
 
 
 @dataclass(frozen=True)

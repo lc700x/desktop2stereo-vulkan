@@ -104,6 +104,10 @@ class Desktop2StereoGUI(
         self._model_download_running = False
         self._model_download_task = None
         self._instance_activation_task = None
+        self._startup_defer_precision = True
+        self._precision_refresh_task = None
+        self._precision_requested_key = None
+        self._precision_refresh_cache = {}
 
     async def setup(self):
         try:
@@ -200,6 +204,8 @@ class Desktop2StereoGUI(
         self._fit_window_to_content(update=False, resize_window=True)
         self.page.window.visible = True
         self.page.update()
+        self._startup_defer_precision = False
+        self._refresh_precision_options()
         self._device_startup_task = asyncio.create_task(
             self.populate_devices_after_startup()
         )

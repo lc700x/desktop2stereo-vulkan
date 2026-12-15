@@ -35,6 +35,20 @@ def _model_needs_external_data(model: Any) -> bool:
     return total_bytes >= _PROTOBUF_EXTERNAL_DATA_THRESHOLD
 
 
+def _module_source_available(package_name: str, relative_path: str) -> bool:
+    """Check an optional package module without importing its heavy dependencies."""
+    spec = importlib.util.find_spec(package_name)
+    locations = getattr(spec, "submodule_search_locations", None) if spec else None
+    if not locations:
+        return False
+    target = Path(relative_path)
+    return any(
+        (Path(location) / target).is_file()
+        or (Path(location) / target).with_suffix(".pyc").is_file()
+        for location in locations
+    )
+
+
 def modelopt_available() -> bool:
     return importlib.util.find_spec("modelopt") is not None and importlib.util.find_spec(
         "onnx_graphsurgeon"
@@ -47,10 +61,10 @@ def quantization_available(precision: PrecisionMode) -> tuple[bool, str]:
             return False, "INT4 requires nvidia-modelopt with ONNX extras."
         return True, "ModelOpt INT4 Q/DQ generation is available."
     if precision == "nvfp4":
-        try:
-            from modelopt.onnx.export.nvfp4_exporter import NVFP4QuantExporter  # noqa: F401
-        except Exception as exc:  # noqa: BLE001 - optional ModelOpt runtime probe
-            return False, f"NVFP4 requires ModelOpt NVFP4 ONNX export support: {type(exc).__name__}: {exc}"
+        if not modelopt_available():
+            return False, "NVFP4 requires nvidia-modelopt with ONNX extras."
+        if not _module_source_available("modelopt", "onnx/export/nvfp4_exporter.py"):
+            return False, "NVFP4 requires ModelOpt NVFP4 ONNX export support."
         return True, "ModelOpt NVFP4 weight-quantization export is available."
     if precision == "mxfp4":
         try:

@@ -174,6 +174,12 @@ def _nearest_multiple(value: int, patch: int) -> int:
 
 def export_size_for_model(model_id: str, export_height: int = 294, export_width: int = 518) -> tuple[int, int]:
     model_lower = str(model_id).lower()
+    if "depthpro" in model_lower and "depthpro2" not in model_lower and "depth-pro-2" not in model_lower:
+        # apple/DepthPro-hf's official processor and network are trained at a
+        # fixed 1536x1536 input.  Downsampling ratios by aspect ratio can make
+        # the smallest scale smaller than the 384px encoder patch and fail the
+        # export probe, so native artifacts must always use the square size.
+        return 1536, 1536
     if "depthpro2" in model_lower or "depth-pro-2" in model_lower:
         patch = 32
     elif "zipdepth" in model_lower:

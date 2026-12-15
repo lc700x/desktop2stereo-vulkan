@@ -41,6 +41,7 @@ class PrecisionCapability:
     reason: str
     source: ArchitectureSource
     classification: str = "Unavailable"
+    accuracy_percent: float | None = None
 
     @property
     def setting(self) -> PrecisionSetting:
@@ -212,8 +213,9 @@ def precision_capabilities(
 
     Normal GUI and runtime calls expose quantized modes only when the bundled
     measured profile matches the exact GPU, runtime, model, and depth
-    resolution. ``include_unmeasured=True`` is reserved for benchmark and
-    developer inspection and deliberately bypasses the measured profile gate so
+    resolution and passes the production accuracy, validity, and speed gate.
+    ``include_unmeasured=True`` is reserved for benchmark and developer
+    inspection and deliberately bypasses the measured profile gate so
     hardware-supported modes can still be tested or revalidated.
     """
 
@@ -402,13 +404,23 @@ def precision_capabilities(
                 ),
                 "runtime",
             )
-        else:
+        elif validation.available:
             capabilities[mode] = PrecisionCapability(
                 mode,
                 validation.available,
                 validation.reason,
                 "runtime",
                 validation.classification,
+                validation.accuracy_percent,
+            )
+        else:
+            capabilities[mode] = PrecisionCapability(
+                mode,
+                False,
+                validation.reason,
+                "runtime",
+                validation.classification,
+                validation.accuracy_percent,
             )
     return tuple(capabilities[mode] for mode in PRECISION_DISPLAY_ORDER)
 

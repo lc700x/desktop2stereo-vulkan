@@ -18,6 +18,7 @@ from .depth_provider import (
     DepthProviderConfig,
     DepthProviderInfo,
     TorchDepthProvider,
+    _is_depthpro_v1_model,
     _is_infinidepth_model,
     _is_zipdepth_model,
     _model_input_size_for_model,
@@ -118,6 +119,7 @@ class ModelOnnxPreprocessor:
         self._is_distill = "distill-any-depth" in model_id.casefold()
         self._native_family = family in {"depth-pro-2", "moge-3", "flashdepth"}
         self._is_flashdepth = family == "flashdepth" or "flashdepth" in model_id.casefold()
+        self._is_depthpro_v1 = _is_depthpro_v1_model(model_id)
         self._patch_size = int(
             patch_size
             if patch_size is not None
@@ -164,6 +166,17 @@ class ModelOnnxPreprocessor:
         rgb = self._prepare_rgb(rgb)
         _, _, height, width = rgb.shape
         input_h, input_w = self.input_size(height, width)
+        if self._is_depthpro_v1:
+            # Match apple/DepthPro-hf's official image processor: normalize in
+            # FP32 before the aspect-preserving-to-square bilinear resize.
+            normalized = (rgb - self._mean.float()) / self._std.float()
+            return F.interpolate(
+                normalized,
+                size=(input_h, input_w),
+                mode="bilinear",
+                align_corners=False,
+                antialias=False,
+            ).to(self.dtype)
         use_antialias = (
             self._is_flashdepth
             or self._is_zipdepth
@@ -192,6 +205,15 @@ class ModelOnnxPreprocessor:
         input size computation.
         """
         rgb = self._prepare_rgb(rgb)
+        if self._is_depthpro_v1:
+            normalized = (rgb - self._mean.float()) / self._std.float()
+            return F.interpolate(
+                normalized,
+                size=(height, width),
+                mode="bilinear",
+                align_corners=False,
+                antialias=False,
+            ).to(self.dtype)
         use_antialias = (
             self._is_flashdepth
             or self._is_zipdepth

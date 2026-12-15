@@ -29,7 +29,23 @@ MAX_NORMALIZED_MAE = 0.05
 MIN_BOUNDARY_F1 = 0.85
 MIN_FPS_RATIO = 1.10
 MAX_P95_RATIO = 1.05
+FP8_MAX_DETAIL_NOISE_RATIO = 0.25
+INT8_MAX_DETAIL_NOISE_RATIO = 0.35
 PRODUCTION_PROFILE_SCHEMA_VERSION = 2
+
+_DETAIL_NOISE_LIMITS = {
+    "fp8": FP8_MAX_DETAIL_NOISE_RATIO,
+    "int8": INT8_MAX_DETAIL_NOISE_RATIO,
+    "nvfp4": INT8_MAX_DETAIL_NOISE_RATIO,
+    "mxfp4": INT8_MAX_DETAIL_NOISE_RATIO,
+    "int4": INT8_MAX_DETAIL_NOISE_RATIO,
+}
+
+
+def detail_noise_limit(mode: str | None) -> float:
+    """Return the validated high-frequency noise budget for one precision."""
+    return _DETAIL_NOISE_LIMITS.get(str(mode or "").casefold(), INT8_MAX_DETAIL_NOISE_RATIO)
+
 
 PrecisionClassification = Literal[
     "Recommended",
@@ -63,6 +79,7 @@ class PrecisionValidation:
     available: bool
     reason: str
     classification: PrecisionClassification = "Unavailable"
+    accuracy_percent: float | None = None
 
 
 def _profile_path() -> Path:
@@ -219,16 +236,17 @@ def precision_validation(
         return None
 
     failures: list[str] = []
+    hard_failures: list[str] = []
     if _profile_data().get("schema_version") != PRODUCTION_PROFILE_SCHEMA_VERSION:
-        failures.append(
+        hard_failures.append(
             "validation profile is not production schema "
             f"v{PRODUCTION_PROFILE_SCHEMA_VERSION}"
         )
     recorded_long_edge = entry.get("long_edge")
     if long_edge is None:
-        failures.append("runtime depth resolution was not supplied")
+        hard_failures.append("runtime depth resolution was not supplied")
     elif _number(recorded_long_edge) is None or int(float(recorded_long_edge)) != int(long_edge):
-        failures.append(
+        hard_failures.append(
             f"depth resolution mismatch: measured {recorded_long_edge!r}, runtime {int(long_edge)}"
         )
     fingerprint_error = _fingerprint_problem(
@@ -236,30 +254,32 @@ def precision_validation(
         _runtime_fingerprint(profile, backend),
     )
     if fingerprint_error:
-        failures.append(fingerprint_error)
+        hard_failures.append(fingerprint_error)
     artifact_error = _artifact_problem(candidate)
     if artifact_error:
-        failures.append(artifact_error)
+        hard_failures.append(artifact_error)
 
     status = str(candidate.get("status") or "")
     if status != "ok":
-        failures.append(f"validation status is {status or 'unknown'}")
+        hard_failures.append(f"validation status is {status or 'unknown'}")
     if not bool(candidate.get("quality_pass")):
-        failures.append("the calibrated depth noise gate did not pass")
+        hard_failures.append("the calibrated depth noise gate did not pass")
     nonfinite_count = candidate.get("nonfinite_count")
     zero_count = candidate.get("zero_count")
     if not bool(candidate.get("finite")) or (
         isinstance(nonfinite_count, int) and nonfinite_count > 0
     ):
-        failures.append("the result emitted NaN or Inf")
+        hard_failures.append("the result emitted NaN or Inf")
     if not bool(candidate.get("zero_free")) or (
         isinstance(zero_count, int) and zero_count > 0
     ):
-        failures.append("the result emitted zero-valued depth samples")
+        hard_failures.append("the result emitted zero-valued depth samples")
     if not bool(candidate.get("precision_label_pass")):
-        failures.append("the provider did not prove the requested precision was executed")
+        hard_failures.append("the provider did not prove the requested precision was executed")
     if not bool(candidate.get("gpu_only")):
-        failures.append("GPU-only inference was not proven")
+        hard_failures.append("GPU-only inference was not proven")
+
+    failures.extend(hard_failures)
 
     spearman = _number(candidate.get("spearman"))
     normalized_mae = _number(candidate.get("normalized_mae"))
@@ -272,6 +292,15 @@ def precision_validation(
         )
     if boundary_f1 is None or boundary_f1 < MIN_BOUNDARY_F1:
         failures.append(f"boundary F1 {boundary_f1!r} is below {MIN_BOUNDARY_F1:.2f}")
+
+    noise_limit = detail_noise_limit(mode)
+    detail_noise_ratio = _number(candidate.get("detail_noise_ratio"))
+    if detail_noise_ratio is None:
+        failures.append("detail noise ratio is missing")
+    elif detail_noise_ratio > noise_limit:
+        failures.append(
+            f"detail noise ratio {detail_noise_ratio!r} exceeds {noise_limit:.2f}"
+        )
 
     baseline = entry.get("fp16")
     if not isinstance(baseline, dict):
@@ -303,23 +332,29 @@ def precision_validation(
             )
 
     if failures:
-        return PrecisionValidation(
-            False,
-            f"{mode.upper()} production gate failed: " + "; ".join(failures) + ".",
+        reason = f"{mode.upper()} production gate failed: " + "; ".join(failures) + "."
+        accuracy_percent = (
+            max(0.0, min(100.0, (1.0 - normalized_mae) * 100.0))
+            if normalized_mae is not None
+            else None
         )
+        return PrecisionValidation(False, reason, "Unavailable", accuracy_percent)
 
     assert fps_ratio is not None
     assert p95_ratio is not None
     assert spearman is not None
     assert normalized_mae is not None
     assert boundary_f1 is not None
+    assert detail_noise_ratio is not None
     classification = _classification(mode)
     return PrecisionValidation(
         True,
         (
             f"{mode.upper()} {classification.lower()} pass: {fps_ratio:.2f}x FP16 FPS, "
             f"P95 {p95_ratio:.2f}x, Spearman {spearman:.4f}, "
-            f"NMAE {normalized_mae:.4f}, boundary F1 {boundary_f1:.4f}."
+            f"NMAE {normalized_mae:.4f}, boundary F1 {boundary_f1:.4f}, "
+            f"noise {detail_noise_ratio:.4f}."
         ),
         classification,
+        max(0.0, min(100.0, (1.0 - normalized_mae) * 100.0)),
     )
