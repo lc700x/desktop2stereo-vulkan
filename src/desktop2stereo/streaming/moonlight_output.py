@@ -566,14 +566,7 @@ class MoonlightSbsOutput:
     def start(self) -> None:
         if self._sunshine is not None:
             return
-        if self._sunshine_endpoint_in_use():
-            print(
-                "[Moonlight] WARNING: Another Sunshine server is listening on "
-                f"port {_SUNSHINE_DEFAULT_PORT}; selecting a compatible free "
-                "port family. A second Sunshine host can still contend for "
-                "desktop capture and GPU encoder resources.",
-                flush=True,
-            )
+        default_port_in_use = self._sunshine_endpoint_in_use()
         if not self._sunshine_exe.is_file():
             raise RuntimeError(
                 "Bundled Sunshine is unavailable. Build/install the D2S Moonlight server component."
@@ -581,6 +574,16 @@ class MoonlightSbsOutput:
         self._sunshine_port = self._select_sunshine_port(
             read_sunshine_base_port(self._sunshine_config)
         )
+        if default_port_in_use or self._sunshine_port != _SUNSHINE_DEFAULT_PORT:
+            print(
+                "[Moonlight] WARNING: Another Sunshine server is listening on "
+                f"port {_SUNSHINE_DEFAULT_PORT}; selecting a compatible free "
+                f"port family (D2S Sunshine base port {self._sunshine_port}). "
+                "Real Moonlight clients must add this host manually and will "
+                "not auto-discover the alternate port. A second Sunshine host "
+                "can still contend for desktop capture and GPU encoder resources.",
+                flush=True,
+            )
         self._ensure_service_files(self._sunshine_port)
         self._ensure_sunshine_account()
         token = secrets.token_hex(32)

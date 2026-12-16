@@ -21,7 +21,7 @@ from stereo_runtime.render_size import RenderSizeConfig
 from stereo_runtime.session_helpers import StereoRuntimeLogger, StereoWarmupTracker
 from utils.breakdown import FPSBreakdown, fps_breakdown_default
 from utils.display_info import enumerate_displays
-from utils.run_mode import resolve_run_mode
+from utils.run_mode import normalize_run_mode, resolve_run_mode
 
 
 @dataclass
@@ -131,7 +131,17 @@ def _media_capture_options_from_environment(
         muted = env_flag("D2S_MEDIA_MUTED")
     else:
         muted = bool(settings.get("Media Muted", False))
-    presentation_sync = str(run_mode or "").strip().casefold() in {
+    # ``run_mode`` is the already-resolved runtime contract ("Viewer" for
+    # Local Viewer, Moonlight, RTMP, and MJPEG). Use the configured Run Mode
+    # from settings when present so streamers do not inherit the local viewer's
+    # presentation-clock sync: encoded stream outputs never call
+    # on_media_presented(), which would leave _presentation_clock_pending set
+    # forever after the first media frame.
+    configured_run_mode = str(settings.get("Run Mode", "") or "").strip()
+    effective_run_mode = normalize_run_mode(
+        configured_run_mode or str(run_mode or "")
+    ).strip().casefold()
+    presentation_sync = effective_run_mode in {
         "viewer", "local viewer", "openxr", "openxr link",
     }
     # The macOS media path uses AVPlayer for native audio output. Keep it on by
@@ -162,7 +172,7 @@ def _media_capture_options_from_environment(
             or None
         ),
         "media_audio_enabled": (
-            str(run_mode or "").strip().casefold() != "mjpeg streamer"
+            effective_run_mode != "mjpeg streamer"
             and (not running_on_macos or not presentation_sync or mac_audio_enabled)
         ),
         "media_presentation_sync": presentation_sync,

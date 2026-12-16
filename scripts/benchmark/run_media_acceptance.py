@@ -44,6 +44,15 @@ def main():
     parser.add_argument("--model", help="Override Depth Model for this process")
     parser.add_argument("--resolution", type=int, help="Override Depth Resolution for this process")
     parser.add_argument("--environment-model", help="Override Environment Model for this process")
+    parser.add_argument(
+        "--xr-headset-model",
+        help="Override XR Headset Model for this process without changing saved settings",
+    )
+    parser.add_argument(
+        "--local-fullscreen",
+        action="store_true",
+        help="In local mode, set Stereo Output to the captured monitor for same-monitor fullscreen SBS",
+    )
     parser.add_argument("--seconds", type=float, default=90)
     parser.add_argument("--media", type=Path, help="Video to test without changing saved settings")
     parser.add_argument("--start-position", type=float, default=15.0)
@@ -167,8 +176,10 @@ def main():
             "Parallel Inference Workers": 1,
         }
     )
-    if not args.gui_reset_defaults:
-        settings["XR Headset Model"] = "Meta Quest 2"
+    if args.xr_headset_model:
+        settings["XR Headset Model"] = args.xr_headset_model
+    if args.local_fullscreen and args.mode == "local":
+        settings["Stereo Output"] = settings.get("Monitor Index")
     if args.model:
         settings["Depth Model"] = args.model
     if args.resolution is not None:
@@ -249,15 +260,18 @@ def main():
                     + json.dumps(response, sort_keys=True),
                     flush=True,
                 )
-                connection.settimeout(0.5)
-                while not scenario_stop.wait(0.25):
+                connection.settimeout(0.1)
+                # Drain continuously instead of sleeping between reads. A
+                # 250 ms drain loop throttled the synthetic client to ~4 FPS
+                # through TCP backpressure and understated Moonlight host FPS.
+                while not scenario_stop.is_set():
                     try:
                         payload = connection.recv(65536)
                         if not payload:
                             break
                         moonlight_sink_bytes[0] += len(payload)
                     except TimeoutError:
-                        pass
+                        continue
                 return
             scenario_errors.append("synthetic Moonlight bridge did not become available")
         except (OSError, ValueError, TypeError) as exc:

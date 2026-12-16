@@ -534,7 +534,10 @@ class MIGraphXDepthProvider:
             cache_invalidated = cache_invalidated or normalized_nodes > 0 or stabilized_blocks > 0
             if self.graph_path.exists() and self.graph_path.stat().st_mtime_ns < self.onnx_path.stat().st_mtime_ns:
                 cache_invalidated = True
-        if self.onnx_path is not None and (self.build_graph or self.force_rebuild or cache_invalidated):
+        # `build_graph` is a build-if-missing permission, not a force-rebuild flag.
+        # Rebuilding a valid .mgx on every launch made cached MIGraphX graphs only
+        # reusable when the explicit Recompile flag was set.
+        if self.onnx_path is not None and (self.force_rebuild or cache_invalidated):
             requires_float32_source = self.precision in {"int8", "fp8", "int4", "mxfp4"}
             if requires_float32_source:
                 from stereo_runtime.migraphx_quantization import onnx_input_hw, onnx_source_is_float32

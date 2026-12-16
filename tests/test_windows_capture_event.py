@@ -676,6 +676,7 @@ def test_windows_capture_runner_marks_rocm_direct_device(monkeypatch):
     assert received[-1].copy_mode is FrameCopyMode.GPU_TENSOR
     assert received[-1].frame_raw_device == "rocm"
     assert received[-1].metadata["zero_copy"] is True
+    assert received[-1].metadata["zero_copy_ready"] is True
     assert received[-1].metadata["resource_kind"] == "rocm_tensor"
     assert received[-1].metadata["capture_adapter_luid"] == 0x1234
     assert received[-1].metadata["capture_device_id"] == 1

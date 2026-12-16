@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from stereo_runtime.adapter import runtime_config_from_d2s_settings
+from stereo_runtime.output_quality import output_sampling_plan_for_config
 from utils.xr_headset_presets import DEFAULT_XR_HEADSET_MODEL
 
 
@@ -44,31 +45,40 @@ def test_stream_output_quality_uses_selected_headset_and_pico4_default() -> None
     assert config.output_mip_lod_bias == -0.7
 
 
-def test_local_viewer_keeps_output_quality_enabled() -> None:
-    config = runtime_config_from_d2s_settings(
-        {"Depth Model": "Distill-Any-Depth-Base", "Run Mode": "Local Viewer"},
-        cache_dir="models",
-        device="cpu",
-        depth_only=False,
-    )
-    assert config.output_quality_enabled is True
-    assert config.output_headset_tier_k == 4
+def test_local_viewer_output_quality_ignores_xr_headset_model() -> None:
+    for headset in ("Meta Quest 2", "Meta Quest 3", "PICO 4 / 4 Ultra"):
+        config = runtime_config_from_d2s_settings(
+            {
+                "Depth Model": "Distill-Any-Depth-Base",
+                "Run Mode": "Local Viewer",
+                "XR Headset Model": headset,
+            },
+            cache_dir="models",
+            device="cpu",
+            depth_only=False,
+        )
+        # Local Viewer presents to a desktop window/display, not the headset.
+        # Its output sampling must stay native instead of following the XR
+        # headset resolution tier.
+        assert config.output_quality_enabled is False
+        assert output_sampling_plan_for_config(config, 3840, 2160) is None
 
 
-def test_local_output_quality_uses_the_same_selected_headset_target() -> None:
+def test_local_output_quality_ignores_selected_headset_target() -> None:
     config = runtime_config_from_d2s_settings(
         {
             "Depth Model": "Distill-Any-Depth-Base",
             "Run Mode": "3D Monitor",
             "Monitor Index": 1,
             "Stereo Output": 3,
+            "XR Headset Model": "Meta Quest 2",
         },
         cache_dir="models",
         device="cpu",
         depth_only=False,
     )
 
-    assert config.output_headset_tier_k == 4
+    assert config.output_quality_enabled is False
 
 
 def test_openxr_keeps_native_source_for_runtime_projection_resolution() -> None:

@@ -874,7 +874,13 @@ class WindowsCaptureEventRunner:
                             copy_mode is FrameCopyMode.GPU_TENSOR
                             and not native_output
                         ),
-                        "zero_copy_ready": False,
+                        # A direct WGC GPU tensor needs no host readback; the
+                        # native-resource path remains unverified (zero-copy
+                        # false) until a downstream consumer contract checks it.
+                        "zero_copy_ready": bool(
+                            copy_mode is FrameCopyMode.GPU_TENSOR
+                            and not native_output
+                        ),
                         "fallback_reason": (
                             "WGC native resource retained as primary frame; "
                             "CPU compatibility copy is available"

@@ -1067,6 +1067,19 @@ class DistillAnyDepthBaseNativeTensorRt:
                     engine_path = engine_path.with_name(f"{engine_path.stem}_attnfp32{engine_path.suffix}")
         return stabilized_onnx, engine_path
 
+    def _mark_rebuild_if_engine_stale(self) -> None:
+        if (
+            self.engine_path.is_file()
+            and self.onnx_path.is_file()
+            and self.engine_path.stat().st_mtime_ns < self.onnx_path.stat().st_mtime_ns
+        ):
+            print(
+                "[TensorRT] ONNX is newer than the cached engine; rebuilding: "
+                f"{_compact_artifact_path(self.engine_path)}",
+                flush=True,
+            )
+            self.force_rebuild = True
+
     def _ensure_artifacts_for_input(self, height: int, width: int) -> None:
         input_size = self._preprocessor.input_size(height, width)
         if self._explicit_onnx_path is not None or self._explicit_engine_path is not None:
@@ -1114,6 +1127,7 @@ class DistillAnyDepthBaseNativeTensorRt:
                 artifacts.paths.trt_path_for_precision(self.precision),
                 input_size,
             )
+            self._mark_rebuild_if_engine_stale()
             return
         cfg = DepthProviderConfig(
             model_id=self.model_id,
@@ -1137,6 +1151,7 @@ class DistillAnyDepthBaseNativeTensorRt:
             artifacts.paths.trt_path_for_dtype(dtype_name),
         )
         self._set_artifact_paths(onnx_path, engine_path, input_size)
+        self._mark_rebuild_if_engine_stale()
 
     def load(self) -> NativeTensorRtEngine | None:
         if self._engine is not None:
@@ -1184,7 +1199,11 @@ class DistillAnyDepthBaseNativeTensorRt:
                 ),
             )
 
-        if self.build_engine or self.force_rebuild or not self.engine_path.exists():
+        # `build_engine` means "allowed to build if missing" (for example when the
+        # TensorRT precision is selected). Only an explicit Recompile or a missing
+        # plan should rebuild an existing cached engine; otherwise every launch
+        # pays the full TensorRT compilation latency again.
+        if self.force_rebuild or not self.engine_path.exists():
             build_current_engine()
         trt_lib_dirs = ensure_tensorrt_dll_path()
         try:

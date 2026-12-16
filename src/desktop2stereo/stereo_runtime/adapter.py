@@ -507,13 +507,20 @@ def _output_quality_disabled(settings: dict[str, Any]) -> bool:
 
     A headset-tier upscale here can undo Quality Scale and make an 85% 4K
     source a 6528x3672 intermediate before the encoder shrinks it back to 4K.
+    Local Viewer presents to a desktop window/display whose final canvas is
+    independent of the configured XR headset, so the headset tier must not
+    pre-scale (or pre-downsample) its SBS frames either.
     """
     try:
         from utils.run_mode import normalize_run_mode
     except Exception:
         return False
     return normalize_run_mode(str(settings.get("Run Mode", "") or "")) in {
-        "OpenXR Link", "Moonlight Streamer", "RTMP Streamer", "MJPEG Streamer",
+        "Local Viewer",
+        "OpenXR Link",
+        "Moonlight Streamer",
+        "RTMP Streamer",
+        "MJPEG Streamer",
     }
 
 

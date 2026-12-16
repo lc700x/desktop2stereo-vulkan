@@ -1488,6 +1488,7 @@ class RuntimePipelineLoop:
         self._preprocess_diagnostic_saved = False
         self._preprocess_diagnostic_first_frame_time = None
         self._backend_status_emitted = False
+        self._backend_status_deferred_frames = 0
 
     def _observe_cadence_governor(self, debug_info, published_at: float) -> None:
         if getattr(self, "_cadence_governor", None) is None or not isinstance(debug_info, dict):
@@ -1827,6 +1828,24 @@ class RuntimePipelineLoop:
     def _emit_backend_status_once(self, debug_info: dict | None) -> None:
         if self._backend_status_emitted or not isinstance(debug_info, dict):
             return
+        # Capture backends attach zero-copy metadata only after their initial
+        # session/exclusion setup. Emitting the one-shot status on that first
+        # pre-ready frame showed zero_copy=false and fallback=true for
+        # local-screen even though streaming zero-copy was active afterwards.
+        capture_mode = str(debug_info.get("capture_mode", "") or "").strip().casefold()
+        capture_telemetry_ready = (
+            "capture_zero_copy" in debug_info
+            or "capture_zero_copy_ready" in debug_info
+        )
+        if (
+            capture_mode not in {"", "video", "image"}
+            and not capture_telemetry_ready
+            and not debug_info.get("capture_fallback_reason")
+        ):
+            deferred = int(getattr(self, "_backend_status_deferred_frames", 0)) + 1
+            self._backend_status_deferred_frames = deferred
+            if deferred < 30:
+                return
         runtime = self.context.stereo_runtime
         provider_report = {}
         try:
@@ -1864,9 +1883,25 @@ class RuntimePipelineLoop:
             and os.environ.get("D2S_MAC_VIEWER", "vulkan").strip().lower() == "vulkan"
             and os.environ.get("D2S_VK_FUSED_WARP", "1") not in {"0", "false", "off"}
         )
-        if stereo_reason and stereo_reason not in {"selected_by_priority", "explicit_request"} and not (
-            mac_fused_viewer and stereo_reason == "not_resolved"
-        ) and not (native_coreml_vulkan and stereo_reason == "not_resolved"):
+        direct_sbs_backend = str(debug_info.get("sbs_backend") or "").strip()
+        direct_sbs_backend_present = direct_sbs_backend not in {
+            "",
+            "none",
+            "unknown",
+            "not_used",
+            "not_attempted",
+        }
+        if (
+            stereo_reason
+            and stereo_reason not in {"selected_by_priority", "explicit_request"}
+            and not (mac_fused_viewer and stereo_reason == "not_resolved")
+            and not (native_coreml_vulkan and stereo_reason == "not_resolved")
+            # Some direct synthesis paths (Triton fused SBS / half SBS) do not
+            # call _resolve_stereo_compute_backend(), so the lazy reason stays
+            # "not_resolved" even though a concrete GPU SBS backend just ran.
+            # That is a successful direct path, not a fallback.
+            and not (direct_sbs_backend_present and stereo_reason == "not_resolved")
+        ):
             fallback_reasons.append(stereo_reason)
         gpu_copy_count = debug_info.get("capture_gpu_copy_count")
         try:
@@ -1880,10 +1915,13 @@ class RuntimePipelineLoop:
             and debug_info.get("capture_zero_copy_ready", False)
             and not gpu_to_cpu
         )
-        stereo_backend = debug_info.get(
-            "stereo_compute_backend",
-            getattr(runtime, "_resolved_stereo_compute_backend", "unknown"),
+        stereo_backend = debug_info.get("stereo_compute_backend") or getattr(
+            runtime, "_resolved_stereo_compute_backend", None
         )
+        if not stereo_backend and direct_sbs_backend_present:
+            stereo_backend = direct_sbs_backend
+        elif not stereo_backend:
+            stereo_backend = "unknown"
         if mac_fused_viewer and stereo_reason == "not_resolved":
             stereo_backend = "mps_fused_vulkan"
         if native_coreml_local_metal:
@@ -1905,8 +1943,11 @@ class RuntimePipelineLoop:
                 "mps_fused_vulkan" if mac_fused_viewer and stereo_reason == "not_resolved"
                 else "native_coreml_metal_deferred_warp" if native_coreml_local_metal
                 else "native_coreml_metal_vulkan_gpu_warp_host_handoff" if native_coreml_vulkan
+                else "frame_sbs_backend_selected"
+                if stereo_reason == "not_resolved" and direct_sbs_backend_present
                 else stereo_reason or "not_reported"
             ),
+            "sbs_backend": direct_sbs_backend or None,
             "fallback": bool(attempts or fallback_reasons),
             "coreml_fallback": bool(
                 not native_coreml_vulkan
