@@ -263,3 +263,22 @@ H.264, Half-SBS, and 100% render scale:
 The 4K HDR regression remains on the P010 AVAssetReader/VideoToolbox path and
 produces finite P010 frames as before. No depth model, render scale, SBS
 synthesis setting, shader, or output format is changed by this optimization.
+
+## Windows Audio-Master Media Playback
+
+Windows media output keeps its existing bounded decode-ahead queue. The first
+presented picture still gates playback start, so depth and viewer warm-up remain
+part of preroll rather than audio playback.
+
+After that first presentation, Windows uses the PortAudio DAC timeline as the
+steady media clock. The PCM stream keeps its original sample rate and order.
+If decoding briefly starves, late source samples are skipped to rejoin the DAC
+timeline instead of slowing audio or changing pitch. The video selector keeps
+using the measured inference lead and drops stale source pictures against the
+same wall clock. This makes a slow depth renderer lose video frames without
+turning them into slower playback.
+
+`D2S_MEDIA_AUDIO_MASTER=0` restores the previous behavior where audio is
+withheld to the latest visible video PTS. macOS continues to use AVPlayer as
+its media and audio clock. The Windows runtime FPS still depends on the depth
+backend and requires validation on Windows GPU hardware.

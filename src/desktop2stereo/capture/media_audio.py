@@ -12,19 +12,28 @@ import numpy as np
 
 
 class MediaAudioSync:
-    """Keep source sample identity while withholding audio ahead of visible video.
+    """Keep source sample identity while aligning audio and visible video.
 
-    The audio callback never waits for decoding or rendering. DAC timestamps
-    come from PortAudio, not the time a PCM chunk was read or queued. Only the
-    first presentation discards seek/startup preroll. A measured late PCM cursor
-    is advanced to the visible video timestamp, never by decoder wall time;
-    samples otherwise play once at the original rate (no pitch/rate conversion).
+    In the default video-master mode, audio is withheld until the matching
+    picture is visible. In audio-master mode, the first presentation still owns
+    the start gate, then the PortAudio DAC timeline advances continuously while
+    stale video may be dropped. DAC timestamps, not decoder read times, define
+    playback time. Samples otherwise play once at the original rate; resync
+    skips late source samples instead of slowing or resampling them.
     """
 
-    def __init__(self, *, generation: int, start_pts: float, sample_rate: int = 48000) -> None:
+    def __init__(
+        self,
+        *,
+        generation: int,
+        start_pts: float,
+        sample_rate: int = 48000,
+        audio_master: bool = False,
+    ) -> None:
         self.generation = int(generation)
         self.start_pts = float(start_pts)
         self.sample_rate = int(sample_rate)
+        self._audio_master = bool(audio_master)
         self._condition = threading.Condition()
         self._blocks: deque[tuple[int, np.ndarray]] = deque()
         self._read_frames = 0
@@ -33,6 +42,7 @@ class MediaAudioSync:
         self._presentation_epochs: deque[float] = deque(maxlen=9)
         self._presentation_periods: deque[float] = deque(maxlen=9)
         self._clock_epoch = 0.0
+        self._clock_started = False
         self._aligned = False
         self._audio_pts: float | None = None
         self._dac_at = 0.0
@@ -80,6 +90,12 @@ class MediaAudioSync:
                 float(at),
                 presentation_period,
             )
+            if self._audio_master:
+                if not self._clock_started:
+                    self._clock_epoch = float(at) - float(pts)
+                    self._clock_started = True
+                self._condition.notify_all()
+                return
             self._presentation_epochs.append(float(at) - float(pts))
             # A missed display tick must not modulate audio by a whole refresh.
             # Use the measured short-window phase, not a configured delay.
@@ -124,13 +140,15 @@ class MediaAudioSync:
             # first few callbacks do not alternate between samples and silence
             # while the next presented frame is still in flight.
             fresh_window = max(0.12, 1.5 * float(video[3]))
-            fresh = callback_at - video[2] <= fresh_window
+            fresh = self._audio_master or callback_at - video[2] <= fresh_window
 
             # The DAC buffer plays in the future. Predict that future source
             # time while fresh video is arriving, rather than inserting silence
             # every time a 10 ms audio block straddles a 24 fps video tick.
             def expected(at: float) -> float:
-                return at - self._clock_epoch if fresh else self._video_pts(video, at)
+                if self._audio_master or fresh:
+                    return at - self._clock_epoch
+                return self._video_pts(video, at)
 
             target_pts = expected(dac_at)
             written = 0
@@ -158,7 +176,12 @@ class MediaAudioSync:
                 # reserved for a genuine discontinuity; small corrections here
                 # cause audible crackle on high-FPS media presented through a
                 # slower inference cadence.
-                if self._aligned and ahead < -0.10:
+                late_threshold = (
+                    block_period
+                    if self._audio_master
+                    else 0.10
+                )
+                if self._aligned and ahead < -late_threshold:
                     resync_target = expected_pts
                 if resync_target is not None and sample_pts < resync_target - 0.5 / self.sample_rate:
                     # Recover a measured startup/seek/underrun discontinuity
@@ -179,9 +202,18 @@ class MediaAudioSync:
                     continue
                 # Only send source samples belonging to the latest visible
                 # video's time interval, including the DAC buffer's end.
-                allowed = (
-                    len(output) if fresh else max(0, int(round((video[1] + video[3] - sample_pts) * self.sample_rate)))
-                )
+                if self._audio_master or fresh:
+                    allowed = len(output)
+                else:
+                    allowed = max(
+                        0,
+                        int(
+                            round(
+                                (video[1] + video[3] - sample_pts)
+                                * self.sample_rate
+                            )
+                        ),
+                    )
                 count = min(len(samples) - self._offset, len(output) - written, allowed)
                 if count <= 0:
                     self._held_frames += len(output) - written
@@ -223,9 +255,24 @@ class MediaAudioSync:
                 if dac_at <= at < dac_at + frames / self.sample_rate:
                     audio_pts = pts + at - dac_at
                     break
-            video_pts = self._video_pts(self._video, at) if self._video is not None else None
+            if self._audio_master:
+                video_pts = (
+                    float(at) - self._clock_epoch
+                    if self._clock_started
+                    else None
+                )
+            else:
+                video_pts = (
+                    self._video_pts(self._video, at)
+                    if self._video is not None
+                    else None
+                )
             return {
-                "clock": "presented_video_pts_portaudio_dac",
+                "clock": (
+                    "portaudio_dac_audio_master"
+                    if self._audio_master
+                    else "presented_video_pts_portaudio_dac"
+                ),
                 "sampled_at": at,
                 "video_display_at": self._video[2] if self._video is not None else None,
                 "last_audio_dac_at": self._dac_at,

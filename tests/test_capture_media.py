@@ -2416,6 +2416,59 @@ def test_media_audio_setup_uses_dac_callback_and_precise_seek_pts(monkeypatch):
     assert source._audio_sync.generation == 3
 
 
+def test_media_audio_setup_uses_dac_master_on_windows(monkeypatch):
+    class Stream:
+        time = 100.0
+
+        def __init__(self, **kwargs):
+            self.callback = kwargs["callback"]
+
+        def start(self):
+            pass
+
+    class Worker:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("D2S_MEDIA_AUDIO_MASTER", raising=False)
+    monkeypatch.setitem(
+        sys.modules,
+        "sounddevice",
+        SimpleNamespace(
+            OutputStream=Stream,
+            RawOutputStream=Stream,
+            query_devices=lambda *_args: {"index": 0, "name": "Test DAC"},
+        ),
+    )
+    monkeypatch.setattr(
+        "capture.media._preferred_audio_output_device",
+        lambda _sd: None,
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: SimpleNamespace(),
+    )
+    monkeypatch.setattr(threading, "Thread", Worker)
+    source = object.__new__(MediaCaptureSource)
+    source.config = SimpleNamespace(media_presentation_sync=True)
+    source._ffmpeg = "ffmpeg"
+    source._input_args = ["-i", "movie.mp4"]
+    source._media_generation = 4
+    source.volume, source.muted = 1.0, False
+    source._close_audio = lambda: pytest.fail("audio setup unexpectedly failed")
+
+    source._start_audio(0.0)
+
+    assert source._audio_sync.generation == 4
+    assert source._audio_sync._audio_master is True
+    assert source.audio_error == ""
+
+
 def test_media_audio_setup_uses_raw_stream_on_macos(monkeypatch):
     calls = []
 
@@ -2781,6 +2834,21 @@ def test_media_preroll_keeps_requested_rate_when_adaptive_cadence_is_disabled(mo
     assert source._frame_pump_decimation_step == 2
     assert source._last_source_frame_duration == pytest.approx(1.0 / 60.0)
     assert source._media_prepare_lead_s == pytest.approx(1.0 / 60.0 + 0.06)
+
+
+def test_audio_master_clock_defaults_to_windows_and_supports_opt_out(monkeypatch):
+    from capture.media import _media_audio_master_enabled
+
+    monkeypatch.delenv("D2S_MEDIA_AUDIO_MASTER", raising=False)
+    monkeypatch.setattr("capture.media.sys.platform", "win32")
+    assert _media_audio_master_enabled() is True
+    monkeypatch.setattr("capture.media.sys.platform", "darwin")
+    assert _media_audio_master_enabled() is False
+
+    monkeypatch.setenv("D2S_MEDIA_AUDIO_MASTER", "1")
+    assert _media_audio_master_enabled() is True
+    monkeypatch.setenv("D2S_MEDIA_AUDIO_MASTER", "0")
+    assert _media_audio_master_enabled() is False
 
 
 def test_media_runtime_target_is_ignored_when_adaptive_cadence_is_disabled(monkeypatch):

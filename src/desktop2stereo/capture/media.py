@@ -75,6 +75,20 @@ def _media_cadence_adaptive_enabled() -> bool:
     }
 
 
+def _media_audio_master_enabled() -> bool:
+    """Let the DAC clock own steady playback after the first presented frame."""
+    raw = os.environ.get("D2S_MEDIA_AUDIO_MASTER")
+    if raw is None:
+        return sys.platform == "win32"
+    return str(raw).strip().casefold() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+        "",
+    }
+
+
 def _safe_media_position(
     position: Any,
     duration: Any,
@@ -1430,6 +1444,9 @@ class MediaCaptureSource:
             import sounddevice as sd
 
             sync_enabled = bool(getattr(self.config, "media_presentation_sync", False))
+            audio_master = bool(
+                sync_enabled and _media_audio_master_enabled()
+            )
             callback_stream = sync_enabled and sys.platform != "darwin"
             self._audio_callback_stream = bool(callback_stream)
             command = [self._ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin"]
@@ -1456,7 +1473,11 @@ class MediaCaptureSource:
             if sync_enabled:
                 from .media_audio import MediaAudioSync
 
-                sync = MediaAudioSync(generation=self.media_generation, start_pts=float(position))
+                sync = MediaAudioSync(
+                    generation=self.media_generation,
+                    start_pts=float(position),
+                    audio_master=audio_master,
+                )
                 self._audio_sync = sync
                 stream_kwargs.update(blocksize=480, latency="low")
                 if callback_stream:
@@ -1511,6 +1532,11 @@ class MediaCaptureSource:
                 f"[media] audio output device: {self._audio_output_device}",
                 flush=True,
             )
+            if audio_master:
+                print(
+                    "[media] audio master clock: PortAudio DAC",
+                    flush=True,
+                )
             audio_clock_offset = (
                 time.perf_counter() - float(self._audio_stream.time) if sync_enabled else 0.0
             )
