@@ -26,17 +26,18 @@ def test_settings_map_coreml_flags() -> None:
     ("setting", "expected"),
     [
         ("Auto", "auto"),
+        ("FP32", "fp32"),
+        ("INT8", "int8"),
+        ("INT8 Weights", "int8-weights"),
         ("W8A8", "w8a8"),
-        ("Int8 Weights", "int8"),
         ("Off", "off"),
-        ("w8a8", "w8a8"),
     ],
 )
-def test_settings_map_coreml_quantization_modes(setting: str, expected: str) -> None:
+def test_settings_map_coreml_precision_modes(setting: str, expected: str) -> None:
     config = runtime_config_from_d2s_settings(
         {
             "CoreML": True,
-            "Core ML Quantization": setting,
+            "Core ML Precision": setting,
             "Depth Model": "xingyang1/Distill-Any-Depth-Small-hf",
         },
         cache_dir="/tmp/d2s-models",
@@ -45,7 +46,20 @@ def test_settings_map_coreml_quantization_modes(setting: str, expected: str) -> 
     assert config.coreml_quantization == expected
 
 
-def test_settings_default_coreml_quantization_is_auto() -> None:
+def test_settings_fall_back_to_legacy_quantization_key() -> None:
+    config = runtime_config_from_d2s_settings(
+        {
+            "CoreML": True,
+            "Core ML Quantization": "Int8 Weights",
+            "Depth Model": "xingyang1/Distill-Any-Depth-Small-hf",
+        },
+        cache_dir="/tmp/d2s-models",
+        device="mps",
+    )
+    assert config.coreml_quantization == "int8-weights"
+
+
+def test_settings_default_coreml_precision_is_auto() -> None:
     config = runtime_config_from_d2s_settings(
         {"CoreML": True, "Depth Model": "xingyang1/Distill-Any-Depth-Small-hf"},
         cache_dir="/tmp/d2s-models",

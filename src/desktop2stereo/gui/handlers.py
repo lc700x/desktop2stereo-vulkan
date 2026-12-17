@@ -618,9 +618,9 @@ class GUIHandlerMixin:
         if e is not None:
             self._config["CoreML"] = bool(self.coreml_cb.value)
         self.recompile_coreml_cb.visible = self.coreml_cb.value
-        coreml_quant_visible = self.coreml_cb.value
-        self.coreml_quant_dd.visible = coreml_quant_visible
-        self.coreml_quant_label.visible = coreml_quant_visible
+        coreml_precision_visible = self.coreml_cb.value
+        self.coreml_precision_dd.visible = coreml_precision_visible
+        self.coreml_precision_label.visible = coreml_precision_visible
         self._fit_window_to_content()
 
     def _on_openvino_toggle(self, e):
@@ -762,13 +762,13 @@ class GUIHandlerMixin:
                 self.coreml_cb.value = False
                 self.coreml_cb.disabled = True
                 self.recompile_coreml_cb.visible = False
-                self.coreml_quant_dd.visible = False
-                self.coreml_quant_label.visible = False
+                self.coreml_precision_dd.visible = False
+                self.coreml_precision_label.visible = False
             else:
                 self.coreml_cb.disabled = False
-                coreml_quant_visible = bool(self.coreml_cb.value)
-                self.coreml_quant_dd.visible = coreml_quant_visible
-                self.coreml_quant_label.visible = coreml_quant_visible
+                coreml_precision_visible = bool(self.coreml_cb.value)
+                self.coreml_precision_dd.visible = coreml_precision_visible
+                self.coreml_precision_label.visible = coreml_precision_visible
 
     def update_openvino_visibility_based_on_model(self, model_name):
         if not model_name:
@@ -2454,8 +2454,8 @@ class GUIHandlerMixin:
         self.parallel_inference_dd.options = self._parallel_inference_options()
         self.parallel_inference_dd.value = self._parallel_inference_to_display(parallel_workers)
         self.coreml_cb.label = t["CoreML"]
-        self.coreml_quant_label.value = t["Core ML Quantization:"]
-        self.coreml_quant_label.width = S(110 if self.locale == "CN" else 130)
+        self.coreml_precision_label.value = t["Core ML Precision:"]
+        self.coreml_precision_label.width = S(110 if self.locale == "CN" else 130)
         self.openvino_cb.label = t["OpenVINO"]
         self.recompile_trt_cb.label = t["Recompile TensorRT"]
         self.recompile_coreml_cb.label = t["Recompile CoreML"]
@@ -2722,7 +2722,7 @@ class GUIHandlerMixin:
             (self.crf_tf, "tooltip_crf"),
             (self.audio_delay_tf, "tooltip_audio_delay"),
             (self.video_backend_dd, "tooltip_video_backend"),
-            (self.coreml_quant_dd, "tooltip_coreml_quant"),
+            (self.coreml_precision_dd, "tooltip_coreml_quant"),
             (self.stream_calibration_mode_dd, "tooltip_stream_calibration_mode"),
             (self.stream_calibration_btn, "tooltip_stream_calibration_start"),
             (self.stream_target_bitrate_slider, "tooltip_stream_target_bitrate"),

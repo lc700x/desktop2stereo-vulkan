@@ -389,6 +389,7 @@ Parallel Inference Workers: 1
 Recompile TensorRT: false
 CoreML: true
 Recompile CoreML: false
+Core ML Precision: Auto
 MIGraphX: null
 Recompile MIGraphX: false
 Recompile OpenVINO: false

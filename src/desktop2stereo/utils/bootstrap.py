@@ -56,7 +56,7 @@ def _normalize_legacy_settings(settings: dict, *, os_name: str | None = None) ->
         "Recompile MIGraphX": False,
         "CoreML": os_name == "Darwin",
         "Recompile CoreML": False,
-        "Core ML Quantization": "Auto",
+        "Core ML Precision": "Auto",
         "OpenVINO": False,
         "Recompile OpenVINO": False,
         "Computing Device": 0,

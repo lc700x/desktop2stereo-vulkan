@@ -293,12 +293,14 @@ class GUIConfigMixin:
         if cml_val is not None:
             self.coreml_cb.value = cml_val
         self.recompile_coreml_cb.value = cfg.get("Recompile CoreML", DEFAULTS["Recompile CoreML"])
-        self.coreml_quant_dd.value = {
+        self.coreml_precision_dd.value = {
             "auto": "Auto",
-            "w8a8": "W8A8",
-            "int8": "Int8 Weights",
-            "off": "Off",
-        }.get(str(cfg.get("Core ML Quantization", DEFAULTS["Core ML Quantization"])).casefold(), "Auto")
+            "fp32": "FP32",
+            "off": "FP32",
+            "w8a8": "INT8",
+            "int8": "INT8",
+            "int8-weights": "INT8 Weights",
+        }.get(str(cfg.get("Core ML Precision", DEFAULTS["Core ML Precision"])).casefold(), "Auto")
         ov_val = cfg.get("OpenVINO")
         if ov_val is not None:
             self.openvino_cb.value = ov_val
@@ -306,9 +308,9 @@ class GUIConfigMixin:
         self.recompile_trt_cb.visible = self.tensorrt_cb.value and self.tensorrt_cb.visible
         self.recompile_migraphx_cb.visible = self.migraphx_cb.value and self.migraphx_cb.visible
         self.recompile_coreml_cb.visible = self.coreml_cb.value and self.coreml_cb.visible
-        coreml_quant_visible = self.coreml_cb.value and self.coreml_cb.visible
-        self.coreml_quant_dd.visible = coreml_quant_visible
-        self.coreml_quant_label.visible = coreml_quant_visible
+        coreml_precision_visible = self.coreml_cb.value and self.coreml_cb.visible
+        self.coreml_precision_dd.visible = coreml_precision_visible
+        self.coreml_precision_label.visible = coreml_precision_visible
         self.recompile_openvino_cb.visible = self.openvino_cb.value and self.openvino_cb.visible
         ct = cfg.get("Capture Tool", DEFAULTS["Capture Tool"])
         self.capture_tool_dd.value = ct if ct in self.capture_tool_dd.options else (self.capture_tool_dd.options[0] if self.capture_tool_dd.options else '')
@@ -555,12 +557,12 @@ class GUIConfigMixin:
             "Parallel Inference": parallel_workers > 1,
             "Parallel Inference Workers": parallel_workers,
             **recompile_values,
-            "Core ML Quantization": {
+            "Core ML Precision": {
                 "Auto": "auto",
-                "W8A8": "w8a8",
-                "Int8 Weights": "int8",
-                "Off": "off",
-            }.get(self.coreml_quant_dd.value, "auto"),
+                "FP32": "fp32",
+                "INT8": "int8",
+                "INT8 Weights": "int8-weights",
+            }.get(self.coreml_precision_dd.value, "auto"),
             "Capture Tool": self.capture_tool_dd.value,
             "Display Fit Mode": self._display_to_display_fit(self.display_fit_dd.value),
             "Stream Display Fit Mode": self._display_to_display_fit(
