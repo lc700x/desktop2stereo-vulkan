@@ -75,20 +75,6 @@ def _media_cadence_adaptive_enabled() -> bool:
     }
 
 
-def _media_audio_master_enabled() -> bool:
-    """Let the DAC clock own steady playback after the first presented frame."""
-    raw = os.environ.get("D2S_MEDIA_AUDIO_MASTER")
-    if raw is None:
-        return sys.platform == "win32"
-    return str(raw).strip().casefold() not in {
-        "0",
-        "false",
-        "no",
-        "off",
-        "",
-    }
-
-
 def _safe_media_position(
     position: Any,
     duration: Any,
@@ -1445,7 +1431,8 @@ class MediaCaptureSource:
 
             sync_enabled = bool(getattr(self.config, "media_presentation_sync", False))
             audio_master = bool(
-                sync_enabled and _media_audio_master_enabled()
+                sync_enabled
+                and getattr(self.config, "media_audio_master", False)
             )
             callback_stream = sync_enabled and sys.platform != "darwin"
             self._audio_callback_stream = bool(callback_stream)
@@ -1848,6 +1835,13 @@ class MediaCaptureSource:
         return sync.snapshot(time.perf_counter()) if sync is not None else {}
 
     def _current_position(self) -> float:
+        clock_position = self._audio_master_position_at(time.perf_counter())
+        if clock_position is not None:
+            return (
+                min(clock_position, self.duration)
+                if self.duration > 0
+                else clock_position
+            )
         native_player = getattr(self, "_macos_media_player", None)
         if native_player is not None:
             return native_player.position
@@ -1859,6 +1853,38 @@ class MediaCaptureSource:
             )
             return min(value, self.duration) if self.duration > 0 else value
         return self.position
+
+    def _audio_master_position_at(self, host_at: float) -> float | None:
+        sync = getattr(self, "_audio_sync", None)
+        position_at = getattr(sync, "media_position_at", None)
+        if not callable(position_at):
+            return None
+        try:
+            position = float(position_at(float(host_at)))
+        except (TypeError, ValueError):
+            return None
+        return position if math.isfinite(position) else None
+
+    def _media_presentation_deadline(self, source_pts: float) -> float | None:
+        if not bool(getattr(self.config, "media_presentation_sync", False)):
+            return None
+        sync = getattr(self, "_audio_sync", None)
+        host_time_for_pts = getattr(sync, "host_time_for_pts", None)
+        if callable(host_time_for_pts):
+            try:
+                deadline = float(host_time_for_pts(float(source_pts)))
+            except (TypeError, ValueError):
+                deadline = math.nan
+            if math.isfinite(deadline):
+                return deadline
+        anchor_at = self._position_anchor_time
+        if anchor_at is None:
+            return None
+        return (
+            float(anchor_at)
+            + float(source_pts)
+            - float(self._position_anchor)
+        )
 
     def _frame_duration(self) -> float:
         return 1.0 / max(1.0, float(getattr(self, "_playback_fps", 1.0) or 1.0))
@@ -3447,12 +3473,9 @@ class MediaCaptureSource:
                     self._current_source_metadata["media_presentation_clock_pending"] = bool(
                         getattr(self, "_presentation_clock_pending", False)
                     )
-                    anchor_at = self._position_anchor_time
-                    self._current_source_metadata["media_presentation_deadline"] = (
-                        float(anchor_at) + float(source_pts) - float(self._position_anchor)
-                        if anchor_at is not None and bool(getattr(self.config, "media_presentation_sync", False))
-                        else None
-                    )
+                    self._current_source_metadata[
+                        "media_presentation_deadline"
+                    ] = self._media_presentation_deadline(source_pts)
                     if str(getattr(getattr(frame, "device", None), "type", "")) == "cuda":
                         import torch
 

@@ -2416,7 +2416,11 @@ def test_media_audio_setup_uses_dac_callback_and_precise_seek_pts(monkeypatch):
     assert source._audio_sync.generation == 3
 
 
-def test_media_audio_setup_uses_dac_master_on_windows(monkeypatch):
+@pytest.mark.parametrize("configured_master", [True, False])
+def test_media_audio_setup_uses_configured_clock_policy(
+    monkeypatch,
+    configured_master,
+):
     class Stream:
         time = 100.0
 
@@ -2455,7 +2459,10 @@ def test_media_audio_setup_uses_dac_master_on_windows(monkeypatch):
     )
     monkeypatch.setattr(threading, "Thread", Worker)
     source = object.__new__(MediaCaptureSource)
-    source.config = SimpleNamespace(media_presentation_sync=True)
+    source.config = SimpleNamespace(
+        media_presentation_sync=True,
+        media_audio_master=configured_master,
+    )
     source._ffmpeg = "ffmpeg"
     source._input_args = ["-i", "movie.mp4"]
     source._media_generation = 4
@@ -2465,7 +2472,7 @@ def test_media_audio_setup_uses_dac_master_on_windows(monkeypatch):
     source._start_audio(0.0)
 
     assert source._audio_sync.generation == 4
-    assert source._audio_sync._audio_master is True
+    assert source._audio_sync._audio_master is configured_master
     assert source.audio_error == ""
 
 
@@ -2589,6 +2596,27 @@ def test_media_presentation_feedback_matches_generation_before_audio_clock():
     source.observe_video_presentation(2, 5, 20.042, 102.0)
     assert source.position == 20.042
     assert len(calls) == 1
+
+
+def test_audio_master_dac_position_drives_video_selection_and_deadline(monkeypatch):
+    source = object.__new__(MediaCaptureSource)
+    source.config = SimpleNamespace(media_presentation_sync=True)
+    source.playing = True
+    source.duration = 30.0
+    source.position = 10.0
+    source._position_anchor = 10.0
+    source._position_anchor_time = 100.0
+    source._audio_sync = SimpleNamespace(
+        media_position_at=lambda host_at: 12.5,
+        host_time_for_pts=lambda pts: 200.0 + pts,
+    )
+    monkeypatch.setattr(
+        "capture.media.time.perf_counter",
+        lambda: 102.5,
+    )
+
+    assert source._current_position() == pytest.approx(12.5)
+    assert source._media_presentation_deadline(12.4) == pytest.approx(212.4)
 
 
 def test_audio_dac_mapping_does_not_inherit_delayed_callback_entry_time(monkeypatch):
@@ -2834,21 +2862,6 @@ def test_media_preroll_keeps_requested_rate_when_adaptive_cadence_is_disabled(mo
     assert source._frame_pump_decimation_step == 2
     assert source._last_source_frame_duration == pytest.approx(1.0 / 60.0)
     assert source._media_prepare_lead_s == pytest.approx(1.0 / 60.0 + 0.06)
-
-
-def test_audio_master_clock_defaults_to_windows_and_supports_opt_out(monkeypatch):
-    from capture.media import _media_audio_master_enabled
-
-    monkeypatch.delenv("D2S_MEDIA_AUDIO_MASTER", raising=False)
-    monkeypatch.setattr("capture.media.sys.platform", "win32")
-    assert _media_audio_master_enabled() is True
-    monkeypatch.setattr("capture.media.sys.platform", "darwin")
-    assert _media_audio_master_enabled() is False
-
-    monkeypatch.setenv("D2S_MEDIA_AUDIO_MASTER", "1")
-    assert _media_audio_master_enabled() is True
-    monkeypatch.setenv("D2S_MEDIA_AUDIO_MASTER", "0")
-    assert _media_audio_master_enabled() is False
 
 
 def test_media_runtime_target_is_ignored_when_adaptive_cadence_is_disabled(monkeypatch):

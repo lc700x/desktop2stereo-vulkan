@@ -150,6 +150,10 @@ def _media_capture_options_from_environment(
     running_on_macos = str(os_name or sys.platform).strip().casefold() in {
         "darwin", "macos", "mac os", "mac os x",
     }
+    running_on_windows = str(os_name or sys.platform).strip().casefold() in {
+        "win32", "windows", "nt",
+    }
+    audio_master_default = "1" if running_on_windows else "0"
 
     return {
         "media_path": (
@@ -176,6 +180,10 @@ def _media_capture_options_from_environment(
             and (not running_on_macos or not presentation_sync or mac_audio_enabled)
         ),
         "media_presentation_sync": presentation_sync,
+        "media_audio_master": (
+            presentation_sync
+            and env_flag("D2S_MEDIA_AUDIO_MASTER", audio_master_default)
+        ),
         "window_handle": _env_int("D2S_WINDOW_HANDLE"),
     }
 

@@ -140,13 +140,16 @@ class MediaAudioSync:
             # first few callbacks do not alternate between samples and silence
             # while the next presented frame is still in flight.
             fresh_window = max(0.12, 1.5 * float(video[3]))
-            fresh = self._audio_master or callback_at - video[2] <= fresh_window
+            continuous_clock = (
+                self._audio_master
+                or callback_at - video[2] <= fresh_window
+            )
 
             # The DAC buffer plays in the future. Predict that future source
             # time while fresh video is arriving, rather than inserting silence
             # every time a 10 ms audio block straddles a 24 fps video tick.
             def expected(at: float) -> float:
-                if self._audio_master or fresh:
+                if continuous_clock:
                     return at - self._clock_epoch
                 return self._video_pts(video, at)
 
@@ -202,7 +205,7 @@ class MediaAudioSync:
                     continue
                 # Only send source samples belonging to the latest visible
                 # video's time interval, including the DAC buffer's end.
-                if self._audio_master or fresh:
+                if continuous_clock:
                     allowed = len(output)
                 else:
                     allowed = max(
@@ -248,6 +251,36 @@ class MediaAudioSync:
         with self._condition:
             self._device_underflows += 1
 
+    def _audio_master_position_locked(self, at: float) -> float | None:
+        if not self._audio_master or not self._clock_started:
+            return None
+        if not self._dac_blocks:
+            return float(at) - self._clock_epoch
+        for dac_at, pts, frames in reversed(self._dac_blocks):
+            end = dac_at + frames / self.sample_rate
+            if dac_at <= at < end:
+                return pts + at - dac_at
+        first = self._dac_blocks[0]
+        if at < first[0]:
+            return first[1]
+        last = self._dac_blocks[-1]
+        last_end = last[0] + last[2] / self.sample_rate
+        # A decoder gap produces silence, not a paused source clock. Continue
+        # from the last DAC block so stale video is selected against that gap.
+        return last[1] + last[2] / self.sample_rate + max(0.0, at - last_end)
+
+    def media_position_at(self, host_at: float) -> float | None:
+        """Return the DAC-master source position for scheduler decisions."""
+        with self._condition:
+            return self._audio_master_position_locked(float(host_at))
+
+    def host_time_for_pts(self, pts: float) -> float | None:
+        """Return when an audio-master source PTS belongs on the host clock."""
+        with self._condition:
+            if not self._audio_master or not self._clock_started:
+                return None
+            return float(pts) + self._clock_epoch
+
     def snapshot(self, at: float) -> dict[str, Any]:
         with self._condition:
             audio_pts = None
@@ -256,11 +289,7 @@ class MediaAudioSync:
                     audio_pts = pts + at - dac_at
                     break
             if self._audio_master:
-                video_pts = (
-                    float(at) - self._clock_epoch
-                    if self._clock_started
-                    else None
-                )
+                video_pts = self._audio_master_position_locked(float(at))
             else:
                 video_pts = (
                     self._video_pts(self._video, at)

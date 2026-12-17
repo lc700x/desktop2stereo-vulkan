@@ -100,6 +100,8 @@ def test_audio_master_keeps_original_rate_when_picture_stalls():
     assert stats["audio_pts"] == pytest.approx(0.09)
     assert stats["video_pts"] == pytest.approx(0.09)
     assert stats["held_frames"] == held_during_preroll
+    assert sync.media_position_at(100.045) == pytest.approx(0.045)
+    assert sync.host_time_for_pts(0.05) == pytest.approx(100.05)
 
 
 def test_audio_master_recovers_decoder_gap_without_slowing_playback_clock():
@@ -123,6 +125,51 @@ def test_audio_master_recovers_decoder_gap_without_slowing_playback_clock():
     assert stats["audio_pts"] == pytest.approx(0.05)
     assert stats["held_frames"] == 0
     assert stats["resync_frames"] == pytest.approx(1920)
+
+
+def test_audio_master_recovers_empty_callback_queue_without_old_sample_burst():
+    sync = MediaAudioSync(generation=1, start_pts=0.0, audio_master=True)
+    stop = threading.Event()
+    sync.enqueue(np.ones((480, 2), dtype=np.float32), stop)
+    output = np.zeros((480, 2), dtype=np.float32)
+    sync.observe_video(1, 0, 0.0, 100.0, 0.04)
+    sync.render(output, dac_at=100.0, volume=1.0, muted=False)
+    assert np.all(output == 1.0)
+
+    sync.render(output, dac_at=100.01, volume=1.0, muted=False)
+    assert not output.any()
+    sync.enqueue(np.full((480, 2), 2.0, dtype=np.float32), stop)
+    for _ in range(3):
+        sync.enqueue(np.full((480, 2), 3.0, dtype=np.float32), stop)
+
+    sync.render(output, dac_at=100.025, volume=1.0, muted=False)
+    assert np.all(output == 3.0)
+    stats = sync.snapshot(100.025)
+    assert stats["audio_pts"] == pytest.approx(0.025)
+    assert stats["video_pts"] == pytest.approx(0.025)
+    assert stats["underruns"] == 1
+    assert stats["resync_frames"] == pytest.approx(720)
+
+
+def test_audio_master_prerolls_after_resume_and_rejects_old_generation():
+    sync = MediaAudioSync(generation=2, start_pts=20.0, audio_master=True)
+    for _ in range(3):
+        sync.enqueue(np.ones((480, 2), dtype=np.float32), threading.Event())
+    output = np.zeros((480, 2), dtype=np.float32)
+    sync.observe_video(1, 100, 100.0, 110.0, 0.04)
+    sync.render(output, dac_at=110.0, volume=1.0, muted=False)
+    assert not output.any()
+
+    sync.observe_video(2, 0, 20.0, 110.0, 0.04)
+    for index in range(3):
+        sync.render(
+            output,
+            dac_at=110.0 + index * 0.01,
+            volume=1.0,
+            muted=False,
+        )
+        assert np.all(output == 1.0)
+    assert sync.snapshot(110.02)["audio_pts"] == pytest.approx(20.02)
 
 
 def test_audio_rejects_seek_generation_and_repeated_frame_feedback():
