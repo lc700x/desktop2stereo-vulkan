@@ -375,6 +375,7 @@ class MIGraphXDepthProvider:
         self._zipdepth_fallback: ZipDepthProvider | None = None
         self._zipdepth_model_provider: ZipDepthProvider | None = None
         self._zipdepth_runtime_logged = False
+        self._depth_validation_frame = 0
         from stereo_runtime.model_registry import ModelRegistry
 
         try:
@@ -414,6 +415,26 @@ class MIGraphXDepthProvider:
             zero_copy_output=True,
             host_readback_bytes=0,
         )
+
+    def _should_validate_depth_output(self) -> bool:
+        """Gate the first frames and periodically sample later output.
+
+        The every-frame postprocess is deliberately stream-ordered; the
+        validation path performs host synchronization to reject constant or
+        non-finite raw outputs. Keep that diagnostic on startup and sampled
+        frames so it cannot serialize every MIGraphX inference.
+        """
+        frame_index = self._depth_validation_frame
+        self._depth_validation_frame += 1
+        if self.device.type != "cuda":
+            return True
+        try:
+            interval = max(
+                1, int(os.environ.get("D2S_DEPTH_VALIDATION_INTERVAL", "60"))
+            )
+        except (TypeError, ValueError):
+            interval = 60
+        return frame_index < 2 or frame_index % interval == 0
 
     def _zipdepth_encoder_input_size(self) -> tuple[int, int]:
         if self.onnx_path is not None and self.onnx_path.is_file():
@@ -671,7 +692,10 @@ class MIGraphXDepthProvider:
         start = time.perf_counter()
         record("depth_post_start")
         record("depth_norm_start")
-        depth = _postprocess_generic_depth(predicted, self.model_id)
+        validate_depth = self._should_validate_depth_output()
+        depth = _postprocess_generic_depth(
+            predicted, self.model_id, validate=validate_depth
+        )
         record("depth_norm_end")
         record("depth_upsample_start")
         depth = _upsample_depth_canonical(

@@ -5,6 +5,18 @@ from utils import OS_NAME
 logger = logging.getLogger(__name__)
 
 
+def is_gpu_device_label(device_label: object) -> bool:
+    """Return whether a GUI device label selects a PyTorch CUDA/ROCm GPU."""
+    label = str(device_label or "").upper()
+    return "CUDA" in label or "ROCM" in label
+
+
+def is_rocm_device_label(device_label: object) -> bool:
+    """Return whether a GUI device label resolves to the ROCm/HIP runtime."""
+    label = str(device_label or "").upper()
+    return "ROCM" in label or ("CUDA" in label and bool(IS_ROCM))
+
+
 def get_devices():
     """
     Returns (devices_dict, is_rocm).
@@ -30,9 +42,14 @@ def get_devices():
         if torch.cuda.is_available():
             for i in range(torch.cuda.device_count()):
                 name = torch.cuda.get_device_name(i)
-                if torch.version.hip is not None:
+                rocm = getattr(getattr(torch, "version", None), "hip", None) is not None
+                if rocm:
                     is_rocm = True
-                devices[count] = {"name": f"CUDA {i}: {name}", "Computing Device": torch.device(f"cuda:{i}")}
+                backend_label = "ROCm" if rocm else "CUDA"
+                devices[count] = {
+                    "name": f"{backend_label} {i}: {name}",
+                    "Computing Device": torch.device(f"cuda:{i}"),
+                }
                 count += 1
         if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
             devices[count] = {"name": "MPS: Apple Silicon", "Computing Device": torch.device("mps")}

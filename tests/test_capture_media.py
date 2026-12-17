@@ -2826,6 +2826,51 @@ def test_media_preparation_lead_uses_fresh_measured_latency_not_repeated_frame_a
     assert source._media_prepare_lead_s == pytest.approx(0.045)
 
 
+def test_media_preparation_lead_uses_runtime_ready_not_presentation_wait():
+    source = object.__new__(MediaCaptureSource)
+    source.playing = True
+    source._media_generation = 1
+    source._source_fps = 120.0
+    source._playback_fps = 30.0
+    source._media_prepare_lead_s = 0.0
+    source._media_cadence_controller = SimpleNamespace(observe=lambda **_kw: None)
+    source._media_cadence_generation = 1
+    source.runtime_metrics = lambda: {"buffer_depth": 8}
+
+    metadata = {
+        "media_generation": 1,
+        "source_frame_index": 0,
+        "source_pts": 10.0,
+        "media_playback_fps": 30.0,
+        "capture_poll_returned_at": 99.0,
+        "runtime_ready_at": 99.02,
+    }
+    source.observe_media_timing(metadata, 100.0)
+    assert source._media_prepare_lead_s == 0.0
+
+    metadata.update(
+        source_frame_index=1,
+        source_pts=10.033333,
+        capture_poll_returned_at=100.0,
+        runtime_ready_at=100.028,
+    )
+    # Presentation is intentionally scheduled 230 ms later; that wait must
+    # not be folded back into the next frame's preparation lookahead.
+    source.observe_media_timing(metadata, 100.23)
+    assert source._media_prepare_lead_s == pytest.approx(0.028)
+
+    # A second frame with the same 28 ms preparation cost stays stable even
+    # though the player presents it much later.
+    metadata.update(
+        source_frame_index=2,
+        source_pts=10.066667,
+        capture_poll_returned_at=100.033,
+        runtime_ready_at=100.061,
+    )
+    source.observe_media_timing(metadata, 100.27)
+    assert source._media_prepare_lead_s == pytest.approx(0.028)
+
+
 def test_decode_ahead_eof_keeps_audio_and_last_image_until_source_duration(monkeypatch):
     source = object.__new__(MediaCaptureSource)
     source._ready = source.playing = True

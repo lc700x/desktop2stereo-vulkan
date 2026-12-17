@@ -93,7 +93,6 @@ struct AmdEncoder {
     int height = 0;
     int fps = 0;
     bool hevc = false;
-    bool force_idr_pending = false;
     int hip_device_index = -1;
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* device_context = nullptr;
@@ -619,20 +618,6 @@ extern "C" D2S_AMD_API int d2s_amd_encoder_submit_hip_rgba(
         set_error("HIP stream synchronization failed before AMF submit");
         return -1;
     }
-    const wchar_t* idr_property = state->hevc
-        ? AMF_VIDEO_ENCODER_HEVC_FORCE_PICTURE_TYPE
-        : AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE;
-    if (force_idr) {
-        const amf_int64 picture_type = state->hevc
-            ? AMF_VIDEO_ENCODER_HEVC_PICTURE_TYPE_IDR
-            : AMF_VIDEO_ENCODER_PICTURE_TYPE_IDR;
-        if (state->encoder->SetProperty(idr_property, picture_type) != AMF_OK) {
-            surface_slot->available.store(true, std::memory_order_release);
-            set_error("AMF rejected the forced IDR request");
-            return -1;
-        }
-        state->force_idr_pending = true;
-    }
     amf::AMFSurfacePtr surface;
     AMF_RESULT result = state->context->CreateSurfaceFromDX11Native(
         surface_slot->texture, &surface, surface_slot);
@@ -640,6 +625,42 @@ extern "C" D2S_AMD_API int d2s_amd_encoder_submit_hip_rgba(
         surface_slot->available.store(true, std::memory_order_release);
         set_error("AMF could not wrap the HIP RGBA D3D11 surface");
         return -1;
+    }
+    if (force_idr) {
+        // Per-submission keyframe properties belong on the AMF input surface.
+        // Setting AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE on the encoder component
+        // is silently ignored, which leaves low-latency streams with only the
+        // single initial IDR and no in-band SPS/PPS for late-joining clients.
+        AMF_RESULT property_result = AMF_OK;
+        if (state->hevc) {
+            property_result = surface->SetProperty(
+                AMF_VIDEO_ENCODER_HEVC_FORCE_PICTURE_TYPE,
+                static_cast<amf_int64>(AMF_VIDEO_ENCODER_HEVC_PICTURE_TYPE_IDR));
+            if (property_result == AMF_OK) {
+                property_result = surface->SetProperty(
+                    AMF_VIDEO_ENCODER_HEVC_INSERT_HEADER,
+                    static_cast<amf_int64>(1));
+            }
+        } else {
+            property_result = surface->SetProperty(
+                AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE,
+                static_cast<amf_int64>(AMF_VIDEO_ENCODER_PICTURE_TYPE_IDR));
+            if (property_result == AMF_OK) {
+                property_result = surface->SetProperty(
+                    AMF_VIDEO_ENCODER_INSERT_SPS,
+                    static_cast<amf_int64>(1));
+            }
+            if (property_result == AMF_OK) {
+                property_result = surface->SetProperty(
+                    AMF_VIDEO_ENCODER_INSERT_PPS,
+                    static_cast<amf_int64>(1));
+            }
+        }
+        if (property_result != AMF_OK) {
+            surface_slot->available.store(true, std::memory_order_release);
+            set_error("AMF rejected the forced IDR surface properties");
+            return -1;
+        }
     }
     result = state->encoder->SubmitInput(surface);
     if (result == AMF_INPUT_FULL) {
@@ -651,11 +672,6 @@ extern "C" D2S_AMD_API int d2s_amd_encoder_submit_hip_rgba(
         set_error((std::string("AMF SubmitInput failed, result=") +
                    std::to_string(static_cast<int>(result))).c_str());
         return -1;
-    }
-    if (state->force_idr_pending) {
-        if (state->encoder->SetProperty(idr_property, static_cast<amf_int64>(0)) == AMF_OK) {
-            state->force_idr_pending = false;
-        }
     }
     return 1;
 #endif

@@ -10,6 +10,7 @@ import torch
 from stereo_runtime.depth_provider import (
     MIN_DEPTH_RESPONSE,
     DepthProviderConfig,
+    _postprocess_model_depth,
     create_depth_provider,
 )
 from stereo_runtime.providers.amd import (
@@ -526,3 +527,58 @@ def test_build_migraphx_graph_compile_failure_stops_progress_and_skips_save(monk
     assert events[-1]["desc"] == "Building MIGraphX graph: model.mgx"
     assert events[-1]["state"] == "failed"
     assert events[-1]["percent"] is None
+
+
+def test_fast_depth_postprocess_sanitizes_without_host_validation():
+    raw = torch.tensor(
+        [[[[float("nan"), float("inf"), float("-inf"), 0.0]]]],
+        dtype=torch.float32,
+    )
+    depth = _postprocess_model_depth(
+        raw, "Distill-Any-Depth-Base", validate=False
+    )
+    assert torch.isfinite(depth).all()
+    assert int((depth == 0).sum().item()) == 0
+    assert float(depth.min().item()) >= MIN_DEPTH_RESPONSE - 1e-9
+
+
+def test_migraphx_deferred_validation_keeps_first_frames_and_samples(monkeypatch):
+    monkeypatch.setenv("D2S_DEPTH_VALIDATION_INTERVAL", "5")
+    provider = object.__new__(MIGraphXDepthProvider)
+    provider.device = SimpleNamespace(type="cuda")
+    provider._depth_validation_frame = 0
+    flags = [provider._should_validate_depth_output() for _ in range(11)]
+    assert flags == [True, True, False, False, False, True, False, False, False, False, True]
+
+
+def test_migraphx_stream_ordered_postprocess_only_validates_sampled_frames(monkeypatch, tmp_path):
+    monkeypatch.setenv("D2S_DEPTH_VALIDATION_INTERVAL", "60")
+    provider = MIGraphXDepthProvider(
+        device="cpu",
+        onnx_path=tmp_path / "model_fp16_2x3.onnx",
+    )
+    flags = iter([True, True, False])
+    monkeypatch.setattr(
+        provider, "_should_validate_depth_output", lambda: next(flags)
+    )
+    provider._preprocessor_dtype = torch.float32
+    predicted = torch.arange(6, dtype=torch.float32).reshape(1, 2, 3)
+
+    class Engine:
+        input_image_size = (2, 3)
+
+        def __call__(self, _tensor):
+            return predicted
+
+    monkeypatch.setattr(provider, "load", lambda: Engine())
+    seen: list[bool] = []
+
+    def fake_postprocess(value, model_id, *, validate=True):
+        seen.append(bool(validate))
+        return value.reshape(1, 1, 2, 3).float()
+
+    monkeypatch.setattr(migraphx_provider, "_postprocess_generic_depth", fake_postprocess)
+    for _ in range(3):
+        provider.predict_profile(torch.zeros(1, 3, 8, 12))
+
+    assert seen == [True, True, False]

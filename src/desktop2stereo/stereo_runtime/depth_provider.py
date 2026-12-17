@@ -356,7 +356,18 @@ def _convert_depth_output_to_dibr_response(
     return depth
 
 
-def _postprocess_model_depth(depth: torch.Tensor, model_id: str) -> torch.Tensor:
+def _postprocess_model_depth(
+    depth: torch.Tensor,
+    model_id: str,
+    *,
+    validate: bool = True,
+) -> torch.Tensor:
+    if not validate:
+        # GPU fast path: every operation stays queued on the model stream.
+        # _normalize_depth_canonical sanitizes non-finite values and clamps
+        # the result to [MIN_DEPTH_RESPONSE, 1], so the returned tensor is
+        # still finite and strictly positive without host synchronization.
+        return _postprocess_model_depth_fast(depth, model_id)
     raw = ensure_b1hw(depth).float()
     finite_values = raw[torch.isfinite(raw)]
     if finite_values.numel() == 0:
@@ -378,6 +389,21 @@ def _postprocess_model_depth(depth: torch.Tensor, model_id: str) -> torch.Tensor
             f"invalid normalized depth for {model_id}: constant output (range={normalized_range:.3e})"
         )
     return normalized
+
+
+def _postprocess_model_depth_fast(depth: torch.Tensor, model_id: str) -> torch.Tensor:
+    """Normalize decoded GPU output without a per-frame host sync.
+
+    Degenerate-output gates run on the initial frames and periodically at the
+    provider boundary. This hot path still keeps the production contract
+    unconditionally: non-finite values are sanitized and every returned value
+    is clamped into ``[MIN_DEPTH_RESPONSE, 1]``.
+    """
+    raw = ensure_b1hw(depth).float()
+    converted = _convert_depth_output_to_dibr_response(
+        raw, _model_output_semantics(model_id)
+    )
+    return _normalize_depth_canonical(converted)
 
 
 def _depth_outputs_match(
@@ -1389,8 +1415,13 @@ def _is_metric_model(model_id: str) -> bool:
     return _model_output_semantics(model_id) == "metric_z_depth"
 
 
-def _postprocess_generic_depth(depth: torch.Tensor, model_id: str) -> torch.Tensor:
-    return _postprocess_model_depth(depth, model_id)
+def _postprocess_generic_depth(
+    depth: torch.Tensor,
+    model_id: str,
+    *,
+    validate: bool = True,
+) -> torch.Tensor:
+    return _postprocess_model_depth(depth, model_id, validate=validate)
 
 
 def _prepare_accelerated_artifacts(

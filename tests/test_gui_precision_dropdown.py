@@ -67,8 +67,9 @@ def test_quantized_precision_prefers_platform_accelerator():
     source = inspect.getsource(GUIHandlerMixin.on_precision_change)
 
     assert "QUANTIZED_PRECISIONS" in source
-    assert "self.migraphx_cb if devices_module.IS_ROCM else self.tensorrt_cb" in source
-    assert "_update_precision_status_indicator(precision)" in source
+    assert "devices_module.is_gpu_device_label(self.device_dd.value)" in source
+    assert "devices_module.is_rocm_device_label(self.device_dd.value)" in source
+    assert "self._update_precision_status_indicator(precision)" in source
     assert "_safe_update(self.precision_status_dot)" in source
 
 

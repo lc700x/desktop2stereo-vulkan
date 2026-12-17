@@ -8,7 +8,7 @@ from stereo_runtime.precision import (
     precision_setting,
 )
 from streaming.stream_calibration import automatic_peak_bitrate_mbps
-from utils import DEFAULT_PORT, OS_NAME, read_yaml
+from utils import DEFAULT_PORT, OS_NAME
 from utils.display_info import display_identity_record, resolve_display_capture_index
 from utils.run_mode import normalize_run_mode, target_fps_setting_key
 from utils.xr_headset_presets import display_to_xr_headset, xr_headset_to_display
@@ -661,14 +661,10 @@ class GUIConfigMixin:
 
     def _save_stereo_hot_params(self):
         path = os.path.join(BASE_DIR, "settings.yaml")
+        # The live GUI state is authoritative. Preserve only OpenXR runtime
+        # fields via save_gui_yaml (aliased as save_yaml); reloading the whole
+        # saved file here would overwrite the model/precision just selected.
         cfg = self._config.copy()
-        if os.path.exists(path):
-            try:
-                loaded = read_yaml(path)
-                if loaded:
-                    cfg.update(loaded)
-            except Exception:
-                pass
         cfg.pop("Debug Mode", None)
         cfg.pop("MLX", None)
         hole_fill_mode = self._display_to_hole_fill_mode(self.hole_fill_mode_dd.value)
@@ -690,7 +686,30 @@ class GUIConfigMixin:
         stream_fit_mode = self._display_to_display_fit(
             getattr(self, "stream_display_fit_dd", self.display_fit_dd).value
         )
+        precision_value = str(
+            getattr(getattr(self, "precision_dd", None), "value", "")
+            or cfg.get("Precision", DEFAULTS["Precision"])
+        ).upper()
+        if precision_value not in PRECISION_SETTINGS:
+            precision_value = DEFAULTS["Precision"]
+        depth_model = getattr(self, "current_model_name", None) or cfg.get(
+            "Depth Model", DEFAULTS["Depth Model"]
+        )
+        depth_resolution = self._parse_int(
+            getattr(getattr(self, "depth_res_dd", None), "value", None),
+            int(cfg.get("Depth Resolution", DEFAULTS["Depth Resolution"])),
+        )
+        device_label = getattr(getattr(self, "device_dd", None), "value", "")
+        computing_device = cfg.get("Computing Device", DEFAULTS["Computing Device"])
+        label_to_index = getattr(self, "device_label_to_index", None)
+        if isinstance(label_to_index, dict) and device_label in label_to_index:
+            computing_device = label_to_index[device_label]
         cfg.update({
+            "Depth Model": depth_model,
+            "Depth Resolution": depth_resolution,
+            "Precision": precision_value,
+            "FP16": precision_value == "FP16",
+            "Computing Device": computing_device,
             "Show FPS": bool(self.showfps_cb.value),
             "Display Fit Mode": display_fit_mode,
             "Stream Display Fit Mode": stream_fit_mode,

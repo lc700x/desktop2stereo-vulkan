@@ -958,6 +958,25 @@ def _runtime_result_cuda_device(runtime_result):
     return None
 
 
+def _infer_gpu_vendor(*parts: object) -> str:
+    """Infer the active GPU vendor for legacy backend-status telemetry."""
+    text = " ".join(str(part or "") for part in parts).casefold()
+    if any(token in text for token in ("migraphx", "rocm", "hip")):
+        return "amd"
+    if any(token in text for token in ("tensorrt", "nvfp4", "nvidia", "cuda")):
+        return "nvidia"
+    try:
+        import torch
+
+        if getattr(getattr(torch, "version", None), "hip", None) is not None:
+            return "amd"
+        if torch.cuda.is_available():
+            return "nvidia"
+    except Exception:
+        pass
+    return "unknown"
+
+
 def _attach_cuda_ready_event(runtime_result, *, native_hip: bool = False):
     if getattr(runtime_result, "cuda_ready_event", None) is not None:
         return runtime_result
@@ -1928,17 +1947,39 @@ class RuntimePipelineLoop:
             stereo_backend = "coreml_metal_local"
         elif native_coreml_vulkan:
             stereo_backend = "coreml_metal_vulkan"
+        depth_backend = str(
+            provider_report.get("depth_backend")
+            or debug_info.get("depth_backend_resolved")
+            or debug_info.get("runtime_depth_backend")
+            or "unknown"
+        )
+        runtime_device = str(getattr(getattr(runtime, "config", None), "device", "") or "")
+        gpu_vendor = (
+            debug_info.get("gpu_vendor")
+            or provider_report.get("gpu_vendor")
+            or getattr(getattr(runtime, "config", None), "gpu_vendor", None)
+        )
+        vendor_key = str(gpu_vendor or "").strip().casefold()
+        if vendor_key in {"", "none", "unknown"}:
+            gpu_vendor = _infer_gpu_vendor(depth_backend, stereo_backend, runtime_device)
+        elif vendor_key in {"amd", "nvidia"}:
+            gpu_vendor = vendor_key
+        status_stereo_backend = stereo_backend
+        if gpu_vendor == "amd" and str(stereo_backend).strip().casefold() == "cuda_triton":
+            # The Triton kernels execute through HIP on ROCm; keep the
+            # internal enum unchanged and label only the status payload.
+            status_stereo_backend = "rocm_triton"
+        coreml_requested = (
+            native_coreml_vulkan or str(depth_backend).strip().casefold() == "coreml"
+        )
         payload = {
             "os": platform.system(),
-            "device": str(getattr(getattr(runtime, "config", None), "device", "")),
+            "device": runtime_device,
             "capture_mode": debug_info.get("capture_mode"),
             "capture_tool": debug_info.get("capture_tool"),
             "capture_frame_status": debug_info.get("capture_frame_status"),
-            "depth_backend": provider_report.get(
-                "depth_backend",
-                debug_info.get("depth_backend_resolved", debug_info.get("runtime_depth_backend", "unknown")),
-            ),
-            "stereo_backend": stereo_backend,
+            "depth_backend": depth_backend,
+            "stereo_backend": status_stereo_backend,
             "stereo_backend_reason": (
                 "mps_fused_vulkan" if mac_fused_viewer and stereo_reason == "not_resolved"
                 else "native_coreml_metal_deferred_warp" if native_coreml_local_metal
@@ -1950,18 +1991,19 @@ class RuntimePipelineLoop:
             "sbs_backend": direct_sbs_backend or None,
             "fallback": bool(attempts or fallback_reasons),
             "coreml_fallback": bool(
-                not native_coreml_vulkan
-                or provider_report.get("depth_backend") != "coreml"
-                or provider_report.get("fallback_reason")
+                coreml_requested
+                and (
+                    not native_coreml_vulkan
+                    or str(depth_backend).strip().casefold() != "coreml"
+                    or provider_report.get("fallback_reason")
+                )
             ),
             "fallback_reasons": fallback_reasons,
             "adapter_luid": debug_info.get("capture_adapter_luid"),
             "adapter_uuid": debug_info.get("capture_adapter_uuid"),
             "pci_bdf": debug_info.get("capture_pci_bdf"),
             "adapter_identity": debug_info.get("capture_adapter_identity"),
-            "gpu_vendor": debug_info.get("gpu_vendor")
-            or provider_report.get("gpu_vendor")
-            or getattr(getattr(runtime, "config", None), "gpu_vendor", "unknown"),
+            "gpu_vendor": gpu_vendor,
             "resource_kind": debug_info.get("capture_resource_kind"),
             "resource_format": debug_info.get("capture_resource_format"),
             "capture_size": debug_info.get("capture_size"),
