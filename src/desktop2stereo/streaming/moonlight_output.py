@@ -1474,7 +1474,7 @@ class MoonlightSbsOutput:
                     self._cuda_metrics_encode_ms = 0.0
                     self._cuda_metrics_send_ms = 0.0
                     print(
-                        "[Moonlight] CUDA: "
+                        "[Moonlight] GPU: "
                         f"encoded={encoded / elapsed:.1f} fps, "
                         f"sent={sent / elapsed:.1f} fps, "
                         f"dropped={dropped}, "

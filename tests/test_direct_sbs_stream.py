@@ -603,6 +603,128 @@ def test_vulkan_native_mux_uses_wallclock_sync_and_async1(monkeypatch):
     assert command[command.index("-c:a") + 1] == "libopus"
 
 
+def test_amd_amf_mux_keeps_initial_idr_and_uses_wallclock(monkeypatch):
+    captured = {}
+
+    class RunningProcess:
+        stdin = object()
+        returncode = None
+
+        @staticmethod
+        def poll():
+            return None
+
+    class FakeEncoder:
+        def __init__(self, width, height, fps, bitrate, *, hevc=False):
+            captured["encoder"] = (width, height, fps, bitrate, hevc)
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        return RunningProcess()
+
+    import streaming.amd_encoder as amd_encoder
+
+    monkeypatch.setattr(amd_encoder, "AmdAmfSurfaceEncoder", FakeEncoder)
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    output = direct_sbs.AmdAmfDirectSbsOutput(
+        base_dir=str(APP_ROOT),
+        protocol="RTMP",
+        port=1122,
+        stream_key="live",
+        fps=25,
+        crf=23,
+        stereo_mix_device="",
+        os_name="Windows",
+    )
+    output._start_amd_encoder(SimpleNamespace(shape=(2160, 3840, 4)))
+
+    command = captured["command"]
+    assert captured["encoder"][:3] == (3840, 2160, 25)
+    # -fflags nobuffer discards the initial raw-H.264 access unit during
+    # probing; on the AMF surface path that packet carries SPS/PPS, so the
+    # muxer would emit an empty/undecodable stream.
+    assert "nobuffer" not in command
+    assert command[command.index("-flags") + 1] == "low_delay"
+    assert int(command[command.index("-probesize") + 1]) >= 1048576
+    assert int(command[command.index("-analyzeduration") + 1]) >= 100000
+    assert command.count("-use_wallclock_as_timestamps") == 1
+    assert command[command.index("-f", command.index("-thread_queue_size")) + 1] == "h264"
+    assert command[command.index("-c:v") + 1] == "copy"
+    assert "srt://127.0.0.1:8890?streamid=publish:live" in command[-1]
+
+
+def test_amd_amf_submit_forces_periodic_idr_and_skips_full_queue(monkeypatch):
+    class FakeCuda:
+        @staticmethod
+        def current_stream(device=None):
+            return SimpleNamespace(cuda_stream=123)
+
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=FakeCuda()))
+
+    class FakeImage:
+        device = "cuda:0"
+
+        @staticmethod
+        def data_ptr():
+            return 4096
+
+        @staticmethod
+        def stride(_dim):
+            return 3840 * 4
+
+        @staticmethod
+        def element_size():
+            return 1
+
+    class FakeEncoder:
+        def __init__(self):
+            self.calls = []
+            self.accept = True
+
+        def submit_hip_rgba(self, pointer, pitch, stream, *, force_idr=False):
+            self.calls.append((pointer, pitch, stream, force_idr))
+            return self.accept
+
+        @staticmethod
+        def read_packet():
+            return None
+
+    class FakeProcess:
+        stdin = io.BytesIO()
+
+        @staticmethod
+        def poll():
+            return None
+
+    encoder = FakeEncoder()
+    output = object.__new__(direct_sbs.AmdAmfDirectSbsOutput)
+    output._amd_encoder = encoder
+    output._amd_packet_process = FakeProcess()
+    output._amd_frame_index = 0
+    output.fps = 25
+
+    for _ in range(3):
+        output._submit_amd_packet(FakeImage())
+    assert [call[3] for call in encoder.calls] == [True, False, False]
+    assert output._amd_frame_index == 3
+
+    # A full AMF input queue drops the submission and must not advance the
+    # GOP counter, so the next accepted frame still requests the IDR on time.
+    output._amd_frame_index = 25
+    encoder.accept = False
+    output._submit_amd_packet(FakeImage())
+    assert encoder.calls[-1][3] is True
+    assert output._amd_frame_index == 25
+
+    encoder.accept = True
+    output._submit_amd_packet(FakeImage())
+    assert encoder.calls[-1][3] is True
+    assert output._amd_frame_index == 26
+    output._submit_amd_packet(FakeImage())
+    assert encoder.calls[-1][3] is False
+
+
 def test_packet_loss_detector_matches_transport_loss_messages():
     assert FfmpegDirectSbsOutput._looks_like_packet_loss(
         "[WebRTC] packet missed: sequence gap"

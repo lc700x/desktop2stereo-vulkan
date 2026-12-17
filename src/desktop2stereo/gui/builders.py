@@ -473,7 +473,9 @@ class GUIBuilderMixin:
 
         # Row 2: Depth resolution + Depth Quick
         self.depth_resolution_label = ft.Text("Depth Resolution:", size=FONT_SIZE, width=S(130))
-        self.depth_res_dd = CompactDropdown(options=[], width=S(130))
+        self.depth_res_dd = CompactDropdown(
+            options=[], width=S(130), on_select=self.on_depth_resolution_change
+        )
         self.convergence_label = ft.Text("Convergence:", size=FONT_SIZE, width=S(130))
         conv_options = [f"{i / 100:.2f}" for i in range(-50, 101, 5)]
         self.convergence_dd = CompactDropdown(width=S(130),

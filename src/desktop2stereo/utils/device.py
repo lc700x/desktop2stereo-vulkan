@@ -20,9 +20,14 @@ def get_device(index=0):
         if torch.cuda.is_available():
             cuda_count = int(torch.cuda.device_count())
             if index < cuda_count:
+                backend_label = (
+                    "ROCm"
+                    if getattr(getattr(torch, "version", None), "hip", None) is not None
+                    else "CUDA"
+                )
                 return (
                     torch.device(f"cuda:{index}"),
-                    f"Using CUDA device: {torch.cuda.get_device_name(index)}",
+                    f"Using {backend_label} device: {torch.cuda.get_device_name(index)}",
                 )
             index -= cuda_count
         if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():

@@ -1558,6 +1558,32 @@ def test_backend_status_waits_for_capture_telemetry(capsys):
     assert loop._backend_status_emitted is True
 
 
+def test_backend_status_labels_rocm_vendor_and_hip_triton(capsys):
+    runtime = SimpleNamespace(
+        provider_report=lambda: {"depth_backend": "migraphx_rocm"},
+        config=SimpleNamespace(device="cuda:0"),
+        _resolved_stereo_compute_backend="cuda_triton",
+        _stereo_compute_backend_reason="selected_by_priority",
+    )
+    loop = object.__new__(RuntimePipelineLoop)
+    loop.context = SimpleNamespace(stereo_runtime=runtime)
+    loop._backend_status_emitted = False
+
+    loop._emit_backend_status_once({
+        "capture_mode": "Monitor",
+        "capture_resource_kind": "rocm_tensor",
+        "capture_zero_copy": True,
+        "capture_zero_copy_ready": True,
+    })
+
+    line = capsys.readouterr().out.strip()
+    payload = json.loads(line.split(" ", 1)[1])
+    assert payload["gpu_vendor"] == "amd"
+    assert payload["depth_backend"] == "migraphx_rocm"
+    assert payload["stereo_backend"] == "rocm_triton"
+    assert payload["coreml_fallback"] is False
+
+
 def test_cuda_capture_disables_previously_enabled_openxr_cuda_graph():
     snapshots = []
 

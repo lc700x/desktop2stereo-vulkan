@@ -8,6 +8,22 @@ from typing import Callable
 from .types import CaptureConfig, FrameCopyMode, capture_frame_from_raw
 
 
+def _gpu_tensor_resource_kind(frame_device: str) -> str | None:
+    prefix = str(frame_device or "").split(":", 1)[0].strip()
+    if not prefix:
+        return None
+    if prefix == "cuda":
+        try:
+            import torch
+
+            if getattr(getattr(torch, "version", None), "hip", None) is not None:
+                return "rocm_tensor"
+        except Exception:
+            pass
+        return "cuda_tensor"
+    return f"{prefix}_tensor"
+
+
 class PollingCaptureRunner:
     def __init__(self, config: CaptureConfig, source_factory: Callable[[], object]):
         self.config = config
@@ -202,7 +218,7 @@ class PollingCaptureRunner:
                                     str(
                                         getattr(zero_copy, "resource_kind", "iosurface_metal")
                                     ) if zero_copy is not None
-                                    else "cuda_tensor" if gpu_frame
+                                    else _gpu_tensor_resource_kind(frame_device) if gpu_frame
                                     else None
                                 ),
                                 "resource_format": (

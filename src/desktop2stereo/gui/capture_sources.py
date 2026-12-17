@@ -21,9 +21,15 @@ def get_default_windows_capture_tool():
         devices = tuple(devices_module.DEVICES.values())
     except (KeyError, TypeError, IndexError):
         devices = ()
-    if devices_module.IS_ROCM:
+    if devices_module.IS_ROCM or any(
+        devices_module.is_rocm_device_label(device.get("name", ""))
+        for device in devices
+    ):
         return "WindowsCaptureROCm"
-    if any("CUDA" in str(device.get("name", "")).upper() for device in devices):
+    if any(
+        devices_module.is_gpu_device_label(device.get("name", ""))
+        for device in devices
+    ):
         return "WindowsCaptureCUDA"
     return "WindowsCapture"
 
@@ -211,9 +217,14 @@ def get_capture_tool_options(device_label):
         devices = tuple(devices_module.DEVICES.values())
     except (KeyError, TypeError, IndexError):
         devices = ()
-    is_rocm = devices_module.IS_ROCM
-    is_cuda = any("CUDA" in str(device.get("name", "")).upper() for device in devices)
-    is_cuda = is_cuda or "CUDA" in str(device_label or "").upper()
+    is_rocm = devices_module.IS_ROCM or any(
+        devices_module.is_rocm_device_label(device.get("name", ""))
+        for device in devices
+    ) or devices_module.is_rocm_device_label(device_label)
+    is_cuda = any(
+        devices_module.is_gpu_device_label(device.get("name", ""))
+        for device in devices
+    ) or devices_module.is_gpu_device_label(device_label)
     if is_rocm:
         return ["WindowsCaptureROCm", "DesktopDuplication", "WindowsCapture", "DXCamera"]
     if is_cuda:

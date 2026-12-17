@@ -316,9 +316,13 @@ class GUIHandlerMixin:
         self._config["Depth Model"] = model
         self._last_applied_model_name = model
         self.update_depth_resolution_options(model)
+        self._config["Depth Resolution"] = self._parse_int(
+            getattr(getattr(self, "depth_res_dd", None), "value", None),
+            DEFAULTS["Depth Resolution"],
+        )
         self.auto_enable_optimizers_based_on_device()
-        if "CUDA" in self.device_dd.value:
-            if devices_module.IS_ROCM:
+        if devices_module.is_gpu_device_label(self.device_dd.value):
+            if devices_module.is_rocm_device_label(self.device_dd.value):
                 self.update_migraphx_visibility_based_on_model(model)
             else:
                 self.update_tensorrt_visibility_based_on_model(model)
@@ -328,6 +332,20 @@ class GUIHandlerMixin:
             self.update_openvino_visibility_based_on_model(model)
         self._refresh_precision_options()
         self._fit_window_to_content()
+        if (
+            not getattr(self, "_startup_defer_devices", False)
+            and hasattr(self, "_schedule_stereo_hot_save")
+        ):
+            self._schedule_stereo_hot_save()
+
+    def on_depth_resolution_change(self, e=None):
+        self._config["Depth Resolution"] = self._parse_int(
+            getattr(getattr(self, "depth_res_dd", None), "value", None),
+            DEFAULTS["Depth Resolution"],
+        )
+        self._refresh_precision_options()
+        if hasattr(self, "_schedule_stereo_hot_save"):
+            self._schedule_stereo_hot_save()
 
     def on_download_model(self, e=None):
         """Download the selected model without starting the pipeline."""
@@ -550,8 +568,8 @@ class GUIHandlerMixin:
         device_label = device_label if device_label is not None else self.device_dd.value
         is_nvidia_cuda = (
             OS_NAME == "Windows"
-            and "CUDA" in (device_label or "")
-            and not devices_module.IS_ROCM
+            and devices_module.is_gpu_device_label(device_label)
+            and not devices_module.is_rocm_device_label(device_label)
         )
         self.lossless_cb.visible = is_nvidia_cuda
         self.lossless_cb.disabled = not is_nvidia_cuda
@@ -568,8 +586,8 @@ class GUIHandlerMixin:
         )
 
     def _update_accelerator_visibility(self, device_label):
-        cuda = "CUDA" in device_label
-        rocm = cuda and devices_module.IS_ROCM
+        cuda = devices_module.is_gpu_device_label(device_label)
+        rocm = devices_module.is_rocm_device_label(device_label)
         dml = "DirectML" in device_label
         mps = "MPS" in device_label
         xpu = "XPU" in device_label
@@ -623,14 +641,18 @@ class GUIHandlerMixin:
 
     def on_precision_change(self, e):
         precision = str(self.precision_dd.value or "").upper()
+        config = getattr(self, "_config", None)
+        if isinstance(config, dict):
+            config["Precision"] = precision
+            config["FP16"] = precision == "FP16"
         quantized_settings = {
             precision_setting(mode) for mode in QUANTIZED_PRECISIONS
         }
-        if precision in quantized_settings and "CUDA" in (self.device_dd.value or ""):
-            active_cb = self.migraphx_cb if devices_module.IS_ROCM else self.tensorrt_cb
+        if precision in quantized_settings and devices_module.is_gpu_device_label(self.device_dd.value):
+            active_cb = self.migraphx_cb if devices_module.is_rocm_device_label(self.device_dd.value) else self.tensorrt_cb
             if active_cb.visible and not active_cb.disabled:
                 active_cb.value = True
-                if devices_module.IS_ROCM:
+                if devices_module.is_rocm_device_label(self.device_dd.value):
                     self._on_migraphx_toggle(None)
                 else:
                     self._on_trt_toggle(None)
@@ -640,9 +662,11 @@ class GUIHandlerMixin:
 
     def _precision_backend_for_device(self, device_label=None):
         device_label = device_label or self.device_dd.value or ""
-        if "CUDA" not in device_label:
+        if not devices_module.is_gpu_device_label(device_label):
             return None
-        return BACKEND_MIGRAPHX if devices_module.IS_ROCM else BACKEND_TENSORRT
+        if devices_module.is_rocm_device_label(device_label):
+            return BACKEND_MIGRAPHX
+        return BACKEND_TENSORRT
 
     def _precision_request_key(self):
         device_label = self.device_dd.value or ""
@@ -834,7 +858,9 @@ class GUIHandlerMixin:
 
     def _gpu_inference_allowed(self):
         label = self.device_dd.value or ""
-        return any(token in label for token in ("CUDA", "DirectML", "XPU", "MPS"))
+        return devices_module.is_gpu_device_label(label) or any(
+            token in label for token in ("DirectML", "XPU", "MPS")
+        )
 
     def _on_trt_toggle(self, e):
         if e is not None:
@@ -882,13 +908,13 @@ class GUIHandlerMixin:
         recompile_cb = None
         disabled_by_model = False
 
-        if "CUDA" in device_label and devices_module.IS_ROCM:
+        if devices_module.is_rocm_device_label(device_label):
             active_key = "MIGraphX"
             recompile_key = "Recompile MIGraphX"
             active_cb = self.migraphx_cb
             recompile_cb = self.recompile_migraphx_cb
             disabled_by_model = any(kw in model_lower for kw in DISABLE_MIGRAPHX_KEYWORDS)
-        elif "CUDA" in device_label:
+        elif devices_module.is_gpu_device_label(device_label):
             active_key = "TensorRT"
             recompile_key = "Recompile TensorRT"
             active_cb = self.tensorrt_cb
@@ -946,8 +972,8 @@ class GUIHandlerMixin:
         if getattr(self, "_startup_defer_devices", False):
             return
         if (
-            "CUDA" in (self.device_dd.value or "")
-            and not devices_module.IS_ROCM
+            devices_module.is_gpu_device_label(self.device_dd.value)
+            and not devices_module.is_rocm_device_label(self.device_dd.value)
             and self._config.get("torch.compile") is None
         ):
             self.torch_compile_cb.value = True
@@ -956,7 +982,10 @@ class GUIHandlerMixin:
     def update_tensorrt_visibility_based_on_model(self, model_name):
         if not model_name:
             return
-        if not devices_module.IS_ROCM and "CUDA" in self.device_dd.value:
+        if (
+            devices_module.is_gpu_device_label(self.device_dd.value)
+            and not devices_module.is_rocm_device_label(self.device_dd.value)
+        ):
             should_disable = any(kw in model_name.lower() for kw in DISABLE_TRT_KEYWORDS)
             if should_disable:
                 self.tensorrt_cb.value = False
@@ -968,7 +997,7 @@ class GUIHandlerMixin:
     def update_migraphx_visibility_based_on_model(self, model_name):
         if not model_name:
             return
-        if devices_module.IS_ROCM and "CUDA" in self.device_dd.value:
+        if devices_module.is_rocm_device_label(self.device_dd.value):
             should_disable = any(kw in model_name.lower() for kw in DISABLE_MIGRAPHX_KEYWORDS)
             if should_disable:
                 self.migraphx_cb.value = False
@@ -1605,9 +1634,9 @@ class GUIHandlerMixin:
         if self.run_mode_key == "Moonlight Streamer":
             if OS_NAME == "Darwin":
                 options = ["Auto", "Apple VideoToolbox"]
-            elif devices_module.IS_ROCM:
+            elif devices_module.is_rocm_device_label(getattr(self.device_dd, "value", "")):
                 options = ["Auto", "AMD AMF"]
-            elif "CUDA" in str(getattr(self.device_dd, "value", "")):
+            elif devices_module.is_gpu_device_label(getattr(self.device_dd, "value", "")):
                 options = ["Auto", "PyNvVideoCodec"]
             else:
                 options = ["Auto"]

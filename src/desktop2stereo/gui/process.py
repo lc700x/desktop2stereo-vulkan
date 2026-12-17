@@ -3158,7 +3158,10 @@ class GUIProcessMixin:
         current_device_label = self.device_dd.value
         current_device_idx = self.device_label_to_index.get(current_device_label, DEFAULTS["Computing Device"])
         current_primary = get_primary_monitor_index()
-        is_nvidia_cuda = "CUDA" in (current_device_label or "") and not devices_module.IS_ROCM
+        is_nvidia_cuda = (
+            devices_module.is_gpu_device_label(current_device_label)
+            and not devices_module.is_rocm_device_label(current_device_label)
+        )
         dynamic_defaults = DEFAULTS.copy()
         dynamic_defaults["Monitor Index"] = current_primary
         dynamic_defaults["Depth Model"] = (
@@ -3174,7 +3177,7 @@ class GUIProcessMixin:
         if is_nvidia_cuda:
             dynamic_defaults["torch.compile"] = True
             dynamic_defaults["TensorRT"] = True
-        elif "CUDA" in (current_device_label or "") and devices_module.IS_ROCM:
+        elif devices_module.is_rocm_device_label(current_device_label):
             dynamic_defaults["MIGraphX"] = True
         self.apply_config(dynamic_defaults, keep_optional=False)
         self.locale = current_locale
