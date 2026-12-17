@@ -2271,6 +2271,7 @@ class MediaCaptureSource:
         target_position: float,
         *,
         allow_first: bool = False,
+        minimum_source_index: int | None = None,
     ):
         playback_period = self._frame_duration()
         source_period = self._source_frame_duration()
@@ -2286,6 +2287,24 @@ class MediaCaptureSource:
         with self._frame_buffer_condition:
             while True:
                 if self._frame_buffer and allow_first:
+                    if minimum_source_index is not None:
+                        dropped_pre_epoch = 0
+                        while (
+                            self._frame_buffer
+                            and int(self._frame_buffer[0][2]) < minimum_source_index
+                        ):
+                            self._frame_buffer.popleft()
+                            dropped_pre_epoch += 1
+                        if dropped_pre_epoch:
+                            self._frame_buffer_stale_drops += dropped_pre_epoch
+                    if not self._frame_buffer:
+                        remaining = deadline - time.perf_counter()
+                        if remaining <= 0.0 or self._frame_pump_done:
+                            return None
+                        self._frame_buffer_condition.wait(
+                            timeout=min(0.005, remaining)
+                        )
+                        continue
                     item = self._frame_buffer.popleft()
                     if int(getattr(self, "_frame_pump_decimation_step", 1) or 1) > 1:
                         self._last_decimated_emit_at = time.perf_counter()
@@ -3453,6 +3472,12 @@ class MediaCaptureSource:
                 item = self._take_buffered_frame(
                     self._current_position() + float(getattr(self, "_media_prepare_lead_s", 0.0)),
                     allow_first=first_frame,
+                    minimum_source_index=(
+                        getattr(self, "_presentation_start_index", None)
+                        if first_frame
+                        and getattr(self, "_presentation_clock_pending", False)
+                        else None
+                    ),
                 )
                 if item is not None:
                     source_pts, frame, source_index = item[:3]

@@ -3002,6 +3002,36 @@ def test_resume_epoch_ignores_old_queued_frames_before_first_new_capture():
     assert source._position_anchor == 10.5
 
 
+def test_resume_epoch_drains_pre_pause_queue_before_new_presentation():
+    source = object.__new__(MediaCaptureSource)
+    source.config = SimpleNamespace(media_presentation_sync=True)
+    source._source_fps = 60.0
+    source._playback_fps = 60.0
+    source._frame_buffer_decimation_step = 1
+    source._frame_buffer_condition = threading.Condition()
+    source._frame_buffer = deque(
+        [
+            (10.0, "before-pause", 100),
+            (10.05, "paused", 104),
+            (10.1, "next-new-frame", 105),
+            (10.15, "future", 106),
+        ]
+    )
+    source._frame_pump_done = False
+    source._frame_buffer_stale_drops = 0
+    source._frame_buffer_drop_log_at = 0.0
+
+    item = source._take_buffered_frame(
+        10.1,
+        allow_first=True,
+        minimum_source_index=105,
+    )
+
+    assert item[2] == 105
+    assert source._frame_buffer_stale_drops == 2
+    assert [entry[2] for entry in source._frame_buffer] == [106]
+
+
 def test_presentation_synced_decimation_uses_pts_not_a_second_emit_phase(monkeypatch):
     source = object.__new__(MediaCaptureSource)
     source.config = SimpleNamespace(media_presentation_sync=True)

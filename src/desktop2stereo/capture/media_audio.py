@@ -229,6 +229,10 @@ class MediaAudioSync:
                 self._dac_at = sample_dac_at
                 self._audio_end_pts = sample_pts + count / self.sample_rate
                 self._sync_error_ms = (sample_pts - expected_pts) * 1000.0
+                if self._audio_master:
+                    # Re-anchor projections as the device clock advances. A
+                    # fixed first-frame epoch accumulates sample-clock drift.
+                    self._clock_epoch = sample_dac_at - sample_pts
                 written += count
                 self._offset += count
                 if self._offset == len(samples):

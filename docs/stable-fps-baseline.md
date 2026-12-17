@@ -274,8 +274,9 @@ After that first presentation, Windows uses the PortAudio DAC timeline as the
 steady media clock. The PCM stream keeps its original sample rate and order.
 If decoding briefly starves, late source samples are skipped to rejoin the DAC
 timeline instead of slowing audio or changing pitch. The video selector keeps
-using the measured inference lead and drops stale source pictures against the
-same wall clock. This makes a slow depth renderer lose video frames without
+using the measured inference lead, and both video targets and presentation
+deadlines are re-anchored from live DAC blocks so host/device clock drift does
+not accumulate. This makes a slow depth renderer lose video frames without
 turning them into slower playback.
 
 `D2S_MEDIA_AUDIO_MASTER=0` restores the previous behavior where audio is

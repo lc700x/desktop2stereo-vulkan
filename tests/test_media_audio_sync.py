@@ -127,6 +127,20 @@ def test_audio_master_recovers_decoder_gap_without_slowing_playback_clock():
     assert stats["resync_frames"] == pytest.approx(1920)
 
 
+def test_audio_master_reanchors_deadlines_when_dac_rate_drifts():
+    sync = MediaAudioSync(generation=1, start_pts=0.0, audio_master=True)
+    stop = threading.Event()
+    for _ in range(2):
+        sync.enqueue(np.ones((480, 2), dtype=np.float32), stop)
+    output = np.zeros((480, 2), dtype=np.float32)
+    sync.observe_video(1, 0, 0.0, 100.0, 0.04)
+    sync.render(output, dac_at=100.0, volume=1.0, muted=False)
+    sync.render(output, dac_at=100.011, volume=1.0, muted=False)
+
+    assert sync.host_time_for_pts(0.02) == pytest.approx(100.021)
+    assert sync.media_position_at(100.011) == pytest.approx(0.01)
+
+
 def test_audio_master_recovers_empty_callback_queue_without_old_sample_burst():
     sync = MediaAudioSync(generation=1, start_pts=0.0, audio_master=True)
     stop = threading.Event()
