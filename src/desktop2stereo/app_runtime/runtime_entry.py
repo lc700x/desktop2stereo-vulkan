@@ -2119,13 +2119,34 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             else time.monotonic() + max(0.0, max_seconds)
         )
 
-        def _wait_until_shutdown():
+        def _wait_until_shutdown(*, pump_main_runloop: bool = False):
+            runloop_pump = None
+            if pump_main_runloop and platform.system() == "Darwin":
+                try:
+                    import ctypes
+                    import ctypes.util
+
+                    _cf = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+                    _cf.CFRunLoopRunInMode.argtypes = [
+                        ctypes.c_void_p,
+                        ctypes.c_double,
+                        ctypes.c_bool,
+                    ]
+                    _cf.CFRunLoopRunInMode.restype = ctypes.c_int
+                    _cf_runinmode = _cf.CFRunLoopRunInMode
+                    _default_mode = ctypes.c_void_p.in_dll(_cf, "kCFRunLoopDefaultMode")
+                    runloop_pump = (_cf_runinmode, _default_mode)
+                except Exception:
+                    runloop_pump = None
             while not shutdown_event.is_set():
                 if deadline is not None and time.monotonic() >= deadline:
                     # Also unblock a viewer that owns the main thread.
                     shutdown_event.set()
                     break
-                time.sleep(0.05)
+                if runloop_pump is not None:
+                    runloop_pump[0](runloop_pump[1], 0.05, False)
+                else:
+                    time.sleep(0.05)
 
         if main_thread_job is not None:
             threading.Thread(
@@ -2135,7 +2156,7 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             ).start()
             main_thread_job()
         else:
-            _wait_until_shutdown()
+            _wait_until_shutdown(pump_main_runloop=True)
     except KeyboardInterrupt:
         pass
     finally:

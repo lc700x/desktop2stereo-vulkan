@@ -48,6 +48,7 @@ struct D2SMediaPlayer {
     BOOL hdr;
     BOOL direct_video_output;
     BOOL direct_frame_seen;
+    BOOL direct_ready_seen;
     double direct_started_at;
     BOOL has_last_frame_pts;
     double last_frame_pts;
@@ -469,6 +470,16 @@ int32_t d2s_media_player_copy_frame(void *handle, void **pixel_buffer,
         }
         if (status != AVPlayerItemStatusReadyToPlay) return 0;
         if (d2s_media_uses_direct_output(context)) {
+            if (!context->direct_frame_seen && !context->direct_ready_seen) {
+                // AVPlayerItem readiness can lag player creation (notably in
+                // headless stream modes where the main run loop is only pumped
+                // intermittently). Start the direct-output grace window from
+                // the moment the item is actually ready so the 1.5s fallback
+                // below cannot fire before AVPlayer has had a chance to
+                // produce its first frame.
+                context->direct_ready_seen = YES;
+                context->direct_started_at = CFAbsoluteTimeGetCurrent();
+            }
             CMTime host_time = CMClockGetTime(CMClockGetHostTimeClock());
             double host_seconds = CMTimeGetSeconds(host_time);
             CMTime item_time = [context->video_output itemTimeForHostTime:host_seconds];
@@ -631,6 +642,7 @@ int32_t d2s_media_player_set_playing(void *handle, int32_t playing) {
         if (playing) {
             if (!context->direct_frame_seen) {
                 context->direct_started_at = CFAbsoluteTimeGetCurrent();
+                context->direct_ready_seen = NO;
             }
             [context->player playImmediatelyAtRate:1.0f];
         }
@@ -648,6 +660,7 @@ int32_t d2s_media_player_seek(void *handle, double position) {
         CMTime target = CMTimeMakeWithSeconds(MAX(0.0, position), 600);
         if (d2s_media_uses_direct_output(context)) {
             context->direct_frame_seen = NO;
+            context->direct_ready_seen = NO;
             context->direct_started_at = CFAbsoluteTimeGetCurrent();
             [context->video_output
                 requestNotificationOfMediaDataChangeWithAdvanceInterval:0.03];
