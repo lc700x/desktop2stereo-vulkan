@@ -1136,6 +1136,29 @@ def test_media_presentation_audio_sync_is_enabled_only_for_measured_viewers(mode
     assert options["media_presentation_sync"] is expected
 
 
+def test_media_audio_master_defaults_to_windows_and_supports_opt_out(monkeypatch):
+    from app_runtime.runtime_context import _media_capture_options_from_environment
+
+    monkeypatch.delenv("D2S_MEDIA_AUDIO_MASTER", raising=False)
+    windows = _media_capture_options_from_environment(
+        "Local Viewer",
+        os_name="Windows",
+    )
+    macos = _media_capture_options_from_environment(
+        "Local Viewer",
+        os_name="Darwin",
+    )
+    assert windows["media_audio_master"] is True
+    assert macos["media_audio_master"] is False
+
+    monkeypatch.setenv("D2S_MEDIA_AUDIO_MASTER", "0")
+    opt_out = _media_capture_options_from_environment(
+        "Local Viewer",
+        os_name="Windows",
+    )
+    assert opt_out["media_audio_master"] is False
+
+
 @pytest.mark.parametrize("configured_mode, expected", [
     ("Local Viewer", True),
     ("3D Monitor", True),

@@ -2416,6 +2416,66 @@ def test_media_audio_setup_uses_dac_callback_and_precise_seek_pts(monkeypatch):
     assert source._audio_sync.generation == 3
 
 
+@pytest.mark.parametrize("configured_master", [True, False])
+def test_media_audio_setup_uses_configured_clock_policy(
+    monkeypatch,
+    configured_master,
+):
+    class Stream:
+        time = 100.0
+
+        def __init__(self, **kwargs):
+            self.callback = kwargs["callback"]
+
+        def start(self):
+            pass
+
+    class Worker:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("D2S_MEDIA_AUDIO_MASTER", raising=False)
+    monkeypatch.setitem(
+        sys.modules,
+        "sounddevice",
+        SimpleNamespace(
+            OutputStream=Stream,
+            RawOutputStream=Stream,
+            query_devices=lambda *_args: {"index": 0, "name": "Test DAC"},
+        ),
+    )
+    monkeypatch.setattr(
+        "capture.media._preferred_audio_output_device",
+        lambda _sd: None,
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: SimpleNamespace(),
+    )
+    monkeypatch.setattr(threading, "Thread", Worker)
+    source = object.__new__(MediaCaptureSource)
+    source.config = SimpleNamespace(
+        media_presentation_sync=True,
+        media_audio_master=configured_master,
+    )
+    source._ffmpeg = "ffmpeg"
+    source._input_args = ["-i", "movie.mp4"]
+    source._media_generation = 4
+    source.volume, source.muted = 1.0, False
+    source._close_audio = lambda: pytest.fail("audio setup unexpectedly failed")
+
+    source._start_audio(0.0)
+
+    assert source._audio_sync.generation == 4
+    assert source._audio_sync._audio_master is configured_master
+    assert source.audio_error == ""
+
+
 def test_media_audio_setup_uses_raw_stream_on_macos(monkeypatch):
     calls = []
 
@@ -2536,6 +2596,27 @@ def test_media_presentation_feedback_matches_generation_before_audio_clock():
     source.observe_video_presentation(2, 5, 20.042, 102.0)
     assert source.position == 20.042
     assert len(calls) == 1
+
+
+def test_audio_master_dac_position_drives_video_selection_and_deadline(monkeypatch):
+    source = object.__new__(MediaCaptureSource)
+    source.config = SimpleNamespace(media_presentation_sync=True)
+    source.playing = True
+    source.duration = 30.0
+    source.position = 10.0
+    source._position_anchor = 10.0
+    source._position_anchor_time = 100.0
+    source._audio_sync = SimpleNamespace(
+        media_position_at=lambda host_at: 12.5,
+        host_time_for_pts=lambda pts: 200.0 + pts,
+    )
+    monkeypatch.setattr(
+        "capture.media.time.perf_counter",
+        lambda: 102.5,
+    )
+
+    assert source._current_position() == pytest.approx(12.5)
+    assert source._media_presentation_deadline(12.4) == pytest.approx(212.4)
 
 
 def test_audio_dac_mapping_does_not_inherit_delayed_callback_entry_time(monkeypatch):
@@ -2919,6 +3000,36 @@ def test_resume_epoch_ignores_old_queued_frames_before_first_new_capture():
     assert not source._presentation_clock_pending
     assert source._position_anchor_time == 105.1
     assert source._position_anchor == 10.5
+
+
+def test_resume_epoch_drains_pre_pause_queue_before_new_presentation():
+    source = object.__new__(MediaCaptureSource)
+    source.config = SimpleNamespace(media_presentation_sync=True)
+    source._source_fps = 60.0
+    source._playback_fps = 60.0
+    source._frame_buffer_decimation_step = 1
+    source._frame_buffer_condition = threading.Condition()
+    source._frame_buffer = deque(
+        [
+            (10.0, "before-pause", 100),
+            (10.05, "paused", 104),
+            (10.1, "next-new-frame", 105),
+            (10.15, "future", 106),
+        ]
+    )
+    source._frame_pump_done = False
+    source._frame_buffer_stale_drops = 0
+    source._frame_buffer_drop_log_at = 0.0
+
+    item = source._take_buffered_frame(
+        10.1,
+        allow_first=True,
+        minimum_source_index=105,
+    )
+
+    assert item[2] == 105
+    assert source._frame_buffer_stale_drops == 2
+    assert [entry[2] for entry in source._frame_buffer] == [106]
 
 
 def test_presentation_synced_decimation_uses_pts_not_a_second_emit_phase(monkeypatch):

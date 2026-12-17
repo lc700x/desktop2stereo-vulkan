@@ -165,11 +165,13 @@ def test_normalize_config_preserves_media_runtime_fields():
         media_resume_position=12.5,
         media_audio_enabled=False,
         media_presentation_sync=True,
+        media_audio_master=True,
         render_size_config=render_size_config,
     )
 
     normalized = normalize_config(config)
     assert normalized.media_presentation_sync is True
+    assert normalized.media_audio_master is True
 
     assert (
         normalized.media_path,

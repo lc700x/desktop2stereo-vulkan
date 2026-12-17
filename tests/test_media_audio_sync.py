@@ -69,6 +69,123 @@ def test_audio_holds_samples_when_picture_stalls_without_skipping_them():
     assert sync.snapshot(100.51)["audio_pts"] == pytest.approx(0.04)
 
 
+def test_audio_master_keeps_original_rate_when_picture_stalls():
+    sync = MediaAudioSync(generation=1, start_pts=0.0, audio_master=True)
+    stop = threading.Event()
+    for index in range(10):
+        sync.enqueue(
+            np.full((480, 2), index + 1, dtype=np.float32),
+            stop,
+        )
+    output = np.zeros((480, 2), dtype=np.float32)
+
+    # Video still owns the start gate, so audio cannot run during preroll.
+    sync.render(output, dac_at=100.0, volume=1.0, muted=False)
+    assert not output.any()
+    held_during_preroll = sync.snapshot(100.0)["held_frames"]
+
+    sync.observe_video(1, 0, 0.0, 100.0, 0.04)
+    for index in range(10):
+        # No further observe_video calls: the DAC clock remains authoritative.
+        sync.render(
+            output,
+            dac_at=100.0 + index * 0.01,
+            volume=1.0,
+            muted=False,
+        )
+        assert np.all(output == index + 1)
+
+    stats = sync.snapshot(100.09)
+    assert stats["clock"] == "portaudio_dac_audio_master"
+    assert stats["audio_pts"] == pytest.approx(0.09)
+    assert stats["video_pts"] == pytest.approx(0.09)
+    assert stats["held_frames"] == held_during_preroll
+    assert sync.media_position_at(100.045) == pytest.approx(0.045)
+    assert sync.host_time_for_pts(0.05) == pytest.approx(100.05)
+
+
+def test_audio_master_recovers_decoder_gap_without_slowing_playback_clock():
+    sync = MediaAudioSync(generation=1, start_pts=0.0, audio_master=True)
+    stop = threading.Event()
+    for index in range(20):
+        sync.enqueue(
+            np.full((480, 2), index + 1, dtype=np.float32),
+            stop,
+        )
+    output = np.zeros((480, 2), dtype=np.float32)
+    sync.observe_video(1, 0, 0.0, 100.0, 0.04)
+    sync.render(output, dac_at=100.0, volume=1.0, muted=False)
+    assert np.all(output == 1)
+
+    # The decoder missed 50 ms of wall time. Advance to the source samples for
+    # the current DAC position instead of pausing the audio clock.
+    sync.render(output, dac_at=100.05, volume=1.0, muted=False)
+    assert np.all(output == 6)
+    stats = sync.snapshot(100.05)
+    assert stats["audio_pts"] == pytest.approx(0.05)
+    assert stats["held_frames"] == 0
+    assert stats["resync_frames"] == pytest.approx(1920)
+
+
+def test_audio_master_reanchors_deadlines_when_dac_rate_drifts():
+    sync = MediaAudioSync(generation=1, start_pts=0.0, audio_master=True)
+    stop = threading.Event()
+    for _ in range(2):
+        sync.enqueue(np.ones((480, 2), dtype=np.float32), stop)
+    output = np.zeros((480, 2), dtype=np.float32)
+    sync.observe_video(1, 0, 0.0, 100.0, 0.04)
+    sync.render(output, dac_at=100.0, volume=1.0, muted=False)
+    sync.render(output, dac_at=100.011, volume=1.0, muted=False)
+
+    assert sync.host_time_for_pts(0.02) == pytest.approx(100.021)
+    assert sync.media_position_at(100.011) == pytest.approx(0.01)
+
+
+def test_audio_master_recovers_empty_callback_queue_without_old_sample_burst():
+    sync = MediaAudioSync(generation=1, start_pts=0.0, audio_master=True)
+    stop = threading.Event()
+    sync.enqueue(np.ones((480, 2), dtype=np.float32), stop)
+    output = np.zeros((480, 2), dtype=np.float32)
+    sync.observe_video(1, 0, 0.0, 100.0, 0.04)
+    sync.render(output, dac_at=100.0, volume=1.0, muted=False)
+    assert np.all(output == 1.0)
+
+    sync.render(output, dac_at=100.01, volume=1.0, muted=False)
+    assert not output.any()
+    sync.enqueue(np.full((480, 2), 2.0, dtype=np.float32), stop)
+    for _ in range(3):
+        sync.enqueue(np.full((480, 2), 3.0, dtype=np.float32), stop)
+
+    sync.render(output, dac_at=100.025, volume=1.0, muted=False)
+    assert np.all(output == 3.0)
+    stats = sync.snapshot(100.025)
+    assert stats["audio_pts"] == pytest.approx(0.025)
+    assert stats["video_pts"] == pytest.approx(0.025)
+    assert stats["underruns"] == 1
+    assert stats["resync_frames"] == pytest.approx(720)
+
+
+def test_audio_master_prerolls_after_resume_and_rejects_old_generation():
+    sync = MediaAudioSync(generation=2, start_pts=20.0, audio_master=True)
+    for _ in range(3):
+        sync.enqueue(np.ones((480, 2), dtype=np.float32), threading.Event())
+    output = np.zeros((480, 2), dtype=np.float32)
+    sync.observe_video(1, 100, 100.0, 110.0, 0.04)
+    sync.render(output, dac_at=110.0, volume=1.0, muted=False)
+    assert not output.any()
+
+    sync.observe_video(2, 0, 20.0, 110.0, 0.04)
+    for index in range(3):
+        sync.render(
+            output,
+            dac_at=110.0 + index * 0.01,
+            volume=1.0,
+            muted=False,
+        )
+        assert np.all(output == 1.0)
+    assert sync.snapshot(110.02)["audio_pts"] == pytest.approx(20.02)
+
+
 def test_audio_rejects_seek_generation_and_repeated_frame_feedback():
     sync = MediaAudioSync(generation=2, start_pts=20.0)
     sync.observe_video(1, 100, 100.0, 100.0, 0.04)

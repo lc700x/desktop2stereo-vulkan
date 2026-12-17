@@ -1430,6 +1430,10 @@ class MediaCaptureSource:
             import sounddevice as sd
 
             sync_enabled = bool(getattr(self.config, "media_presentation_sync", False))
+            audio_master = bool(
+                sync_enabled
+                and getattr(self.config, "media_audio_master", False)
+            )
             callback_stream = sync_enabled and sys.platform != "darwin"
             self._audio_callback_stream = bool(callback_stream)
             command = [self._ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin"]
@@ -1456,7 +1460,11 @@ class MediaCaptureSource:
             if sync_enabled:
                 from .media_audio import MediaAudioSync
 
-                sync = MediaAudioSync(generation=self.media_generation, start_pts=float(position))
+                sync = MediaAudioSync(
+                    generation=self.media_generation,
+                    start_pts=float(position),
+                    audio_master=audio_master,
+                )
                 self._audio_sync = sync
                 stream_kwargs.update(blocksize=480, latency="low")
                 if callback_stream:
@@ -1511,6 +1519,11 @@ class MediaCaptureSource:
                 f"[media] audio output device: {self._audio_output_device}",
                 flush=True,
             )
+            if audio_master:
+                print(
+                    "[media] audio master clock: PortAudio DAC",
+                    flush=True,
+                )
             audio_clock_offset = (
                 time.perf_counter() - float(self._audio_stream.time) if sync_enabled else 0.0
             )
@@ -1822,6 +1835,13 @@ class MediaCaptureSource:
         return sync.snapshot(time.perf_counter()) if sync is not None else {}
 
     def _current_position(self) -> float:
+        clock_position = self._audio_master_position_at(time.perf_counter())
+        if clock_position is not None:
+            return (
+                min(clock_position, self.duration)
+                if self.duration > 0
+                else clock_position
+            )
         native_player = getattr(self, "_macos_media_player", None)
         if native_player is not None:
             return native_player.position
@@ -1833,6 +1853,38 @@ class MediaCaptureSource:
             )
             return min(value, self.duration) if self.duration > 0 else value
         return self.position
+
+    def _audio_master_position_at(self, host_at: float) -> float | None:
+        sync = getattr(self, "_audio_sync", None)
+        position_at = getattr(sync, "media_position_at", None)
+        if not callable(position_at):
+            return None
+        try:
+            position = float(position_at(float(host_at)))
+        except (TypeError, ValueError):
+            return None
+        return position if math.isfinite(position) else None
+
+    def _media_presentation_deadline(self, source_pts: float) -> float | None:
+        if not bool(getattr(self.config, "media_presentation_sync", False)):
+            return None
+        sync = getattr(self, "_audio_sync", None)
+        host_time_for_pts = getattr(sync, "host_time_for_pts", None)
+        if callable(host_time_for_pts):
+            try:
+                deadline = float(host_time_for_pts(float(source_pts)))
+            except (TypeError, ValueError):
+                deadline = math.nan
+            if math.isfinite(deadline):
+                return deadline
+        anchor_at = self._position_anchor_time
+        if anchor_at is None:
+            return None
+        return (
+            float(anchor_at)
+            + float(source_pts)
+            - float(self._position_anchor)
+        )
 
     def _frame_duration(self) -> float:
         return 1.0 / max(1.0, float(getattr(self, "_playback_fps", 1.0) or 1.0))
@@ -2219,6 +2271,7 @@ class MediaCaptureSource:
         target_position: float,
         *,
         allow_first: bool = False,
+        minimum_source_index: int | None = None,
     ):
         playback_period = self._frame_duration()
         source_period = self._source_frame_duration()
@@ -2234,6 +2287,24 @@ class MediaCaptureSource:
         with self._frame_buffer_condition:
             while True:
                 if self._frame_buffer and allow_first:
+                    if minimum_source_index is not None:
+                        dropped_pre_epoch = 0
+                        while (
+                            self._frame_buffer
+                            and int(self._frame_buffer[0][2]) < minimum_source_index
+                        ):
+                            self._frame_buffer.popleft()
+                            dropped_pre_epoch += 1
+                        if dropped_pre_epoch:
+                            self._frame_buffer_stale_drops += dropped_pre_epoch
+                    if not self._frame_buffer:
+                        remaining = deadline - time.perf_counter()
+                        if remaining <= 0.0 or self._frame_pump_done:
+                            return None
+                        self._frame_buffer_condition.wait(
+                            timeout=min(0.005, remaining)
+                        )
+                        continue
                     item = self._frame_buffer.popleft()
                     if int(getattr(self, "_frame_pump_decimation_step", 1) or 1) > 1:
                         self._last_decimated_emit_at = time.perf_counter()
@@ -3401,6 +3472,12 @@ class MediaCaptureSource:
                 item = self._take_buffered_frame(
                     self._current_position() + float(getattr(self, "_media_prepare_lead_s", 0.0)),
                     allow_first=first_frame,
+                    minimum_source_index=(
+                        getattr(self, "_presentation_start_index", None)
+                        if first_frame
+                        and getattr(self, "_presentation_clock_pending", False)
+                        else None
+                    ),
                 )
                 if item is not None:
                     source_pts, frame, source_index = item[:3]
@@ -3421,12 +3498,9 @@ class MediaCaptureSource:
                     self._current_source_metadata["media_presentation_clock_pending"] = bool(
                         getattr(self, "_presentation_clock_pending", False)
                     )
-                    anchor_at = self._position_anchor_time
-                    self._current_source_metadata["media_presentation_deadline"] = (
-                        float(anchor_at) + float(source_pts) - float(self._position_anchor)
-                        if anchor_at is not None and bool(getattr(self.config, "media_presentation_sync", False))
-                        else None
-                    )
+                    self._current_source_metadata[
+                        "media_presentation_deadline"
+                    ] = self._media_presentation_deadline(source_pts)
                     if str(getattr(getattr(frame, "device", None), "type", "")) == "cuda":
                         import torch
 
