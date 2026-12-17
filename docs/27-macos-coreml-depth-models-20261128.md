@@ -144,6 +144,57 @@ Present FPS is display presentation throughput and includes reuse while a
 new depth frame is in flight. Content FPS is the rate of fresh depth results,
 so it is the relevant live-model throughput number.
 
+## Core ML Weight Quantization
+
+The native Core ML providers now share a cached INT8 quantization selector. It
+applies to the generic Apple provider and to DepthPro2, MoGe-3, and FlashDepth.
+The preferred profile is `int8-w8a8`: finite activation ranges are calibrated
+on the first real model frame, safe convolution boundaries receive INT8
+quantize/dequantize pairs, and all eligible weights receive INT8 per-channel
+compression. The original bit width, activation scale dtype, mixed FP16/FP32
+boundaries, zero points, calibration output groups, and large-model temporary
+graphs are normalized before Core ML conversion.
+
+The selector verifies the compiled package contains both activation and weight
+INT8 nodes. It then validates finite/non-zero/non-constant depth, normalized
+error, correlation, temporal jitter, and latency against FP32. Activated W8A8
+models enable native temporal stabilization. If a graph cannot be built within
+Core MLTools' mixed-precision constraints, fails the depth/temporal/performance
+gates, or exceeds the bounded calibration budget, the selector falls back to
+`int8-linear-per-channel` weight compression and finally to the validated FP32
+artifact. Parameter sets, packed weights, and the selected package remain Core
+ML resources and do not change the native pixel-buffer or Metal zero-copy
+contract.
+
+- `D2S_COREML_QUANTIZATION=off` disables weight compression.
+- `D2S_COREML_QUANT_PROFILES` accepts a comma-separated profile list.
+- `D2S_COREML_QUANT_TARGET_FPS` controls the preferred FPS gate.
+- `D2S_COREML_W8A8_MAX_MODEL_GB` bounds temporary W8A8 graph memory and disk.
+- `D2S_COREML_W8A8_TEMPORAL_WEIGHT` and
+  `D2S_COREML_W8A8_TEMPORAL_THRESHOLD` control native W8A8 stabilization.
+
+The 2026-12-11 M1 run attempted W8A8 across all nine new-family variants at
+288x512 (DepthPro2) or 294x518 (14-pixel aligned families). Every selected
+fallback artifact produced finite, non-zero, non-constant depth with a
+before/after depth map. FlashDepth W8A8 graphs were verified to contain both
+activation quantize/dequantize pairs and INT8 weight-dequant nodes, but failed
+the depth drift, temporal jitter, or latency gates. DepthPro2 W8A8 conversion
+exposes Core MLTools mixed FP16/FP32 residual-add failures; the larger
+DepthPro2-L/H and MoGe graphs exceed the bounded calibration budget. The
+selector therefore kept the verified weight-only INT8 path for every model
+instead of forcing an unstable stream.
+
+The complete report and depth comparisons are in
+`docs/evidence/20261211-macos-coreml-w8a8/report.md`.
+
+```bash
+src/python3/bin/python scripts/benchmark/bench_macos_coreml_quantization.py \
+  --media outputs/macos_coreml_matrix/media/depth_models_60fps_loop.mp4 \
+  --output-root outputs/macos_coreml_quantization/matrix \
+  --iterations 3 \
+  --keep-candidates
+```
+
 ## Reproduce
 
 ```bash
