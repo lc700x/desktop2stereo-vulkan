@@ -551,14 +551,17 @@ def test_display_mode_is_to_the_right_of_headset_model() -> None:
     assert content.index("self.xr_headset_row") < content.index("self.row7b")
 
 
-def test_headset_model_remains_visible_in_every_run_mode() -> None:
+def test_headset_model_selector_is_only_visible_in_openxr_mode() -> None:
     source = HANDLERS_SOURCE.read_text(encoding="utf-8")
     start = source.index("def _sync_visibility(self):")
     end = source.index("def ", start + 4)
     visibility = source[start:end]
 
-    assert "self.xr_headset_label.visible = True" in visibility
-    assert "self.xr_headset_dd.visible = True" in visibility
+    assert "is_openxr = mode == \"OpenXR Link\"" in visibility
+    assert "self.xr_headset_label.visible = is_openxr" in visibility
+    assert "self.xr_headset_dd.visible = is_openxr" in visibility
+    assert "headset_row_gap.visible = is_openxr" in visibility
+    assert "display_mode_gap.visible = is_openxr" in visibility
 
 
 def test_refresh_button_follows_the_capture_source_dropdown() -> None:
