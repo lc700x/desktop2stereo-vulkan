@@ -2354,10 +2354,21 @@ class GUIHandlerMixin:
         is_openxr = mode == "OpenXR Link"
         self.display_mode_label.visible = not is_openxr
         self.display_mode_dd.visible = not is_openxr
-        # The target headset preset is shared by every output mode, so keep its
-        # dedicated row available independently of the current run mode.
-        self.xr_headset_label.visible = True
-        self.xr_headset_dd.visible = True
+        # The target headset preset only drives OpenXR projection targeting
+        # (headset-optimized render scale, screen size, controls). Local Viewer
+        # and streamers own their final display/encoder canvas, so a headset
+        # selector there would be misleading and is hidden.
+        self.xr_headset_label.visible = is_openxr
+        self.xr_headset_dd.visible = is_openxr
+        # The fixed left-column gaps only make sense with the headset controls.
+        # Hiding them keeps Display Mode left-aligned in Local Viewer/stream
+        # modes instead of leaving an empty indent.
+        headset_row_gap = getattr(self, "_xr_headset_row_gap", None)
+        if headset_row_gap is not None:
+            headset_row_gap.visible = is_openxr
+        display_mode_gap = getattr(self, "_xr_headset_display_mode_gap", None)
+        if display_mode_gap is not None:
+            display_mode_gap.visible = is_openxr
         self._sync_device_advanced_visibility(mode)
         openxr_controls_button = getattr(self, "openxr_controls_button", None)
         floating_widget_cb = getattr(self, "openxr_floating_widget_cb", None)

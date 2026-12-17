@@ -929,14 +929,16 @@ class GUIBuilderMixin:
         self.row7a = ft.Row([
             self.run_mode_label, self.run_mode_dd, self.lossless_cb, self.lsfg_cb,
         ], spacing=1)
+        self._xr_headset_row_gap = ft.Container(width=S(8))
+        self._xr_headset_display_mode_gap = ft.Container(width=S(40))
         self.xr_headset_row = ft.Row(
             [
                 self.xr_headset_label,
                 self.xr_headset_dd,
-                ft.Container(width=S(8)),
+                self._xr_headset_row_gap,
                 self.openxr_floating_widget_cb,
                 self.openxr_controls_button,
-                ft.Container(width=S(40)),
+                self._xr_headset_display_mode_gap,
                 self.display_mode_label,
                 self.display_mode_dd,
             ],
