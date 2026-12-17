@@ -213,8 +213,13 @@ def test_native_output_resolution_depth_gaussian_runs_before_warp_without_color_
     assert "[gaussian_encoder setBuffer:warp_depth_buffer offset:0 atIndex:0]" in pack[gaussian:warp]
     assert gaussian < upsample < warp
     assert "fxaa" not in pack.lower()
-    assert "memcpy(destination, destination_buffer.contents, output_bytes);" not in pack
-    assert "GPU-only output requires a Metal-compatible destination buffer" in pack
+    # CPU destinations take the mapped-memory host handoff: the warp renders
+    # into the shared packed Metal buffer and the finished frame is copied to
+    # the caller's host buffer after the command completes. The FFmpeg/MJPEG
+    # stream sinks encode that host RGB through VideoToolbox/libx264.
+    assert "memcpy(destination, destination_buffer.contents, output_bytes);" in pack
+    assert "result->host_handoff_copy_ms" in pack
+    assert "GPU-only output requires a Metal-compatible destination buffer" not in pack
 
 
 def test_native_model_depth_filter_is_separable_and_skips_duplicate_output_aa() -> None:
