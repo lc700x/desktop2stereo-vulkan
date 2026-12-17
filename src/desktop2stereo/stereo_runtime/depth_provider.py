@@ -91,6 +91,7 @@ class DepthProviderInfo:
     coreml_quantization_profile: str | None = None
     coreml_quantization_metrics: dict[str, Any] | None = None
     temporal_history_weight: float = 0.0
+    temporal_change_threshold: float = 0.1
 
     def __post_init__(self) -> None:
         if self.raw_output_semantics is None:
@@ -189,6 +190,7 @@ class DepthProviderConfig:
     use_torch_compile: bool = False
     use_coreml: bool = False
     recompile_coreml: bool = False
+    coreml_quantization: str = "auto"
 
 
 def default_lab_cache_dir() -> Path:
@@ -1359,6 +1361,7 @@ class AutoDepthProvider:
                     force_download=cfg.force_download,
                     use_coreml=True,
                     recompile_coreml=cfg.recompile_coreml,
+                    coreml_quantization=cfg.coreml_quantization,
                     coreml_compute_units=os.environ.get(
                         "D2S_COREML_COMPUTE_UNITS", "gpu"
                     ),
@@ -1534,6 +1537,7 @@ class AutoDepthProvider:
                     depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
                     use_coreml=cfg.use_coreml,
                     recompile_coreml=cfg.recompile_coreml,
+                    coreml_quantization=cfg.coreml_quantization,
                     use_torch_compile=cfg.use_torch_compile,
                 ),
             ))
@@ -1785,6 +1789,7 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
             depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
             use_coreml=cfg.use_coreml,
             recompile_coreml=cfg.recompile_coreml,
+            coreml_quantization=cfg.coreml_quantization,
             use_torch_compile=cfg.use_torch_compile,
         )
 
@@ -1877,6 +1882,7 @@ def create_depth_provider(config: DepthProviderConfig | dict[str, Any] | None = 
                 depth_upsample_edge_strength=cfg.depth_upsample_edge_strength,
                 use_coreml=cfg.use_coreml,
                 recompile_coreml=cfg.recompile_coreml,
+            coreml_quantization=cfg.coreml_quantization,
                 use_torch_compile=cfg.use_torch_compile,
             )
         if _is_zipdepth_model(cfg.model_id):

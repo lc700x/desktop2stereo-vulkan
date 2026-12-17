@@ -215,6 +215,7 @@ DEFAULTS = {
     "Recompile TensorRT": False,
     "CoreML": default_coreml_enabled(),
     "Recompile CoreML": False,
+    "Core ML Quantization": "Auto",
     "MIGraphX": False,
     "Recompile MIGraphX": False,
     "Recompile OpenVINO": False,

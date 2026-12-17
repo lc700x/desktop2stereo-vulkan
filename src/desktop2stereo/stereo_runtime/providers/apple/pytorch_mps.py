@@ -814,19 +814,31 @@ class _CoreMLMixin:
                     (1, 3, int(input_h), int(input_w)),
                 )
             from .coreml_quantization import (
+                quantization_profiles_for_mode,
                 select_quantized_coreml_model,
             )
 
-            quantization = select_quantized_coreml_model(
-                model_path,
-                inputs=calibration_inputs,
-                compute_unit=compute_units,
-                target_fps=max(
-                    0.0,
-                    float(os.environ.get("D2S_COREML_QUANT_TARGET_FPS", "30") or 30),
-                ),
-                force=self.recompile_coreml,
+            quantization_profiles = quantization_profiles_for_mode(
+                getattr(self, "coreml_quantization", "auto")
             )
+            if quantization_profiles == ():
+                # Explicit Off: keep the native float compile path regardless
+                # of D2S_COREML_QUANTIZATION.
+                print("[CoreML] quantization disabled", flush=True)
+            else:
+                quantization = select_quantized_coreml_model(
+                    model_path,
+                    inputs=calibration_inputs,
+                    compute_unit=compute_units,
+                    target_fps=max(
+                        0.0,
+                        float(os.environ.get("D2S_COREML_QUANT_TARGET_FPS", "30") or 30),
+                    ),
+                    force=self.recompile_coreml,
+                    # Explicit modes win over D2S_COREML_QUANT_PROFILES; None
+                    # keeps the environment/default candidate order (Auto).
+                    profiles=quantization_profiles or None,
+                )
             if quantization is not None:
                 active_model_path = Path(quantization.package_path)
         except Exception as exc:  # noqa: BLE001 - quantized weights are optional
@@ -863,6 +875,11 @@ class _CoreMLMixin:
             coreml_artifact_path=str(active_model_path),
             coreml_quantization_profile=(
                 quantization.profile if quantization is not None else None
+            ),
+            temporal_change_threshold=(
+                quantization.temporal_change_threshold
+                if quantization is not None
+                else 0.1
             ),
             coreml_quantization_metrics=(
                 {
@@ -915,6 +932,7 @@ class DistillAnyDepthBaseMps(_CoreMLMixin, _MpsInfoMixin, DistillAnyDepthBase518
         depth_upsample_edge_strength: float = 0.35,
         use_coreml: bool = False,
         recompile_coreml: bool = False,
+        coreml_quantization: str = "auto",
     ) -> None:
         super().__init__(
             device=device,
@@ -930,6 +948,7 @@ class DistillAnyDepthBaseMps(_CoreMLMixin, _MpsInfoMixin, DistillAnyDepthBase518
         self.patch_size = patch_size
         self.use_coreml = bool(use_coreml)
         self.recompile_coreml = bool(recompile_coreml)
+        self.coreml_quantization = str(coreml_quantization).strip().casefold()
         self.info = self._mark_mps_info(self.info)
 
 
@@ -950,6 +969,7 @@ class GenericAutoDepthMpsProvider(_CoreMLMixin, _MpsInfoMixin, GenericAutoDepthP
         depth_upsample_edge_strength: float = 0.35,
         use_coreml: bool = False,
         recompile_coreml: bool = False,
+        coreml_quantization: str = "auto",
     ) -> None:
         super().__init__(
             model_id=model_id,
@@ -966,6 +986,7 @@ class GenericAutoDepthMpsProvider(_CoreMLMixin, _MpsInfoMixin, GenericAutoDepthP
         )
         self.use_coreml = bool(use_coreml)
         self.recompile_coreml = bool(recompile_coreml)
+        self.coreml_quantization = str(coreml_quantization).strip().casefold()
         self.info = self._mark_mps_info(self.info)
 
 
@@ -985,6 +1006,7 @@ class ZipDepthMpsProvider(_CoreMLMixin, _MpsInfoMixin, ZipDepthProvider):
         depth_upsample_edge_strength: float = 0.35,
         use_coreml: bool = False,
         recompile_coreml: bool = False,
+        coreml_quantization: str = "auto",
         use_torch_compile: bool = False,
     ) -> None:
         super().__init__(
@@ -1002,6 +1024,7 @@ class ZipDepthMpsProvider(_CoreMLMixin, _MpsInfoMixin, ZipDepthProvider):
         )
         self.use_coreml = bool(use_coreml)
         self.recompile_coreml = bool(recompile_coreml)
+        self.coreml_quantization = str(coreml_quantization).strip().casefold()
         self.info = self._mark_mps_info(replace(self.info, runtime="zipdepth-mps"))
 
 
@@ -1023,6 +1046,7 @@ def create_pytorch_mps_provider(
     depth_upsample_edge_strength: float = 0.35,
     use_coreml: bool = False,
     recompile_coreml: bool = False,
+    coreml_quantization: str = "auto",
     use_torch_compile: bool = False,
 ):
     if model_id != DISTILL_ANY_DEPTH_BASE_MODEL_ID:
@@ -1040,6 +1064,7 @@ def create_pytorch_mps_provider(
                 depth_upsample_edge_strength=depth_upsample_edge_strength,
                 use_coreml=use_coreml,
                 recompile_coreml=recompile_coreml,
+                coreml_quantization=coreml_quantization,
                 use_torch_compile=use_torch_compile,
             )
         return GenericAutoDepthMpsProvider(
@@ -1055,6 +1080,7 @@ def create_pytorch_mps_provider(
             depth_upsample_edge_strength=depth_upsample_edge_strength,
             use_coreml=use_coreml,
             recompile_coreml=recompile_coreml,
+            coreml_quantization=coreml_quantization,
         )
     return DistillAnyDepthBaseMps(
         device=device,
@@ -1067,6 +1093,7 @@ def create_pytorch_mps_provider(
         depth_upsample_edge_strength=depth_upsample_edge_strength,
         use_coreml=use_coreml,
         recompile_coreml=recompile_coreml,
+        coreml_quantization=coreml_quantization,
     )
 
 

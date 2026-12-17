@@ -35,6 +35,7 @@ from ...output import ensure_bchw
 from .coreml_quantization import (
     CoreMLQuantizationMetrics,
     deterministic_coreml_inputs,
+    quantization_profiles_for_mode,
     select_quantized_coreml_model,
 )
 from .pytorch_mps import (
@@ -247,11 +248,17 @@ class _CoreMLFamilyProvider(_FamilyProvider):
         use_coreml: bool = True,
         recompile_coreml: bool = False,
         coreml_compute_units: str | None = None,
+        coreml_quantization: str = "auto",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self.use_coreml = bool(use_coreml)
         self.recompile_coreml = bool(recompile_coreml)
+        self.coreml_quantization = str(coreml_quantization).strip().casefold()
+        try:
+            quantization_profiles_for_mode(self.coreml_quantization)
+        except ValueError as exc:
+            raise CoreMLFamilyAccelerationError(str(exc)) from exc
         requested_units = str(
             coreml_compute_units
             or os.environ.get("D2S_COREML_COMPUTE_UNITS", "auto")
@@ -500,16 +507,30 @@ class _CoreMLFamilyProvider(_FamilyProvider):
                     "pixel_values",
                     (1, 3, int(input_height), int(input_width)),
                 )
-            quantization = select_quantized_coreml_model(
-                model_path,
-                inputs=calibration_inputs,
-                compute_unit=selected_units,
-                target_fps=max(
-                    0.0,
-                    float(os.environ.get("D2S_COREML_QUANT_TARGET_FPS", "30") or 30),
-                ),
-                force=self.recompile_coreml,
+            quantization_profiles = quantization_profiles_for_mode(
+                self.coreml_quantization
             )
+            if quantization_profiles == ():
+                # Explicit Off: keep the native float compile path regardless
+                # of D2S_COREML_QUANTIZATION.
+                print(
+                    f"[CoreMLFamily] quantization disabled for {self.spec.name}",
+                    flush=True,
+                )
+            else:
+                quantization = select_quantized_coreml_model(
+                    model_path,
+                    inputs=calibration_inputs,
+                    compute_unit=selected_units,
+                    target_fps=max(
+                        0.0,
+                        float(os.environ.get("D2S_COREML_QUANT_TARGET_FPS", "30") or 30),
+                    ),
+                    force=self.recompile_coreml,
+                    # Explicit modes win over D2S_COREML_QUANT_PROFILES; None
+                    # keeps the environment/default candidate order (Auto).
+                    profiles=quantization_profiles or None,
+                )
         except Exception as exc:  # noqa: BLE001 - quantized weights are optional
             print(
                 f"[CoreMLFamily] quantization skipped for {self.spec.name}: "

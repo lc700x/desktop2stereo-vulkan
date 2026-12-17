@@ -4,9 +4,11 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pytest
 from stereo_runtime.providers.apple.coreml_quantization import (
     compare_depth_outputs,
     deterministic_coreml_inputs,
+    quantization_profiles_for_mode,
     select_quantized_coreml_model,
     validate_depth_output,
 )
@@ -19,6 +21,34 @@ def test_default_quantization_prefers_w8a8_with_weight_only_fallback() -> None:
         "int8-w8a8",
         "int8-linear-per-channel",
     )
+
+
+@pytest.mark.parametrize("mode", [None, "Auto", "auto", "", "default"])
+def test_quantization_mode_auto_keeps_environment_order(mode) -> None:
+    assert quantization_profiles_for_mode(mode) is None
+
+
+@pytest.mark.parametrize("mode", ["Off", "off", "0", "false", "none", "disabled"])
+def test_quantization_mode_off_disables_quantization(mode) -> None:
+    assert quantization_profiles_for_mode(mode) == ()
+
+
+def test_quantization_mode_w8a8_tries_both_w8a8_variants() -> None:
+    assert quantization_profiles_for_mode("W8A8") == ("int8-w8a8", "int8-w8a8-full")
+    assert quantization_profiles_for_mode("w8a8") == ("int8-w8a8", "int8-w8a8-full")
+
+
+def test_quantization_mode_int8_is_weight_only() -> None:
+    assert quantization_profiles_for_mode("Int8 Weights") == (
+        "int8-linear-per-channel",
+    )
+    assert quantization_profiles_for_mode("int8") == ("int8-linear-per-channel",)
+
+
+@pytest.mark.parametrize("mode", ["bogus", "int8-w8a8-full", "pal8-uniform-group32"])
+def test_quantization_mode_unknown_rejects_raw_profile_names(mode) -> None:
+    with pytest.raises(ValueError):
+        quantization_profiles_for_mode(mode)
 
 
 def test_w8a8_build_failure_continues_to_weight_only_candidate(monkeypatch) -> None:

@@ -52,6 +52,7 @@ class StereoRuntimeConfig:
     profile_sync: bool = False
     use_coreml: bool = False
     recompile_coreml: bool = False
+    coreml_quantization: str = "auto"
     use_torch_compile: bool = False
     parallel_inference: bool = False
     parallel_inference_workers: int = 1
@@ -444,6 +445,9 @@ def runtime_config_from_d2s_settings(
         profile_sync=_to_bool(settings.get("Depth Profile Sync", settings.get("Profile Sync", False))),
         use_coreml=_to_bool(settings.get("CoreML", False)),
         recompile_coreml=_to_bool(settings.get("Recompile CoreML", False)),
+        coreml_quantization=_normalize_coreml_quantization(
+            settings.get("Core ML Quantization", "Auto")
+        ),
         use_torch_compile=_to_bool(settings.get("torch.compile", False)),
         parallel_inference=parallel_workers > 1,
         parallel_inference_workers=parallel_workers,
@@ -755,6 +759,7 @@ def depth_provider_config_from_runtime(config: StereoRuntimeConfig) -> "DepthPro
         profile_sync=config.profile_sync,
         use_coreml=bool(getattr(config, "use_coreml", False)),
         recompile_coreml=bool(getattr(config, "recompile_coreml", False)),
+        coreml_quantization=str(getattr(config, "coreml_quantization", "auto") or "auto"),
         use_torch_compile=bool(getattr(config, "use_torch_compile", False)),
         execution_slot_count=execution_slot_count,
         depth_upsample=config.depth_upsample,
@@ -886,6 +891,14 @@ def _to_bool(value: Any) -> bool:
     if value is None:
         return False
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _normalize_coreml_quantization(value: Any) -> str:
+    """Canonicalize the "Core ML Quantization" setting (auto/w8a8/int8/off)."""
+    normalized = "-".join(
+        str(value if value is not None else "auto").strip().casefold().split()
+    )
+    return {"int8-weights": "int8"}.get(normalized, normalized)
 
 
 def _parallel_inference_workers(settings: dict[str, Any]) -> int:

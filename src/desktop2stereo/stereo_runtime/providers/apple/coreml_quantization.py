@@ -33,6 +33,40 @@ _VALID_QUANTIZATION_PROFILES = {
     "pal4-uniform-group32",
 }
 
+# User-facing quantization modes (settings "Core ML Quantization" / provider
+# ``coreml_quantization`` argument). ``auto`` keeps the environment/default
+# candidate order, ``off`` skips quantization entirely (native float compile).
+_COREML_QUANT_MODE_PROFILES = {
+    "w8a8": ("int8-w8a8", "int8-w8a8-full"),
+    "int8": ("int8-linear-per-channel",),
+    "int8-weights": ("int8-linear-per-channel",),
+}
+
+
+def quantization_profiles_for_mode(mode: str | None) -> tuple[str, ...] | None:
+    """Map a quantization mode to an explicit candidate profile list.
+
+    Returns ``None`` for ``auto`` (caller keeps the environment/default
+    candidate order), an empty tuple for ``off`` (caller skips quantization),
+    or the explicit profile tuple for a named mode. Unknown modes raise
+    ``ValueError`` so misconfiguration surfaces instead of silently falling
+    back to float.
+    """
+    value = "-".join(
+        str(mode if mode is not None else "auto").strip().casefold().split()
+    )
+    if value in {"", "auto", "default"}:
+        return None
+    if value in _DISABLED_VALUES:
+        return ()
+    profiles = _COREML_QUANT_MODE_PROFILES.get(value)
+    if profiles is None:
+        raise ValueError(
+            f"unsupported Core ML quantization mode {mode!r}; "
+            "use auto, w8a8, int8, or off"
+        )
+    return profiles
+
 
 @dataclass(frozen=True)
 class CoreMLQuantizationMetrics:
@@ -1097,6 +1131,7 @@ __all__ = [
     "load_coreml_model",
     "load_quantization_report",
     "quantized_output_root",
+    "quantization_profiles_for_mode",
     "select_quantized_coreml_model",
     "validate_depth_output",
 ]
