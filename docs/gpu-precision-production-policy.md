@@ -6,8 +6,13 @@ production policy. The machine-readable runtime profile is
 
 ## Default
 
-`FP16` is the default production precision. `FP32` remains a compatibility
-option. CPU fallback is never allowed for production depth inference.
+`Auto` is the GUI default precision for NVIDIA TensorRT and AMD MIGraphX. It
+resolves to the first available mode classified `Recommended` in speed order
+(`FP8` when the exact measured row passes, otherwise `FP16`); the runtime
+applies the same capability gates, so Auto fails closed to `FP16`. `FP16`
+remains the explicit default production precision and safe fallback. `FP32`
+remains a compatibility option. CPU fallback is never allowed for production
+depth inference.
 
 A quantized mode is exposed in the normal GUI only when the exact combination
 of GPU, architecture, model, accelerator runtime, runtime version, and depth

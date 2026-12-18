@@ -207,7 +207,7 @@ DEFAULTS = {
     "Vulkan Projection RCAS Sharpness": 0.5,
     "Vulkan Projection Screen Oversample": 1.5,
     "Display Mode": "Half-SBS",
-    "Precision": "FP16",
+    "Precision": "Auto",
     "FP16": True,
     "torch.compile": False,
     "TensorRT": False,

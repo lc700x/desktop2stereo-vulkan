@@ -7,7 +7,13 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from .model_artifacts import artifact_paths_for_model
 from .model_registry import ModelRegistry
-from .precision import PrecisionMode, QUANTIZED_PRECISIONS, precision_from_settings
+from .precision import (
+    DEFAULT_PRECISION,
+    PrecisionMode,
+    QUANTIZED_PRECISIONS,
+    is_auto_precision,
+    precision_from_settings,
+)
 
 if TYPE_CHECKING:
     from .depth_provider import DepthProviderConfig
@@ -319,12 +325,38 @@ def runtime_config_from_d2s_settings(
     else:
         depth_backend = "auto"
 
-    precision = precision_from_settings(settings)
+    export_height, export_width = _depth_export_size_from_settings(settings)
+    model_name_text = str(model_name)
+    depth_resolution = int(
+        min(export_height, export_width)
+        if "zipdepth" in model_name_text.lower()
+        else export_width
+    )
+    auto_precision = is_auto_precision(settings.get("Precision"))
+    precision = (
+        DEFAULT_PRECISION
+        if auto_precision
+        else precision_from_settings(settings)
+    )
     # MIGraphX historically ignored the FP16 checkbox and always built FP16.
     # Preserve that behavior only for settings that predate the new explicit
     # Precision key; a user-selected FP32/FP8/INT8 value remains authoritative.
     if "Precision" not in settings and depth_backend == "migraphx_rocm":
         precision = "fp16"
+    if auto_precision and depth_backend in {"tensorrt_native", "migraphx_rocm"}:
+        # Resolve Auto through the same measured capability gates as the GUI:
+        # the recommended production mode (FP8 when validated, FP16 otherwise).
+        from .gpu_capabilities import resolve_auto_precision
+
+        precision = resolve_auto_precision(
+            device=device,
+            backend=depth_backend,
+            model_name=model_name_text,
+            long_edge=depth_resolution,
+            device_index=_optional_int_setting(
+                settings, "Computing Device", "computing_device"
+            ),
+        )
     if precision in QUANTIZED_PRECISIONS and depth_backend not in {"tensorrt_native", "migraphx_rocm"}:
         print(
             f"[DepthBackend] {precision.upper()} requires TensorRT or MIGraphX; falling back to FP16",
@@ -347,7 +379,6 @@ def runtime_config_from_d2s_settings(
     if not has_hole_fill_mode or hole_fill_mode == "balanced":
         hole_fill_radius = int(settings.get("Hole Fill Radius", hole_fill_radius))
         hole_fill_strength = float(settings.get("Hole Fill Strength", hole_fill_strength))
-    export_height, export_width = _depth_export_size_from_settings(settings)
     parallel_workers = _parallel_inference_workers(settings)
     temporal_strength = max(0.0, float(settings.get("Temporal Strength", 0.75)))
     temporal_enabled = (

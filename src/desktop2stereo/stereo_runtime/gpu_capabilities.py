@@ -7,7 +7,7 @@ compatibility all agree.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -18,7 +18,13 @@ from .model_capabilities import (
     DISABLE_TRT_INT8_KEYWORDS,
     DISABLE_TRT_KEYWORDS,
 )
-from .precision import PrecisionMode, PrecisionSetting, precision_setting
+from .precision import (
+    DEFAULT_PRECISION,
+    PrecisionMode,
+    PrecisionSetting,
+    normalize_precision,
+    precision_setting,
+)
 
 ArchitectureSource = Literal["architecture", "runtime", "model", "cpu"]
 BACKEND_TENSORRT = "tensorrt_native"
@@ -450,3 +456,72 @@ def precision_settings(
         )
         if capability.available
     )
+
+
+def recommended_precision_capability(
+    capabilities: Iterable[PrecisionCapability],
+) -> PrecisionCapability | None:
+    """Pick the Auto target: the fastest available Recommended mode.
+
+    Capabilities are ordered fastest-first by ``precision_capabilities``, so
+    the first available ``Recommended`` entry is the measured recommendation
+    (FP8 when validated, FP16 otherwise). Experimental, Model-specific, and
+    Compatibility entries are never chosen implicitly while a Recommended
+    mode exists; FP16 remains the safe fallback.
+    """
+    available = [capability for capability in capabilities if capability.available]
+    for capability in available:
+        if capability.classification == "Recommended":
+            return capability
+    for capability in available:
+        if capability.mode == "fp16":
+            return capability
+    return available[0] if available else None
+
+
+def recommended_precision(
+    capabilities: Iterable[PrecisionCapability],
+) -> PrecisionSetting:
+    capability = recommended_precision_capability(capabilities)
+    return capability.setting if capability is not None else precision_setting(DEFAULT_PRECISION)
+
+
+def resolve_auto_precision(
+    *,
+    device: str | torch.device | None = None,
+    backend: str | None = None,
+    model_name: str | None = None,
+    long_edge: int | None = None,
+    device_index: int | None = None,
+    trt_module: Any | None = None,
+    mx_module: Any | None = None,
+    quantization_probe: Callable[[PrecisionMode], tuple[bool, str]] | None = None,
+) -> PrecisionMode:
+    """Resolve the Auto precision through the same measured gates as the GUI.
+
+    Quantized recommendation requires an active TensorRT or MIGraphX backend;
+    other backends and probe failures fail closed to the FP16 production
+    default.
+    """
+    if backend not in {BACKEND_TENSORRT, BACKEND_MIGRAPHX}:
+        return DEFAULT_PRECISION
+    try:
+        profile = detect_gpu_profile(device, device_index=device_index)
+        if profile.vendor == "cpu":
+            return DEFAULT_PRECISION
+        if profile.vendor == "nvidia" and backend != BACKEND_TENSORRT:
+            return DEFAULT_PRECISION
+        if profile.vendor == "amd" and backend != BACKEND_MIGRAPHX:
+            return DEFAULT_PRECISION
+        capabilities = precision_capabilities(
+            profile,
+            backend=backend,
+            model_name=model_name,
+            long_edge=long_edge,
+            trt_module=trt_module,
+            mx_module=mx_module,
+            quantization_probe=quantization_probe,
+        )
+        return normalize_precision(recommended_precision(capabilities))
+    except Exception:  # noqa: BLE001 - optional accelerator probing fails closed
+        return DEFAULT_PRECISION

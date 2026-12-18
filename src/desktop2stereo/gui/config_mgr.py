@@ -3,9 +3,9 @@ import asyncio
 import os
 
 from stereo_runtime.precision import (
-    PRECISION_SETTINGS,
-    precision_from_settings,
-    precision_setting,
+    PRECISION_AUTO_OPTION,
+    precision_selection_from_settings,
+    precision_selection_setting,
 )
 from streaming.stream_calibration import automatic_peak_bitrate_mbps
 from utils import DEFAULT_PORT, OS_NAME
@@ -253,7 +253,7 @@ class GUIConfigMixin:
         self.advanced_stereo_cb.value = False
         self._sync_advanced_stereo_visibility()
         self._sync_device_advanced_visibility(cfg.get("Run Mode", DEFAULTS.get("Run Mode", "Local Viewer")))
-        self.precision_dd.value = precision_setting(precision_from_settings(cfg))
+        self.precision_dd.value = precision_selection_from_settings(cfg)
         self.showfps_cb.value = cfg.get("Show FPS", DEFAULTS["Show FPS"])
         self.display_fit_dd.options = self._display_fit_options()
         self.display_fit_dd.value = self._display_fit_to_display(
@@ -428,10 +428,11 @@ class GUIConfigMixin:
         depth_pop = self._clamp_depth_pop(self._parse_float(self.depth_pop_dd.value, DEFAULTS["Depth Pop"]))
         dynamic_convergence_strength = self._parse_float(self.dynamic_convergence_strength_dd.value, DEFAULTS["Dynamic Convergence Strength"])
         accelerator_values, recompile_values = self._platform_accelerator_values()
-        precision_value = str(self.precision_dd.value or DEFAULTS["Precision"]).upper()
-        if precision_value not in PRECISION_SETTINGS:
-            precision_value = DEFAULTS["Precision"]
-        fp16_value = precision_value == "FP16"
+        precision_value = precision_selection_setting(
+            self.precision_dd.value or DEFAULTS["Precision"],
+            default=DEFAULTS["Precision"],
+        )
+        fp16_value = precision_value in {"FP16", PRECISION_AUTO_OPTION}
 
         stereo_preset = self._display_to_preset(self.stereo_preset_dd.value)
         preset_values = self._stereo_preset_gui_values(stereo_preset) or {}
@@ -703,12 +704,11 @@ class GUIConfigMixin:
         stream_fit_mode = self._display_to_display_fit(
             getattr(self, "stream_display_fit_dd", self.display_fit_dd).value
         )
-        precision_value = str(
+        precision_value = precision_selection_setting(
             getattr(getattr(self, "precision_dd", None), "value", "")
-            or cfg.get("Precision", DEFAULTS["Precision"])
-        ).upper()
-        if precision_value not in PRECISION_SETTINGS:
-            precision_value = DEFAULTS["Precision"]
+            or cfg.get("Precision", DEFAULTS["Precision"]),
+            default=DEFAULTS["Precision"],
+        )
         depth_model = getattr(self, "current_model_name", None) or cfg.get(
             "Depth Model", DEFAULTS["Depth Model"]
         )
@@ -725,7 +725,7 @@ class GUIConfigMixin:
             "Depth Model": depth_model,
             "Depth Resolution": depth_resolution,
             "Precision": precision_value,
-            "FP16": precision_value == "FP16",
+            "FP16": precision_value in {"FP16", PRECISION_AUTO_OPTION},
             "Computing Device": computing_device,
             "Show FPS": bool(self.showfps_cb.value),
             "Display Fit Mode": display_fit_mode,

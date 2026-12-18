@@ -25,8 +25,14 @@ from stereo_runtime.gpu_capabilities import (
     BACKEND_TENSORRT,
     detect_gpu_profile,
     precision_capabilities,
+    recommended_precision_capability,
 )
-from stereo_runtime.precision import QUANTIZED_PRECISIONS, precision_setting
+from stereo_runtime.precision import (
+    PRECISION_AUTO_OPTION,
+    QUANTIZED_PRECISIONS,
+    is_auto_precision,
+    precision_setting,
+)
 from streaming.stream_calibration import automatic_peak_bitrate_mbps
 from streaming.wasapi_audio import query_soundcard_loopback_devices
 from capture.media_browser import is_disc_directory
@@ -615,6 +621,15 @@ class GUIHandlerMixin:
             # The GPU Precision selector is CUDA/XPU-only; on MPS the dot must
             # hide with its dropdown instead of lingering as an orphan.
             self.precision_status_dot.visible = precision_visible
+        if hasattr(self, "precision_row"):
+            # The GPU Precision row (Auto + measured modes) stays visible in
+            # the default GUI for CUDA/ROCm/XPU devices, mirroring the macOS
+            # Core ML Precision row; it hides when no GPU selector applies.
+            advanced = bool(
+                getattr(self, "advanced_stereo_cb", None)
+                and self.advanced_stereo_cb.value
+            )
+            self.precision_row.visible = precision_visible or advanced
         self.acceleration_label.visible = not (dml or other)
         is_windows_or_mac = OS_NAME in ("Windows", "Darwin")
         capture_tool_visible = (
@@ -645,15 +660,24 @@ class GUIHandlerMixin:
             self.update_openvino_visibility_based_on_model(current_model)
 
     def on_precision_change(self, e):
-        precision = str(self.precision_dd.value or "").upper()
+        raw = str(self.precision_dd.value or "").strip()
+        auto = is_auto_precision(raw)
+        precision = PRECISION_AUTO_OPTION if auto else raw.upper()
         config = getattr(self, "_config", None)
         if isinstance(config, dict):
             config["Precision"] = precision
-            config["FP16"] = precision == "FP16"
+            # Auto falls back to the FP16 production default on legacy
+            # runtimes that do not understand the Auto keyword.
+            config["FP16"] = precision in {"FP16", PRECISION_AUTO_OPTION}
         quantized_settings = {
             precision_setting(mode) for mode in QUANTIZED_PRECISIONS
         }
-        if precision in quantized_settings and devices_module.is_gpu_device_label(self.device_dd.value):
+        resolved_precision = (
+            str(getattr(self, "_precision_recommended_setting", "") or "").upper()
+            if auto
+            else precision
+        )
+        if resolved_precision in quantized_settings and devices_module.is_gpu_device_label(self.device_dd.value):
             active_cb = self.migraphx_cb if devices_module.is_rocm_device_label(self.device_dd.value) else self.tensorrt_cb
             if active_cb.visible and not active_cb.disabled:
                 active_cb.value = True
@@ -750,14 +774,30 @@ class GUIHandlerMixin:
             return
         profile, capabilities, error = result
         if error or capabilities is None:
-            options = ["FP16", "FP32"]
-            available = ["FP16 [Recommended]", "FP32 [Compatibility]"]
+            options = [PRECISION_AUTO_OPTION, "FP16", "FP32"]
+            available = [
+                f"{PRECISION_AUTO_OPTION} [Recommended -> FP16]",
+                "FP16 [Recommended]",
+                "FP32 [Compatibility]",
+            ]
             hidden = [f"capability probe failed: {error or 'unknown error'}"]
             self._gpu_compute_profile = None
             self._precision_capability_map = {}
+            self._precision_recommended_setting = "FP16"
         else:
-            options = [cap.setting for cap in capabilities if cap.available]
+            recommended = recommended_precision_capability(capabilities)
+            recommended_setting = (
+                recommended.setting if recommended is not None else "FP16"
+            )
+            options = [
+                PRECISION_AUTO_OPTION,
+                *[cap.setting for cap in capabilities if cap.available],
+            ]
+            if len(options) == 1:
+                options.append("FP16")
             available = [
+                f"{PRECISION_AUTO_OPTION} [Recommended -> {recommended_setting}]"
+            ] + [
                 f"{cap.setting} [{cap.classification}]"
                 for cap in capabilities
                 if cap.available
@@ -771,22 +811,33 @@ class GUIHandlerMixin:
             self._precision_capability_map = {
                 cap.setting: cap for cap in capabilities
             }
-        if not options:
-            options = ["FP16"]
-            available = ["FP16 [Recommended]"]
-        current = str(self.precision_dd.value or "").upper()
+            self._precision_recommended_setting = recommended_setting
+        raw_current = str(self.precision_dd.value or "").strip()
+        current = (
+            PRECISION_AUTO_OPTION if is_auto_precision(raw_current) else raw_current.upper()
+        )
         if current not in options:
-            current = "FP16" if "FP16" in options else "FP32"
+            if "FP16" in options:
+                current = "FP16"
+            elif "FP32" in options:
+                current = "FP32"
+            else:
+                current = options[0]
         tooltip_parts = []
         if profile is not None:
             tooltip_parts.append(
                 f"GPU: {profile.vendor.upper()} {profile.architecture} ({profile.arch_token})"
             )
             tooltip_parts.append(f"Backend: {self._precision_backend_for_device() or 'GPU'}")
+        tooltip_parts.append(
+            f"{PRECISION_AUTO_OPTION}: {getattr(self, '_precision_recommended_setting', 'FP16')} is the "
+            "recommended production precision for this GPU, model, runtime, and depth resolution."
+        )
         tooltip_parts.append("Available: " + ", ".join(available))
         tooltip_parts.append(
-            "Production policy: FP16 is the default; only modes that pass the measured "
-            "quality, finite/zero, GPU-only, and speed gates are listed."
+            "Production policy: Auto selects the recommended mode and FP16 is the safe "
+            "fallback; only modes that pass the measured quality, finite/zero, GPU-only, "
+            "and speed gates are listed."
         )
         if hidden:
             tooltip_parts.append("Hidden: " + " | ".join(hidden))
@@ -802,7 +853,43 @@ class GUIHandlerMixin:
         dot = getattr(self, "precision_status_dot", None)
         if dot is None:
             return
-        capability = self._precision_capability_map.get(current)
+        raw = str(current or "").strip()
+        if is_auto_precision(raw):
+            recommended_setting = str(
+                getattr(self, "_precision_recommended_setting", "") or "FP16"
+            ).upper()
+            capability = getattr(self, "_precision_capability_map", {}).get(
+                recommended_setting
+            )
+            runtime_detail = (
+                self._precision_speed_hint(capability)
+                + self._precision_accuracy_hint(capability)
+            )
+            classification = str(
+                getattr(capability, "classification", "Recommended") or "Recommended"
+            )
+            if classification == "Experimental":
+                dot.value = f"🟡 {PRECISION_AUTO_OPTION} → {recommended_setting}{runtime_detail}"
+            else:
+                dot.value = (
+                    f"🟢 {classification} · {PRECISION_AUTO_OPTION} → "
+                    f"{recommended_setting}{runtime_detail}"
+                )
+            dot.tooltip = (
+                f"{PRECISION_AUTO_OPTION} selects the recommended production precision "
+                f"for this GPU, model, runtime, and depth resolution: {recommended_setting}."
+            )
+            reason = str(getattr(capability, "reason", "") or "").strip()
+            if reason:
+                dot.tooltip = f"{dot.tooltip} {reason}"
+            elif recommended_setting == "FP16":
+                dot.tooltip = (
+                    f"{dot.tooltip} FP16 is the safe fallback when no measured "
+                    "quantized mode is recommended."
+                )
+            return
+        current = raw.upper()
+        capability = getattr(self, "_precision_capability_map", {}).get(current)
         performance_hint = self._precision_speed_hint(capability)
         accuracy_hint = self._precision_accuracy_hint(capability)
         runtime_detail = performance_hint + accuracy_hint
@@ -2703,6 +2790,10 @@ class GUIHandlerMixin:
             )
             self.download_model_btn.tooltip = t["tooltip_download_model"]
         self.precision_label.value = t["Precision:"]
+        precision_tooltip = t.get("tooltip_precision")
+        if precision_tooltip:
+            self.precision_label.tooltip = precision_tooltip
+            self.precision_dd.set_tooltip(precision_tooltip)
         self.depth_resolution_label.value = t["Depth Resolution:"]
         self.convergence_label.value = t["Convergence:"]
         self.dynamic_convergence_label.value = t["Dynamic Convergence:"]
@@ -3479,8 +3570,18 @@ class GUIHandlerMixin:
             )
             if row is not None
         } if OS_NAME == "Darwin" else set()
+        precision_row = getattr(self, "precision_row", None)
+        precision_visible = bool(
+            getattr(self, "precision_label", None) is not None
+            and getattr(self.precision_label, "visible", False)
+        )
         for row in getattr(self, "_advanced_stereo_rows", []):
-            row.visible = True if row in coreml_rows else visible
+            if any(row is coreml_row for coreml_row in coreml_rows):
+                row.visible = True
+            elif precision_row is not None and row is precision_row:
+                row.visible = visible or precision_visible
+            else:
+                row.visible = visible
 
     def on_depth_quick_change(self, value):
         quick = value if isinstance(value, str) else getattr(getattr(value, "control", None), "value", self.depth_quick_dd.value)

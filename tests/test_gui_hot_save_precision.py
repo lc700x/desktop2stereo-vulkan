@@ -106,6 +106,22 @@ def test_hot_save_keeps_live_model_precision_and_resolution(tmp_path, monkeypatc
         assert original.read_bytes() == original_bytes
 
 
+def test_hot_save_persists_auto_precision(tmp_path, monkeypatch):
+    isolated = tmp_path / "isolated.settings.yaml"
+    monkeypatch.setenv("D2S_SETTINGS_WRITE_PATH", str(isolated))
+    original = Path(BASE_DIR) / "settings.yaml"
+    original_bytes = original.read_bytes() if original.is_file() else None
+
+    host = _Host(model="Depth-Anything-V2-Small", precision="Auto", resolution="518")
+    host._save_stereo_hot_params()
+
+    saved = yaml.safe_load(isolated.read_text(encoding="utf-8"))
+    assert saved["Precision"] == "Auto"
+    assert saved["FP16"] is True
+    if original_bytes is not None:
+        assert original.read_bytes() == original_bytes
+
+
 def test_precision_change_updates_live_config_before_hot_save():
     class PrecisionHost:
         _update_precision_status_indicator = lambda self, _precision: None

@@ -4,6 +4,7 @@ import logging
 import os
 
 import flet as ft
+from stereo_runtime.precision import PRECISION_AUTO_OPTION
 from utils import DEFAULT_PORT, OS_NAME
 from utils.xr_headset_presets import xr_headset_options, xr_headset_to_display
 
@@ -431,17 +432,19 @@ class GUIBuilderMixin:
             ),
             style=_main_menu_action_style("secondary"),
         )
-        precision_tooltip = (
-            "Depth inference precision. Only modes that pass the production quality, validity, "
-            "GPU-only, and speed gates for the selected GPU, accelerator, model, and resolution "
-            "are listed. Slower or lower-accuracy modes are hidden; CPU fallback is disabled."
+        precision_tooltip = UI_MESSAGES[self.locale].get(
+            "tooltip_precision",
+            "Depth inference precision. Auto selects the recommended production precision "
+            "for the current GPU, model, runtime, and depth resolution (FP8 when measured, "
+            "otherwise FP16). Only modes that pass the production quality, validity, "
+            "GPU-only, and speed gates are listed; CPU fallback is disabled.",
         )
         self.precision_label = ft.Text(
             "Precision:", size=FONT_SIZE, tooltip=precision_tooltip
         )
         self.precision_dd = CompactDropdown(
-            options=["FP16", "FP32"],
-            value="FP16",
+            options=[PRECISION_AUTO_OPTION, "FP16", "FP32"],
+            value=PRECISION_AUTO_OPTION,
             width=S(130),
             on_select=self.on_precision_change,
             tooltip=precision_tooltip,
@@ -606,6 +609,7 @@ class GUIBuilderMixin:
             self.precision_label, self.precision_dd,
             ft.Container(width=S(8)), self.precision_status_dot,
         ], spacing=1)
+        self.precision_row = precision_row
 
         self.color_brightness_label = ft.Text("Color Brightness:", size=FONT_SIZE, width=S(130))
         self.color_brightness_dd = CompactDropdown(
@@ -744,12 +748,16 @@ class GUIBuilderMixin:
         self._advanced_stereo_rows.extend([self.row4a, self.row4b, self.row4c, self.row4d])
         # On Darwin the Core ML controls are the primary accelerator options:
         # the CoreML checkbox row and the Core ML Precision row stay visible in
-        # the default GUI (their widgets still gate on the CoreML state), while
-        # the remaining acceleration rows keep the Advanced Stereo gating.
-        # Windows/Linux keep the previous behavior unchanged.
+        # the default GUI (their widgets still gate on the CoreML state). The
+        # GPU Precision row (TensorRT/MIGraphX Auto + measured modes) stays
+        # visible whenever a CUDA/ROCm/XPU precision selector is available;
+        # its controls still hide on MPS/CPU/DirectML. Remaining acceleration
+        # rows keep the Advanced Stereo gating.
         coreml_rows_always_visible = OS_NAME == "Darwin"
         for row in self._advanced_stereo_rows:
             if coreml_rows_always_visible and row in (self.row4b, self.row4c):
+                row.visible = True
+            elif row is precision_row:
                 row.visible = True
             else:
                 row.visible = self.advanced_stereo_cb.value
