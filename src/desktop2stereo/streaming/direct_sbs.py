@@ -2355,6 +2355,9 @@ class FfmpegDirectSbsOutput:
                     str(self.fps),
                     "-realtime",
                     "true",
+                    # HEVC MP4 metadata: without hvc1 QuickTime, Safari, and
+                    # iOS clients refuse the stream.
+                    *(["-tag:v", "hvc1"] if self.use_hevc else []),
                 ]
             )
         elif self.video_encoder in {

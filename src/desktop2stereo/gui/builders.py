@@ -4,6 +4,7 @@ import logging
 import os
 
 import flet as ft
+from stereo_runtime.precision import PRECISION_AUTO_OPTION
 from utils import DEFAULT_PORT, OS_NAME
 from utils.xr_headset_presets import xr_headset_options, xr_headset_to_display
 
@@ -15,6 +16,7 @@ from .capture_sources import (
     list_monitors,
 )
 from .config import (
+    COREML_PRECISION_OPTIONS,
     DEFAULT_FAMILIES,
     DEFAULT_MODEL_LIST,
     DEFAULTS,
@@ -430,17 +432,19 @@ class GUIBuilderMixin:
             ),
             style=_main_menu_action_style("secondary"),
         )
-        precision_tooltip = (
-            "Depth inference precision. Only modes that pass the production quality, validity, "
-            "GPU-only, and speed gates for the selected GPU, accelerator, model, and resolution "
-            "are listed. Slower or lower-accuracy modes are hidden; CPU fallback is disabled."
+        precision_tooltip = UI_MESSAGES[self.locale].get(
+            "tooltip_precision",
+            "Depth inference precision. Auto selects the recommended production precision "
+            "for the current GPU, model, runtime, and depth resolution (FP8 when measured, "
+            "otherwise FP16). Only modes that pass the production quality, validity, "
+            "GPU-only, and speed gates are listed; CPU fallback is disabled.",
         )
         self.precision_label = ft.Text(
             "Precision:", size=FONT_SIZE, tooltip=precision_tooltip
         )
         self.precision_dd = CompactDropdown(
-            options=["FP16", "FP32"],
-            value="FP16",
+            options=[PRECISION_AUTO_OPTION, "FP16", "FP32"],
+            value=PRECISION_AUTO_OPTION,
             width=S(130),
             on_select=self.on_precision_change,
             tooltip=precision_tooltip,
@@ -605,6 +609,7 @@ class GUIBuilderMixin:
             self.precision_label, self.precision_dd,
             ft.Container(width=S(8)), self.precision_status_dot,
         ], spacing=1)
+        self.precision_row = precision_row
 
         self.color_brightness_label = ft.Text("Color Brightness:", size=FONT_SIZE, width=S(130))
         self.color_brightness_dd = CompactDropdown(
@@ -710,13 +715,52 @@ class GUIBuilderMixin:
         accel_row1 = ft.Row([self.torch_compile_cb, self.tensorrt_cb, self.recompile_trt_cb], spacing=ACTION_GAP)
         accel_row2 = ft.Row([self.coreml_cb, self.recompile_coreml_cb, self.openvino_cb, self.recompile_openvino_cb], spacing=ACTION_GAP)
         accel_row4 = ft.Row([self.migraphx_cb, self.recompile_migraphx_cb], spacing=ACTION_GAP)
+        coreml_precision_tooltip = (
+            "Core ML depth precision, mirroring the GPU Precision concept. Auto follows the "
+            "default quality-gated candidate order; FP32 keeps the native float model; INT8 "
+            "and INT8 Weights run the measured quality gates when the model recompiles on "
+            "the next start."
+        )
+        self.coreml_precision_label = ft.Text(
+            UI_MESSAGES[self.locale]["Core ML Precision:"], size=FONT_SIZE, width=S(130),
+            tooltip=coreml_precision_tooltip,
+        )
+        self.coreml_precision_dd = CompactDropdown(
+            options=COREML_PRECISION_OPTIONS,
+            value="Auto",
+            width=S(130),
+            on_select=self.on_coreml_precision_change,
+            tooltip=coreml_precision_tooltip,
+        )
+        self.coreml_precision_status_dot = ft.Text(
+            "🟢 Recommended",
+            size=FONT_SIZE,
+            tooltip="Precision status: green = available, yellow = testing/experimental, red = disabled.",
+        )
         self._accel_spacer = ft.Container(width=0)
         self.row4a = ft.Row([self.acceleration_label, accel_row1], spacing=1)
         self.row4b = ft.Row([self._accel_spacer, accel_row2], spacing=1)
+        self.row4c = ft.Row([
+            self.coreml_precision_label, self.coreml_precision_dd,
+            ft.Container(width=S(8)), self.coreml_precision_status_dot,
+        ], spacing=1)
         self.row4d = ft.Row([self._accel_spacer, accel_row4], spacing=1)
-        self._advanced_stereo_rows.extend([self.row4a, self.row4b, self.row4d])
+        self._advanced_stereo_rows.extend([self.row4a, self.row4b, self.row4c, self.row4d])
+        # On Darwin the Core ML controls are the primary accelerator options:
+        # the CoreML checkbox row and the Core ML Precision row stay visible in
+        # the default GUI (their widgets still gate on the CoreML state). The
+        # GPU Precision row (TensorRT/MIGraphX Auto + measured modes) stays
+        # visible whenever a CUDA/ROCm/XPU precision selector is available;
+        # its controls still hide on MPS/CPU/DirectML. Remaining acceleration
+        # rows keep the Advanced Stereo gating.
+        coreml_rows_always_visible = OS_NAME == "Darwin"
         for row in self._advanced_stereo_rows:
-            row.visible = self.advanced_stereo_cb.value
+            if coreml_rows_always_visible and row in (self.row4b, self.row4c):
+                row.visible = True
+            elif row is precision_row:
+                row.visible = True
+            else:
+                row.visible = self.advanced_stereo_cb.value
 
         # Row 6: Computing device
         self.computing_device_label = ft.Text("Computing Device:", size=FONT_SIZE, width=S(130))
@@ -1302,7 +1346,7 @@ class GUIBuilderMixin:
         depth_group = ft.Container(
             ft.Column([self._depth_stereo_group_heading, row0, row1, stereo_row0, hole_fill_row, advanced_stereo_row,
                        convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3,
-                       stereo_row3b, stereo_row3c, stereo_row4, precision_row, self.row4a, self.row4b, self.row4d], spacing=ROW_GAP),
+                       stereo_row3b, stereo_row3c, stereo_row4, precision_row, self.row4a, self.row4b, self.row4c, self.row4d], spacing=ROW_GAP),
             border=ft.Border(ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE),
                              ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE)),
             border_radius=6, padding=ft.Padding(PANEL_PADDING_X, PANEL_PADDING_Y, PANEL_PADDING_X, PANEL_PADDING_Y))

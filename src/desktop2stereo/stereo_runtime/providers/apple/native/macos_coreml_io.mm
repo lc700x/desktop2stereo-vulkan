@@ -3195,8 +3195,14 @@ static int32_t d2s_coreml_io_pack_internal(
             }
         }
         if (metal_destination == NULL) {
-            d2s_set_error(ctx, @"GPU-only output requires a Metal-compatible destination buffer");
-            return D2S_COREML_OUTPUT_BACKING;
+            // Keep the established mapped-memory handoff as a safe fallback
+            // when the sink cannot consume a Metal buffer (the FFmpeg/MJPEG
+            // stream sinks encode host RGB through VideoToolbox/libx264).
+            double copy_started = d2s_now_ms();
+            memcpy(destination, destination_buffer.contents, output_bytes);
+            if (result != NULL) {
+                result->host_handoff_copy_ms = d2s_now_ms() - copy_started;
+            }
         }
         return D2S_COREML_OK;
     }

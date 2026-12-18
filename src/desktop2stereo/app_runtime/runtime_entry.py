@@ -1775,12 +1775,23 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                 )
             callbacks.set_stream_output(network_output)
             network_output.start()
+            # On Darwin the FFmpeg/MJPEG sinks encode host RGB through
+            # VideoToolbox/libx264; they have no native GPU-frame submission
+            # path, so gpu_required must not gate the host pack + submit path
+            # for them (it made the consumer abort with "this stream sink
+            # cannot encode the native GPU frame" on the first frame).
+            consumer_gpu_required = bool(context.capture_config.gpu_required)
+            if platform.system() == "Darwin" and not callable(
+                getattr(network_output, "submit_runtime_result", None)
+            ):
+                consumer_gpu_required = False
+                network_output.gpu_required = False
             output_consumer = DirectSbsOutputConsumer(
                 runtime_q=presentation_q,
                 shutdown_event=shutdown_event,
                 output=network_output,
                 target_size=stream_target_size,
-                gpu_required=bool(context.capture_config.gpu_required),
+                gpu_required=consumer_gpu_required,
                 source_stat_inc=callbacks.source_stat_inc,
                 show_fps_provider=callbacks.show_fps,
                 on_sbs_fps=(
@@ -2119,13 +2130,34 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             else time.monotonic() + max(0.0, max_seconds)
         )
 
-        def _wait_until_shutdown():
+        def _wait_until_shutdown(*, pump_main_runloop: bool = False):
+            runloop_pump = None
+            if pump_main_runloop and platform.system() == "Darwin":
+                try:
+                    import ctypes
+                    import ctypes.util
+
+                    _cf = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+                    _cf.CFRunLoopRunInMode.argtypes = [
+                        ctypes.c_void_p,
+                        ctypes.c_double,
+                        ctypes.c_bool,
+                    ]
+                    _cf.CFRunLoopRunInMode.restype = ctypes.c_int
+                    _cf_runinmode = _cf.CFRunLoopRunInMode
+                    _default_mode = ctypes.c_void_p.in_dll(_cf, "kCFRunLoopDefaultMode")
+                    runloop_pump = (_cf_runinmode, _default_mode)
+                except Exception:
+                    runloop_pump = None
             while not shutdown_event.is_set():
                 if deadline is not None and time.monotonic() >= deadline:
                     # Also unblock a viewer that owns the main thread.
                     shutdown_event.set()
                     break
-                time.sleep(0.05)
+                if runloop_pump is not None:
+                    runloop_pump[0](runloop_pump[1], 0.05, False)
+                else:
+                    time.sleep(0.05)
 
         if main_thread_job is not None:
             threading.Thread(
@@ -2135,7 +2167,7 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             ).start()
             main_thread_job()
         else:
-            _wait_until_shutdown()
+            _wait_until_shutdown(pump_main_runloop=True)
     except KeyboardInterrupt:
         pass
     finally:

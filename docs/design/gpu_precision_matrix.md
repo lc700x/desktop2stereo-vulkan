@@ -24,8 +24,10 @@ artifact, and runtime probe all support them. FP4-family modes are native-backen
 - Modes are presented in expected speed order: `INT4`, `NVFP4`, `INT8`, `FP8`, `FP16`,
   then `FP32`. The measured benchmark report is authoritative when a runtime does
   not achieve that order.
-- FP16 is the default and is the preferred fallback; FP32 is retained only as a diagnostic
-  mode and is never selected implicitly for GPU inference.
+- Auto is the GUI default for NVIDIA TensorRT and AMD MIGraphX and resolves to the first
+  available mode classified Recommended in speed order (FP8 when validated, otherwise FP16).
+  FP16 remains the explicit default and is the preferred fallback; FP32 is retained only as
+  a diagnostic mode and is never selected implicitly for GPU inference.
 - Unsupported modes are hidden, and an unsupported saved mode falls back to GPU FP16.
 - Measured model/GPU profiles are bundled with the runtime; a quantized mode is exposed only after
   passing finite/zero/quality gates and measuring faster than its FP16 baseline.

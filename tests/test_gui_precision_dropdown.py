@@ -10,15 +10,16 @@ from gui.config_mgr import GUIConfigMixin
 from gui.handlers import GUIHandlerMixin
 
 
-def test_precision_defaults_to_fp16():
-    assert DEFAULTS["Precision"] == "FP16"
+def test_precision_defaults_to_auto():
+    assert DEFAULTS["Precision"] == "Auto"
     assert DEFAULTS["FP16"] is True
 
 
 def test_gui_builder_uses_precision_dropdown_instead_of_fp16_checkbox():
     source = inspect.getsource(GUIBuilderMixin.build_ui)
 
-    assert 'options=["FP16", "FP32"]' in source
+    assert 'options=[PRECISION_AUTO_OPTION, "FP16", "FP32"]' in source
+    assert "value=PRECISION_AUTO_OPTION" in source
     assert "self.precision_dd" in source
     assert "on_select=self.on_precision_change" in source
     assert "self.fp16_cb" not in source
@@ -71,6 +72,8 @@ def test_quantized_precision_prefers_platform_accelerator():
     assert "devices_module.is_rocm_device_label(self.device_dd.value)" in source
     assert "self._update_precision_status_indicator(precision)" in source
     assert "_safe_update(self.precision_status_dot)" in source
+    assert 'config["Precision"] = precision' in source
+    assert 'config["FP16"] = precision in {"FP16", PRECISION_AUTO_OPTION}' in source
 
 
 def test_precision_menu_is_capability_driven():

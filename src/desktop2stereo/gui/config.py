@@ -207,7 +207,7 @@ DEFAULTS = {
     "Vulkan Projection RCAS Sharpness": 0.5,
     "Vulkan Projection Screen Oversample": 1.5,
     "Display Mode": "Half-SBS",
-    "Precision": "FP16",
+    "Precision": "Auto",
     "FP16": True,
     "torch.compile": False,
     "TensorRT": False,
@@ -216,6 +216,7 @@ DEFAULTS = {
     "Recompile TensorRT": False,
     "CoreML": default_coreml_enabled(),
     "Recompile CoreML": False,
+    "Core ML Precision": "Auto",
     "MIGraphX": False,
     "Recompile MIGraphX": False,
     "Recompile OpenVINO": False,
@@ -270,6 +271,25 @@ DEFAULTS = {
     "Stereo Output": None,
     "Stereo Output Identity": None,
     "Show Log Panel": True,
+}
+
+
+# Shared vocabulary for the Core ML Precision dropdown, kept consistent with
+# the GPU "Precision" dropdown (Auto / FP32 / INT8) and its status dot.
+COREML_PRECISION_OPTIONS = ["Auto", "FP32", "INT8", "INT8 Weights"]
+COREML_PRECISION_TO_SETTING = {
+    "Auto": "auto",
+    "FP32": "fp32",
+    "INT8": "int8",
+    "INT8 Weights": "int8-weights",
+}
+COREML_SETTING_TO_DISPLAY = {
+    "auto": "Auto",
+    "fp32": "FP32",
+    "off": "FP32",
+    "w8a8": "INT8",
+    "int8": "INT8",
+    "int8-weights": "INT8 Weights",
 }
 
 

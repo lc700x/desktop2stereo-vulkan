@@ -548,11 +548,18 @@ def test_cursor_texture_overlay_is_not_created_for_standard_capture_modes(
 
 
 def test_cursor_texture_overlay_uploads_snapshot_and_maps_both_eyes(monkeypatch) -> None:
-    viewer = VulkanLocalViewer(VulkanLocalViewerConfig(display_mode="Half-SBS"))
+    # capture_mode="" bypasses the Darwin cursor-passthrough early return so
+    # the overlay mapping logic itself is exercised on every platform.
+    viewer = VulkanLocalViewer(VulkanLocalViewerConfig(display_mode="Half-SBS", capture_mode=""))
     uploaded = []
     viewer._win32_hwnd = 123
     viewer.window = object()
     viewer.glfw = SimpleNamespace(get_win32_window=lambda _window: 456)
+    if sys.platform == "darwin":
+        # The darwin path resolves the overlay owner via _cocoa_window_object
+        # (an NSWindow object); stub it so the forwarding assertion below is
+        # identical on every platform.
+        viewer._cocoa_window_object = lambda: 123
     viewer._cursor_texture_overlay = SimpleNamespace(
         available=True,
         set_rgba=lambda rgba, size: uploaded.append((rgba, size)),
@@ -608,8 +615,12 @@ def test_cursor_texture_overlay_uploads_snapshot_and_maps_both_eyes(monkeypatch)
 
 def test_cursor_overlay_failure_restores_system_cursor(monkeypatch) -> None:
     calls = []
+    # capture_mode="" bypasses the Darwin cursor-passthrough early return so
+    # the restore-on-overlay-failure logic is exercised on every platform.
     viewer = VulkanLocalViewer(
-        VulkanLocalViewerConfig(cursor_passthrough=True, hide_cursor_overlay=True)
+        VulkanLocalViewerConfig(
+            cursor_passthrough=True, hide_cursor_overlay=True, capture_mode=""
+        )
     )
     viewer.window = object()
     viewer._cursor_texture_overlay = SimpleNamespace(available=False)

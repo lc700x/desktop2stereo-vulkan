@@ -14,6 +14,20 @@ Desktop2Stereo的Python Vulkan迁移项目。项目保持原工程的`src/`目�
 
 仓库已完成第一批复制迁移和目标目录初始化。Capture、Inference、Stereo、GUI、资产及平台无关OpenXR代码已迁入。Phase 1已实现Python Vulkan Device/Queue/同步基础层，以及基于`XR_KHR_vulkan_enable2`的OpenXR Vulkan Session、双眼交换链和纯色Projection Layer；已在Virtual Desktop OpenXR Runtime和RTX 3090上完成300帧头显实测，双眼稳定显示。Filament Vulkan Render Target Bridge的C ABI、Vulkan Platform和Python ctypes封装已实现，正在进行SDK CI编译与运行时联调。
 
+## 推理精度矩阵
+
+默认精度为 `Auto`。GUI 的 `Precision` 菜单只在当前 GPU、架构、加速后端、模型、运行时版本和深度分辨率同时通过生产门控时列出量化模式；`Auto` 选择速度顺序中最快且分类为 `Recommended` 的实测通过模式，没有实测记录或探测失败时安全回退到 `FP16`。完整策略见 [GPU 精度生产策略](docs/gpu-precision-production-policy.md)，实测数据来自 `src/desktop2stereo/stereo_runtime/gpu_precision_validation.json`。
+
+| 平台 | 加速后端 | 模型 / 条件 | Auto 实际精度 | 菜单可选精度 |
+|---|---|---|---|---|
+| Windows / Linux NVIDIA（RTX 5070 Ti, `sm_120`, TensorRT 10.14.1.48.post1） | TensorRT | `depth-anything-large`（长边 518，FP8 实测 1.21x FP16） | `FP8` | `Auto`, `FP8`, `FP16`, `FP32` |
+| Windows / Linux NVIDIA（同上） | TensorRT | `Metric-Video-Depth-Anything-Large`（长边 518，FP8 实测 1.13x FP16） | `FP8` | `Auto`, `FP8`, `FP16`, `FP32` |
+| Windows / Linux NVIDIA | TensorRT | 其他模型、其他分辨率或未通过指纹/质量/速度门控的 GPU | `FP16` | `Auto`, `FP16`, `FP32` |
+| Windows / Linux AMD（RX 9060 XT, `gfx1200`, MIGraphX 0.1.2） | MIGraphX | 所有模型（目前没有通过生产门控的量化实测记录） | `FP16` | `Auto`, `FP16`, `FP32` |
+| macOS Apple Silicon | Core ML | 所有 Core ML 模型（按模型编译时执行质量/速度门控） | Auto 按质量门控顺序尝试量化，失败回退浮点 | `Auto`, `FP32`, `INT8`, `INT8 Weights` |
+
+CPU 回退在 GPU 深度推理中禁用；Intel XPU 使用 OpenVINO 路径，不使用上述 NVIDIA/AMD GPU 精度矩阵。
+
 ## 启动
 
 ```powershell

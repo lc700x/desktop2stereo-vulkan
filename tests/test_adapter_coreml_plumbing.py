@@ -22,6 +22,52 @@ def test_settings_map_coreml_flags() -> None:
     assert config.recompile_coreml is True
 
 
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
+        ("Auto", "auto"),
+        ("FP32", "fp32"),
+        ("INT8", "int8"),
+        ("INT8 Weights", "int8-weights"),
+        ("W8A8", "w8a8"),
+        ("Off", "off"),
+    ],
+)
+def test_settings_map_coreml_precision_modes(setting: str, expected: str) -> None:
+    config = runtime_config_from_d2s_settings(
+        {
+            "CoreML": True,
+            "Core ML Precision": setting,
+            "Depth Model": "xingyang1/Distill-Any-Depth-Small-hf",
+        },
+        cache_dir="/tmp/d2s-models",
+        device="mps",
+    )
+    assert config.coreml_quantization == expected
+
+
+def test_settings_fall_back_to_legacy_quantization_key() -> None:
+    config = runtime_config_from_d2s_settings(
+        {
+            "CoreML": True,
+            "Core ML Quantization": "Int8 Weights",
+            "Depth Model": "xingyang1/Distill-Any-Depth-Small-hf",
+        },
+        cache_dir="/tmp/d2s-models",
+        device="mps",
+    )
+    assert config.coreml_quantization == "int8-weights"
+
+
+def test_settings_default_coreml_precision_is_auto() -> None:
+    config = runtime_config_from_d2s_settings(
+        {"CoreML": True, "Depth Model": "xingyang1/Distill-Any-Depth-Small-hf"},
+        cache_dir="/tmp/d2s-models",
+        device="mps",
+    )
+    assert config.coreml_quantization == "auto"
+
+
 def test_settings_default_coreml_flags_off() -> None:
     config = runtime_config_from_d2s_settings(
         {"Depth Model": "xingyang1/Distill-Any-Depth-Small-hf"},
@@ -151,6 +197,19 @@ def test_runtime_config_forwards_to_depth_provider_config() -> None:
     dpc = depth_provider_config_from_runtime(config)
     assert dpc.use_coreml is True
     assert dpc.recompile_coreml is False
+    assert dpc.coreml_quantization == "auto"
+
+
+def test_runtime_config_forwards_quantization_mode_to_depth_provider_config() -> None:
+    config = StereoRuntimeConfig(
+        model_id="xingyang1/Distill-Any-Depth-Small-hf",
+        cache_dir="/tmp/d2s-models",
+        device="mps",
+        use_coreml=True,
+        coreml_quantization="w8a8",
+    )
+    dpc = depth_provider_config_from_runtime(config)
+    assert dpc.coreml_quantization == "w8a8"
 
 
 def test_cuda_graph_uses_two_inference_slots_without_changing_depth_config() -> None:

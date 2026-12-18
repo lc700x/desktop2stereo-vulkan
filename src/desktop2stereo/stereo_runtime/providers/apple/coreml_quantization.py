@@ -33,6 +33,47 @@ _VALID_QUANTIZATION_PROFILES = {
     "pal4-uniform-group32",
 }
 
+# User-facing precision modes (settings "Core ML Precision" / provider
+# ``coreml_quantization`` argument), mirroring the NVIDIA FP16 precision
+# concept. ``auto`` keeps the environment/default candidate order, ``fp32``
+# (and the legacy ``off``) skips quantization entirely (native float compile),
+# ``int8`` selects calibrated INT8 activation quantization, and
+# ``int8-weights`` selects weight-only INT8.
+_COREML_QUANT_MODE_PROFILES = {
+    "w8a8": ("int8-w8a8", "int8-w8a8-full"),
+    # "int8" prefers W8A8 and falls back to weight-only INT8: the coremltools
+    # W8A8 op-fusion pass currently raises fp16/fp32 dtype errors for the
+    # DepthPro2 family, and weight-only INT8 is the variant that can actually
+    # build and pass the quality gates on those models.
+    "int8": ("int8-w8a8", "int8-w8a8-full", "int8-linear-per-channel"),
+    "int8-weights": ("int8-linear-per-channel",),
+}
+
+
+def quantization_profiles_for_mode(mode: str | None) -> tuple[str, ...] | None:
+    """Map a precision mode to an explicit candidate profile list.
+
+    Returns ``None`` for ``auto`` (caller keeps the environment/default
+    candidate order), an empty tuple for ``fp32``/``off`` (caller skips
+    quantization), or the explicit profile tuple for a named mode. Unknown
+    modes raise ``ValueError`` so misconfiguration surfaces instead of
+    silently falling back to float.
+    """
+    value = "-".join(
+        str(mode if mode is not None else "auto").strip().casefold().split()
+    )
+    if value in {"", "auto", "default"}:
+        return None
+    if value in _DISABLED_VALUES or value == "fp32":
+        return ()
+    profiles = _COREML_QUANT_MODE_PROFILES.get(value)
+    if profiles is None:
+        raise ValueError(
+            f"unsupported Core ML precision mode {mode!r}; "
+            "use auto, fp32, int8, int8-weights, or off"
+        )
+    return profiles
+
 
 @dataclass(frozen=True)
 class CoreMLQuantizationMetrics:
@@ -981,6 +1022,19 @@ def select_quantized_coreml_model(
                 )
             )
             fps = 1000.0 / max(candidate_ms, 1e-9)
+            # The absolute FPS floor only applies when the float reference
+            # itself meets it. A slower reference (e.g. DepthPro2-B/L at 512
+            # on entry Apple Silicon) must not disqualify a candidate that
+            # stays within the production latency budget: quality_pass above
+            # already caps the candidate at max_latency_ratio of the float
+            # reference, so the effective floor is the reference divided by
+            # the same budget — "no FPS degradation" is the enabling
+            # criterion, matching the GPU precision policy.
+            effective_target_fps = (
+                min(target_fps, 1000.0 / max(reference_ms, 1e-9) / max_latency_ratio)
+                if reference_ms > 0
+                else target_fps
+            )
             metrics = CoreMLQuantizationMetrics(
                 profile=profile,
                 package_path=str(package_path),
@@ -997,7 +1051,7 @@ def select_quantized_coreml_model(
                 nonzero_ratio=nonzero_ratio,
                 dynamic_range=dynamic_range,
                 quality_pass=quality_pass,
-                target_pass=quality_pass and fps >= target_fps,
+                target_pass=quality_pass and fps >= effective_target_fps,
                 temporal_history_weight=temporal_history_weight,
                 temporal_change_threshold=temporal_change_threshold,
                 activation_quantize_ops=activation_quantize_ops,
@@ -1097,6 +1151,7 @@ __all__ = [
     "load_coreml_model",
     "load_quantization_report",
     "quantized_output_root",
+    "quantization_profiles_for_mode",
     "select_quantized_coreml_model",
     "validate_depth_output",
 ]

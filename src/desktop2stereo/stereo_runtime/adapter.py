@@ -7,7 +7,13 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from .model_artifacts import artifact_paths_for_model
 from .model_registry import ModelRegistry
-from .precision import PrecisionMode, QUANTIZED_PRECISIONS, precision_from_settings
+from .precision import (
+    DEFAULT_PRECISION,
+    PrecisionMode,
+    QUANTIZED_PRECISIONS,
+    is_auto_precision,
+    precision_from_settings,
+)
 
 if TYPE_CHECKING:
     from .depth_provider import DepthProviderConfig
@@ -55,6 +61,7 @@ class StereoRuntimeConfig:
     profile_sync: bool = False
     use_coreml: bool = False
     recompile_coreml: bool = False
+    coreml_quantization: str = "auto"
     use_torch_compile: bool = False
     parallel_inference: bool = False
     parallel_inference_workers: int = 1
@@ -318,12 +325,38 @@ def runtime_config_from_d2s_settings(
     else:
         depth_backend = "auto"
 
-    precision = precision_from_settings(settings)
+    export_height, export_width = _depth_export_size_from_settings(settings)
+    model_name_text = str(model_name)
+    depth_resolution = int(
+        min(export_height, export_width)
+        if "zipdepth" in model_name_text.lower()
+        else export_width
+    )
+    auto_precision = is_auto_precision(settings.get("Precision"))
+    precision = (
+        DEFAULT_PRECISION
+        if auto_precision
+        else precision_from_settings(settings)
+    )
     # MIGraphX historically ignored the FP16 checkbox and always built FP16.
     # Preserve that behavior only for settings that predate the new explicit
     # Precision key; a user-selected FP32/FP8/INT8 value remains authoritative.
     if "Precision" not in settings and depth_backend == "migraphx_rocm":
         precision = "fp16"
+    if auto_precision and depth_backend in {"tensorrt_native", "migraphx_rocm"}:
+        # Resolve Auto through the same measured capability gates as the GUI:
+        # the recommended production mode (FP8 when validated, FP16 otherwise).
+        from .gpu_capabilities import resolve_auto_precision
+
+        precision = resolve_auto_precision(
+            device=device,
+            backend=depth_backend,
+            model_name=model_name_text,
+            long_edge=depth_resolution,
+            device_index=_optional_int_setting(
+                settings, "Computing Device", "computing_device"
+            ),
+        )
     if precision in QUANTIZED_PRECISIONS and depth_backend not in {"tensorrt_native", "migraphx_rocm"}:
         print(
             f"[DepthBackend] {precision.upper()} requires TensorRT or MIGraphX; falling back to FP16",
@@ -346,7 +379,6 @@ def runtime_config_from_d2s_settings(
     if not has_hole_fill_mode or hole_fill_mode == "balanced":
         hole_fill_radius = int(settings.get("Hole Fill Radius", hole_fill_radius))
         hole_fill_strength = float(settings.get("Hole Fill Strength", hole_fill_strength))
-    export_height, export_width = _depth_export_size_from_settings(settings)
     parallel_workers = _parallel_inference_workers(settings)
     temporal_strength = max(0.0, float(settings.get("Temporal Strength", 0.75)))
     temporal_enabled = (
@@ -463,6 +495,13 @@ def runtime_config_from_d2s_settings(
         profile_sync=_to_bool(settings.get("Depth Profile Sync", settings.get("Profile Sync", False))),
         use_coreml=_to_bool(settings.get("CoreML", False)),
         recompile_coreml=_to_bool(settings.get("Recompile CoreML", False)),
+        coreml_quantization=_normalize_coreml_quantization(
+            # "Core ML Quantization" is the legacy key from the first rollout.
+            settings.get(
+                "Core ML Precision",
+                settings.get("Core ML Quantization", "Auto"),
+            )
+        ),
         use_torch_compile=_to_bool(settings.get("torch.compile", False)),
         parallel_inference=parallel_workers > 1,
         parallel_inference_workers=parallel_workers,
@@ -783,6 +822,7 @@ def depth_provider_config_from_runtime(config: StereoRuntimeConfig) -> "DepthPro
         profile_sync=config.profile_sync,
         use_coreml=bool(getattr(config, "use_coreml", False)),
         recompile_coreml=bool(getattr(config, "recompile_coreml", False)),
+        coreml_quantization=str(getattr(config, "coreml_quantization", "auto") or "auto"),
         use_torch_compile=bool(getattr(config, "use_torch_compile", False)),
         execution_slot_count=execution_slot_count,
         depth_upsample=config.depth_upsample,
@@ -914,6 +954,14 @@ def _to_bool(value: Any) -> bool:
     if value is None:
         return False
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _normalize_coreml_quantization(value: Any) -> str:
+    """Canonicalize the "Core ML Precision" setting (auto/fp32/int8/int8-weights)."""
+    normalized = "-".join(
+        str(value if value is not None else "auto").strip().casefold().split()
+    )
+    return normalized
 
 
 def _parallel_inference_workers(settings: dict[str, Any]) -> int:

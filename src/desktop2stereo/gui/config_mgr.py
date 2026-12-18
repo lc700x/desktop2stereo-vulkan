@@ -3,9 +3,9 @@ import asyncio
 import os
 
 from stereo_runtime.precision import (
-    PRECISION_SETTINGS,
-    precision_from_settings,
-    precision_setting,
+    PRECISION_AUTO_OPTION,
+    precision_selection_from_settings,
+    precision_selection_setting,
 )
 from streaming.stream_calibration import automatic_peak_bitrate_mbps
 from utils import DEFAULT_PORT, OS_NAME
@@ -19,6 +19,8 @@ from .capture_sources import (
     monitor_resolution_tier,
 )
 from .config import (
+    COREML_PRECISION_TO_SETTING,
+    COREML_SETTING_TO_DISPLAY,
     DEFAULT_FAMILIES,
     DEFAULT_MODEL_LIST,
     DEFAULTS,
@@ -251,7 +253,7 @@ class GUIConfigMixin:
         self.advanced_stereo_cb.value = False
         self._sync_advanced_stereo_visibility()
         self._sync_device_advanced_visibility(cfg.get("Run Mode", DEFAULTS.get("Run Mode", "Local Viewer")))
-        self.precision_dd.value = precision_setting(precision_from_settings(cfg))
+        self.precision_dd.value = precision_selection_from_settings(cfg)
         self.showfps_cb.value = cfg.get("Show FPS", DEFAULTS["Show FPS"])
         self.display_fit_dd.options = self._display_fit_options()
         self.display_fit_dd.value = self._display_fit_to_display(
@@ -308,6 +310,12 @@ class GUIConfigMixin:
         if cml_val is not None:
             self.coreml_cb.value = cml_val
         self.recompile_coreml_cb.value = cfg.get("Recompile CoreML", DEFAULTS["Recompile CoreML"])
+        coreml_precision_setting = str(
+            cfg.get("Core ML Precision", DEFAULTS["Core ML Precision"])
+        ).strip().casefold()
+        self.coreml_precision_dd.value = COREML_SETTING_TO_DISPLAY.get(
+            coreml_precision_setting, "Auto"
+        )
         ov_val = cfg.get("OpenVINO")
         if ov_val is not None:
             self.openvino_cb.value = ov_val
@@ -315,6 +323,12 @@ class GUIConfigMixin:
         self.recompile_trt_cb.visible = self.tensorrt_cb.value and self.tensorrt_cb.visible
         self.recompile_migraphx_cb.visible = self.migraphx_cb.value and self.migraphx_cb.visible
         self.recompile_coreml_cb.visible = self.coreml_cb.value and self.coreml_cb.visible
+        coreml_precision_visible = self.coreml_cb.value and self.coreml_cb.visible
+        self.coreml_precision_dd.visible = coreml_precision_visible
+        self.coreml_precision_label.visible = coreml_precision_visible
+        self.coreml_precision_status_dot.visible = coreml_precision_visible
+        if hasattr(self, "_update_coreml_precision_status_indicator"):
+            self._update_coreml_precision_status_indicator(coreml_precision_setting)
         self.recompile_openvino_cb.visible = self.openvino_cb.value and self.openvino_cb.visible
         ct = cfg.get("Capture Tool", DEFAULTS["Capture Tool"])
         self.capture_tool_dd.value = ct if ct in self.capture_tool_dd.options else (self.capture_tool_dd.options[0] if self.capture_tool_dd.options else '')
@@ -414,10 +428,11 @@ class GUIConfigMixin:
         depth_pop = self._clamp_depth_pop(self._parse_float(self.depth_pop_dd.value, DEFAULTS["Depth Pop"]))
         dynamic_convergence_strength = self._parse_float(self.dynamic_convergence_strength_dd.value, DEFAULTS["Dynamic Convergence Strength"])
         accelerator_values, recompile_values = self._platform_accelerator_values()
-        precision_value = str(self.precision_dd.value or DEFAULTS["Precision"]).upper()
-        if precision_value not in PRECISION_SETTINGS:
-            precision_value = DEFAULTS["Precision"]
-        fp16_value = precision_value == "FP16"
+        precision_value = precision_selection_setting(
+            self.precision_dd.value or DEFAULTS["Precision"],
+            default=DEFAULTS["Precision"],
+        )
+        fp16_value = precision_value in {"FP16", PRECISION_AUTO_OPTION}
 
         stereo_preset = self._display_to_preset(self.stereo_preset_dd.value)
         preset_values = self._stereo_preset_gui_values(stereo_preset) or {}
@@ -565,6 +580,9 @@ class GUIConfigMixin:
             "Parallel Inference": parallel_workers > 1,
             "Parallel Inference Workers": parallel_workers,
             **recompile_values,
+            "Core ML Precision": COREML_PRECISION_TO_SETTING.get(
+                self.coreml_precision_dd.value, "auto"
+            ),
             "Capture Tool": self.capture_tool_dd.value,
             "Display Fit Mode": self._display_to_display_fit(self.display_fit_dd.value),
             "Stream Display Fit Mode": self._display_to_display_fit(
@@ -686,12 +704,11 @@ class GUIConfigMixin:
         stream_fit_mode = self._display_to_display_fit(
             getattr(self, "stream_display_fit_dd", self.display_fit_dd).value
         )
-        precision_value = str(
+        precision_value = precision_selection_setting(
             getattr(getattr(self, "precision_dd", None), "value", "")
-            or cfg.get("Precision", DEFAULTS["Precision"])
-        ).upper()
-        if precision_value not in PRECISION_SETTINGS:
-            precision_value = DEFAULTS["Precision"]
+            or cfg.get("Precision", DEFAULTS["Precision"]),
+            default=DEFAULTS["Precision"],
+        )
         depth_model = getattr(self, "current_model_name", None) or cfg.get(
             "Depth Model", DEFAULTS["Depth Model"]
         )
@@ -708,7 +725,7 @@ class GUIConfigMixin:
             "Depth Model": depth_model,
             "Depth Resolution": depth_resolution,
             "Precision": precision_value,
-            "FP16": precision_value == "FP16",
+            "FP16": precision_value in {"FP16", PRECISION_AUTO_OPTION},
             "Computing Device": computing_device,
             "Show FPS": bool(self.showfps_cb.value),
             "Display Fit Mode": display_fit_mode,
