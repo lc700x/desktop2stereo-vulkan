@@ -15,6 +15,7 @@ from .capture_sources import (
     list_monitors,
 )
 from .config import (
+    COREML_PRECISION_OPTIONS,
     DEFAULT_FAMILIES,
     DEFAULT_MODEL_LIST,
     DEFAULTS,
@@ -710,12 +711,35 @@ class GUIBuilderMixin:
         accel_row1 = ft.Row([self.torch_compile_cb, self.tensorrt_cb, self.recompile_trt_cb], spacing=ACTION_GAP)
         accel_row2 = ft.Row([self.coreml_cb, self.recompile_coreml_cb, self.openvino_cb, self.recompile_openvino_cb], spacing=ACTION_GAP)
         accel_row4 = ft.Row([self.migraphx_cb, self.recompile_migraphx_cb], spacing=ACTION_GAP)
-        self.coreml_precision_label = ft.Text(UI_MESSAGES[self.locale]["Core ML Precision:"], size=FONT_SIZE, width=S(130))
-        self.coreml_precision_dd = CompactDropdown(options=["Auto", "FP32", "INT8", "INT8 Weights"], value="Auto", min_width=S(130))
+        coreml_precision_tooltip = (
+            "Core ML depth precision, mirroring the GPU Precision concept. Auto follows the "
+            "default quality-gated candidate order; FP32 keeps the native float model; INT8 "
+            "and INT8 Weights run the measured quality gates when the model recompiles on "
+            "the next start."
+        )
+        self.coreml_precision_label = ft.Text(
+            UI_MESSAGES[self.locale]["Core ML Precision:"], size=FONT_SIZE, width=S(130),
+            tooltip=coreml_precision_tooltip,
+        )
+        self.coreml_precision_dd = CompactDropdown(
+            options=COREML_PRECISION_OPTIONS,
+            value="Auto",
+            width=S(130),
+            on_select=self.on_coreml_precision_change,
+            tooltip=coreml_precision_tooltip,
+        )
+        self.coreml_precision_status_dot = ft.Text(
+            "🟢 Recommended",
+            size=FONT_SIZE,
+            tooltip="Precision status: green = available, yellow = testing/experimental, red = disabled.",
+        )
         self._accel_spacer = ft.Container(width=0)
         self.row4a = ft.Row([self.acceleration_label, accel_row1], spacing=1)
         self.row4b = ft.Row([self._accel_spacer, accel_row2], spacing=1)
-        self.row4c = ft.Row([self.coreml_precision_label, self.coreml_precision_dd], spacing=1)
+        self.row4c = ft.Row([
+            self.coreml_precision_label, self.coreml_precision_dd,
+            ft.Container(width=S(8)), self.coreml_precision_status_dot,
+        ], spacing=1)
         self.row4d = ft.Row([self._accel_spacer, accel_row4], spacing=1)
         self._advanced_stereo_rows.extend([self.row4a, self.row4b, self.row4c, self.row4d])
         for row in self._advanced_stereo_rows:

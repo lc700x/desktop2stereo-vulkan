@@ -19,6 +19,8 @@ from .capture_sources import (
     monitor_resolution_tier,
 )
 from .config import (
+    COREML_PRECISION_TO_SETTING,
+    COREML_SETTING_TO_DISPLAY,
     DEFAULT_FAMILIES,
     DEFAULT_MODEL_LIST,
     DEFAULTS,
@@ -308,14 +310,12 @@ class GUIConfigMixin:
         if cml_val is not None:
             self.coreml_cb.value = cml_val
         self.recompile_coreml_cb.value = cfg.get("Recompile CoreML", DEFAULTS["Recompile CoreML"])
-        self.coreml_precision_dd.value = {
-            "auto": "Auto",
-            "fp32": "FP32",
-            "off": "FP32",
-            "w8a8": "INT8",
-            "int8": "INT8",
-            "int8-weights": "INT8 Weights",
-        }.get(str(cfg.get("Core ML Precision", DEFAULTS["Core ML Precision"])).casefold(), "Auto")
+        coreml_precision_setting = str(
+            cfg.get("Core ML Precision", DEFAULTS["Core ML Precision"])
+        ).strip().casefold()
+        self.coreml_precision_dd.value = COREML_SETTING_TO_DISPLAY.get(
+            coreml_precision_setting, "Auto"
+        )
         ov_val = cfg.get("OpenVINO")
         if ov_val is not None:
             self.openvino_cb.value = ov_val
@@ -326,6 +326,9 @@ class GUIConfigMixin:
         coreml_precision_visible = self.coreml_cb.value and self.coreml_cb.visible
         self.coreml_precision_dd.visible = coreml_precision_visible
         self.coreml_precision_label.visible = coreml_precision_visible
+        self.coreml_precision_status_dot.visible = coreml_precision_visible
+        if hasattr(self, "_update_coreml_precision_status_indicator"):
+            self._update_coreml_precision_status_indicator(coreml_precision_setting)
         self.recompile_openvino_cb.visible = self.openvino_cb.value and self.openvino_cb.visible
         ct = cfg.get("Capture Tool", DEFAULTS["Capture Tool"])
         self.capture_tool_dd.value = ct if ct in self.capture_tool_dd.options else (self.capture_tool_dd.options[0] if self.capture_tool_dd.options else '')
@@ -576,12 +579,9 @@ class GUIConfigMixin:
             "Parallel Inference": parallel_workers > 1,
             "Parallel Inference Workers": parallel_workers,
             **recompile_values,
-            "Core ML Precision": {
-                "Auto": "auto",
-                "FP32": "fp32",
-                "INT8": "int8",
-                "INT8 Weights": "int8-weights",
-            }.get(self.coreml_precision_dd.value, "auto"),
+            "Core ML Precision": COREML_PRECISION_TO_SETTING.get(
+                self.coreml_precision_dd.value, "auto"
+            ),
             "Capture Tool": self.capture_tool_dd.value,
             "Display Fit Mode": self._display_to_display_fit(self.display_fit_dd.value),
             "Stream Display Fit Mode": self._display_to_display_fit(

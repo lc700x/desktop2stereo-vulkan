@@ -274,6 +274,25 @@ DEFAULTS = {
 }
 
 
+# Shared vocabulary for the Core ML Precision dropdown, kept consistent with
+# the GPU "Precision" dropdown (Auto / FP32 / INT8) and its status dot.
+COREML_PRECISION_OPTIONS = ["Auto", "FP32", "INT8", "INT8 Weights"]
+COREML_PRECISION_TO_SETTING = {
+    "Auto": "auto",
+    "FP32": "fp32",
+    "INT8": "int8",
+    "INT8 Weights": "int8-weights",
+}
+COREML_SETTING_TO_DISPLAY = {
+    "auto": "Auto",
+    "fp32": "FP32",
+    "off": "FP32",
+    "w8a8": "INT8",
+    "int8": "INT8",
+    "int8-weights": "INT8 Weights",
+}
+
+
 def discover_environment_keys():
     """Return canonical environment keys saved to settings.yaml."""
     env_base = os.path.join(BASE_DIR, "xr_viewer", "environments")

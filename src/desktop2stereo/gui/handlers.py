@@ -38,6 +38,7 @@ from .capture_sources import (
     get_capture_tool_options, list_windows,
 )
 from .config import (
+    COREML_PRECISION_TO_SETTING,
     DEFAULTS, FAMILY_SIZE_TO_MODEL, FAMILY_TO_SIZES,
     environment_display_label, environment_key_from_label, save_gui_yaml as save_yaml,
     get_environment_model_options, load_environment_display_names,
@@ -868,6 +869,48 @@ class GUIHandlerMixin:
         self.recompile_trt_cb.visible = self.tensorrt_cb.value
         self._fit_window_to_content()
 
+    def on_coreml_precision_change(self, e):
+        display = str(self.coreml_precision_dd.value or "Auto")
+        setting = COREML_PRECISION_TO_SETTING.get(display, "auto")
+        config = getattr(self, "_config", None)
+        if isinstance(config, dict):
+            config["Core ML Precision"] = setting
+        self._update_coreml_precision_status_indicator(setting)
+        self._safe_update(
+            self.coreml_precision_dd,
+            self.coreml_precision_label,
+            self.coreml_precision_status_dot,
+        )
+
+    def _update_coreml_precision_status_indicator(self, setting):
+        """Mirror the GPU Precision status dot for the Core ML selector."""
+        dot = getattr(self, "coreml_precision_status_dot", None)
+        if dot is None:
+            return
+        setting = str(setting or "auto").strip().casefold()
+        coreml_cb = getattr(self, "coreml_cb", None)
+        coreml_enabled = bool(coreml_cb is not None and coreml_cb.value)
+        if not coreml_enabled:
+            dot.value = "🔴 Disabled"
+            dot.tooltip = "Core ML is disabled for this device or model."
+            return
+        if setting in {"int8", "int8-weights", "w8a8"}:
+            dot.value = "🟡 Experimental · Quality-gated"
+            dot.tooltip = (
+                "INT8 runs the measured quality, finite/zero, and speed gates when "
+                "the model recompiles on the next start; modes that fail the gates "
+                "fall back to FP32."
+            )
+        elif setting == "fp32":
+            dot.value = "🟢 Available · Baseline"
+            dot.tooltip = "FP32 keeps the native float Core ML model; no quantization gates run."
+        else:
+            dot.value = "🟢 Recommended · Quality-gated"
+            dot.tooltip = (
+                "Auto follows the default quality-gated candidate order for this "
+                "Apple Silicon Mac."
+            )
+
     def _on_coreml_toggle(self, e):
         if e is not None:
             self._config["CoreML"] = bool(self.coreml_cb.value)
@@ -875,6 +918,11 @@ class GUIHandlerMixin:
         coreml_precision_visible = self.coreml_cb.value
         self.coreml_precision_dd.visible = coreml_precision_visible
         self.coreml_precision_label.visible = coreml_precision_visible
+        self.coreml_precision_status_dot.visible = coreml_precision_visible
+        setting = COREML_PRECISION_TO_SETTING.get(
+            str(self.coreml_precision_dd.value or "Auto"), "auto"
+        )
+        self._update_coreml_precision_status_indicator(setting)
         self._fit_window_to_content()
 
     def _on_openvino_toggle(self, e):
@@ -1021,11 +1069,18 @@ class GUIHandlerMixin:
                 self.recompile_coreml_cb.visible = False
                 self.coreml_precision_dd.visible = False
                 self.coreml_precision_label.visible = False
+                self.coreml_precision_status_dot.visible = False
             else:
                 self.coreml_cb.disabled = False
                 coreml_precision_visible = bool(self.coreml_cb.value)
                 self.coreml_precision_dd.visible = coreml_precision_visible
                 self.coreml_precision_label.visible = coreml_precision_visible
+                self.coreml_precision_status_dot.visible = coreml_precision_visible
+                if coreml_precision_visible:
+                    setting = COREML_PRECISION_TO_SETTING.get(
+                        str(self.coreml_precision_dd.value or "Auto"), "auto"
+                    )
+                    self._update_coreml_precision_status_indicator(setting)
 
     def update_openvino_visibility_based_on_model(self, model_name):
         if not model_name:
