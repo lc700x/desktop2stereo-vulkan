@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from .model_artifacts import artifact_paths_for_model
 from .model_registry import ModelRegistry
+from .precision import PrecisionMode, QUANTIZED_PRECISIONS, precision_from_settings
 
 if TYPE_CHECKING:
     from .depth_provider import DepthProviderConfig
@@ -41,6 +42,8 @@ class StereoRuntimeConfig:
     depth_backend: DepthBackend = "auto"
     device: str = "cuda"
     onnx_dtype: OnnxDtypeMode = "auto"
+    precision: PrecisionMode = "fp16"
+    gpu_only: bool = True
     export_height: int = 294
     export_width: int = 518
     build_trt_engine: bool = False
@@ -106,7 +109,7 @@ class StereoRuntimeConfig:
     output_min_lod: float = 0.0
     output_max_lod: float = 0.35
     output_mip_lod_bias: float = -0.35
-    output_rcas_sharpness: float = 0.25
+    output_rcas_sharpness: float = 0.5
 
     @property
     def resolved_model_id(self) -> str:
@@ -131,14 +134,11 @@ class StereoRuntimeConfig:
 
     @property
     def trt_engine_path(self) -> Path:
-        paths = self._artifact_paths()
-        if self.onnx_dtype == "fp32":
-            return paths.trt_path_for_dtype("fp32")
-        return paths.trt_fp16_path
+        return self._artifact_paths().trt_path_for_precision(self.precision)
 
     @property
     def migraphx_graph_path(self) -> Path:
-        return self._artifact_paths().migraphx_fp16_path
+        return self._artifact_paths().migraphx_path_for_precision(self.precision)
 
     def _artifact_paths(self):
         return artifact_paths_for_model(
@@ -150,12 +150,18 @@ class StereoRuntimeConfig:
         )
 
     def artifact_paths(self) -> dict[str, str]:
+        paths = self._artifact_paths()
         return {
             "model_dir": str(self.model_path),
             "onnx_path": str(self.onnx_path),
             "fp32_onnx_path": str(self.fp32_onnx_path),
             "trt_engine_path": str(self.trt_engine_path),
             "migraphx_graph_path": str(self.migraphx_graph_path),
+            "trt_fp8_path": str(paths.trt_fp8_path),
+            "trt_int8_path": str(paths.trt_int8_path),
+            "migraphx_fp32_path": str(paths.migraphx_fp32_path),
+            "migraphx_fp8_path": str(paths.migraphx_fp8_path),
+            "migraphx_int8_path": str(paths.migraphx_int8_path),
         }
 
     def frame_contract(self) -> dict[str, str]:
@@ -313,11 +319,19 @@ def runtime_config_from_d2s_settings(
     else:
         depth_backend = "auto"
 
-    onnx_dtype: OnnxDtypeMode = (
-        "fp16"
-        if depth_backend == "migraphx_rocm" or _to_bool(settings.get("FP16", True))
-        else "fp32"
-    )
+    precision = precision_from_settings(settings)
+    # MIGraphX historically ignored the FP16 checkbox and always built FP16.
+    # Preserve that behavior only for settings that predate the new explicit
+    # Precision key; a user-selected FP32/FP8/INT8 value remains authoritative.
+    if "Precision" not in settings and depth_backend == "migraphx_rocm":
+        precision = "fp16"
+    if precision in QUANTIZED_PRECISIONS and depth_backend not in {"tensorrt_native", "migraphx_rocm"}:
+        print(
+            f"[DepthBackend] {precision.upper()} requires TensorRT or MIGraphX; falling back to FP16",
+            flush=True,
+        )
+        precision = "fp16"
+    onnx_dtype: OnnxDtypeMode = "fp16" if precision == "fp16" else "fp32"
     preset_value = settings.get("Stereo Preset", settings.get("Stereo Mode Preset"))
     mode_source = settings.get("Stereo Runtime Mode", settings.get("Run Mode"))
     if mode_source is None:
@@ -390,9 +404,14 @@ def runtime_config_from_d2s_settings(
         depth_backend=depth_backend,
         device=device,
         onnx_dtype=onnx_dtype,
-        build_trt_engine=bool(settings.get("TensorRT", False)),
+        precision=precision,
+        build_trt_engine=bool(settings.get("TensorRT", False)) or (
+            precision in QUANTIZED_PRECISIONS and depth_backend == "tensorrt_native"
+        ),
         force_rebuild_trt=bool(settings.get("Recompile TensorRT", False)),
-        build_migraphx_graph=bool(settings.get("MIGraphX", False)),
+        build_migraphx_graph=bool(settings.get("MIGraphX", False)) or (
+            precision in QUANTIZED_PRECISIONS and depth_backend == "migraphx_rocm"
+        ),
         force_rebuild_migraphx=bool(settings.get("Recompile MIGraphX", False)),
         use_cuda_graph=(
             _to_bool(cuda_graph_setting)
@@ -471,7 +490,7 @@ def runtime_config_from_d2s_settings(
         output_mip_lod_bias=max(-1.5, min(0.0, float(settings.get("Vulkan Projection MIP LOD Bias", -0.35)))),
         output_rcas_sharpness=max(
             0.0,
-            min(1.0, float(settings.get("Vulkan Projection RCAS Sharpness", 0.25))),
+            min(1.0, float(settings.get("Vulkan Projection RCAS Sharpness", 0.5))),
         ),
     )
 
@@ -496,13 +515,20 @@ def _output_quality_disabled(settings: dict[str, Any]) -> bool:
 
     A headset-tier upscale here can undo Quality Scale and make an 85% 4K
     source a 6528x3672 intermediate before the encoder shrinks it back to 4K.
+    Local Viewer presents to a desktop window/display whose final canvas is
+    independent of the configured XR headset, so the headset tier must not
+    pre-scale (or pre-downsample) its SBS frames either.
     """
     try:
         from utils.run_mode import normalize_run_mode
     except Exception:
         return False
     return normalize_run_mode(str(settings.get("Run Mode", "") or "")) in {
-        "OpenXR Link", "Moonlight Streamer", "RTMP Streamer", "MJPEG Streamer",
+        "Local Viewer",
+        "OpenXR Link",
+        "Moonlight Streamer",
+        "RTMP Streamer",
+        "MJPEG Streamer",
     }
 
 
@@ -751,6 +777,8 @@ def depth_provider_config_from_runtime(config: StereoRuntimeConfig) -> "DepthPro
         depth_resolution=int(min(config.export_height, config.export_width) if is_zipdepth else config.export_width),
         patch_size=patch_size,
         onnx_dtype=config.onnx_dtype,
+        precision=config.precision,
+        gpu_only=config.gpu_only,
         local_files_only=False,
         prefer_native_tensorrt=backend == "tensorrt_native",
         prefer_tensorrt=backend == "tensorrt_native",
@@ -812,7 +840,7 @@ def openxr_render_config_from_snapshot(
         vulkan_projection_min_lod=0.0 if snapshot.vulkan_projection_min_lod is None else float(snapshot.vulkan_projection_min_lod),
         vulkan_projection_max_lod=0.35 if snapshot.vulkan_projection_max_lod is None else float(snapshot.vulkan_projection_max_lod),
         vulkan_projection_mip_lod_bias=-0.35 if snapshot.vulkan_projection_mip_lod_bias is None else float(snapshot.vulkan_projection_mip_lod_bias),
-        vulkan_projection_rcas_sharpness=0.25 if snapshot.vulkan_projection_rcas_sharpness is None else float(snapshot.vulkan_projection_rcas_sharpness),
+        vulkan_projection_rcas_sharpness=0.5 if snapshot.vulkan_projection_rcas_sharpness is None else float(snapshot.vulkan_projection_rcas_sharpness),
     )
 
 

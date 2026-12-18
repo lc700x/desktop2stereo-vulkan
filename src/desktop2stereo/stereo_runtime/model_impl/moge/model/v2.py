@@ -61,11 +61,23 @@ class MoGeModel(nn.Module):
 
     @property
     def device(self) -> torch.device:
-        return next(self.parameters()).device
+        parameter = next(self.parameters(), None)
+        if parameter is not None:
+            return parameter.device
+        buffer = next(self.buffers(), None)
+        if buffer is not None:
+            return buffer.device
+        raise RuntimeError("MoGe model has no tensors")
 
     @property
     def dtype(self) -> torch.dtype:
-        return next(self.parameters()).dtype
+        parameter = next(self.parameters(), None)
+        if parameter is not None:
+            return parameter.dtype
+        buffer = next(self.buffers(), None)
+        if buffer is not None:
+            return buffer.dtype
+        raise RuntimeError("MoGe model has no tensors")
 
     @property
     def onnx_compatible_mode(self) -> bool:

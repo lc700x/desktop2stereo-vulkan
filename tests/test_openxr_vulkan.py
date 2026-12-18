@@ -1216,8 +1216,8 @@ def test_locked_keyboard_modifier_is_orange() -> None:
         locked_indices=(ctrl_index,),
     )
     key = keys[ctrl_index]
-    cx = int(round((key.rect_uv[0] + key.rect_uv[2]) * 0.5 * rgba.shape[1]))
-    cy = int(round((key.rect_uv[1] + key.rect_uv[3]) * 0.5 * rgba.shape[0]))
+    cx = int(round((key.rect_uv[0] + (key.rect_uv[2] - key.rect_uv[0]) * 0.2) * rgba.shape[1]))
+    cy = int(round((key.rect_uv[1] + (key.rect_uv[3] - key.rect_uv[1]) * 0.2) * rgba.shape[0]))
 
     assert tuple(rgba[cy, cx]) == (240, 145, 35, 255)
 
@@ -2178,7 +2178,9 @@ def test_projection_sampling_uses_openxr_screen_footprint_for_quality_size() -> 
     plan = presenter._apply_screen_sampling_policy(frame, [object(), object()])
 
     assert plan is not None
-    assert plan.quality_size == (3008, 1692)
+    assert plan.quality_size == (3840, 2160)
+    assert plan.mode == "native_mip"
+    assert plan.filter_scale == pytest.approx(1.0)
     assert plan.quality_width > 2048
 
 
@@ -3299,6 +3301,7 @@ def test_quad_quality_image_routes_final_output_to_copy_pipeline() -> None:
                 "final_copy": True,
                 "wait_for_timeline": 11,
                 "extra_wait_semaphores": (),
+                "allow_direct_quad": True,
             },
         )
     ]
@@ -3492,13 +3495,13 @@ def test_projection_sampling_config_clamps_and_orders_lods() -> None:
 
 def test_projection_rcas_sharpness_defaults_and_clamps(monkeypatch) -> None:
     monkeypatch.delenv("D2S_VULKAN_PROJECTION_RCAS_SHARPNESS", raising=False)
-    assert VulkanProjectionScreenPass._rcas_sharpness_from_env() == 0.25
+    assert VulkanProjectionScreenPass._rcas_sharpness_from_env() == 0.5
 
     monkeypatch.setenv("D2S_VULKAN_PROJECTION_RCAS_SHARPNESS", "2.0")
     assert VulkanProjectionScreenPass._rcas_sharpness_from_env() == 1.0
 
     monkeypatch.setenv("D2S_VULKAN_PROJECTION_RCAS_SHARPNESS", "invalid")
-    assert VulkanProjectionScreenPass._rcas_sharpness_from_env() == 0.25
+    assert VulkanProjectionScreenPass._rcas_sharpness_from_env() == 0.5
 
 
 def test_projection_max_mip_lod_defaults_and_clamps(monkeypatch) -> None:
@@ -3718,6 +3721,10 @@ def test_screen_quad_uses_sampling_texture_extent_and_one_quality_submit(
 
     class FakeProjectionPass:
         target_format = 43
+
+        @staticmethod
+        def set_sampling_config(**kwargs):
+            calls.append(("sampling", kwargs))
 
         @staticmethod
         def supports_stereo_quality_image(mode, *, target_format):
@@ -7970,20 +7977,15 @@ def test_environment_menu_scan_is_cached_between_refreshes(monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(
         core_openxr_vulkan,
-        "discover_environment_keys",
-        lambda: calls.append("discover") or (),
-    )
-    monkeypatch.setattr(
-        core_openxr_vulkan,
-        "load_environment_display_names",
-        lambda _keys: calls.append("names") or {},
+        "get_environment_model_entries",
+        lambda _locale: calls.append("models") or (),
     )
     presenter = OpenXrVulkanPresenter()
 
     presenter._refresh_settings_menu_values()
     presenter._refresh_settings_menu_values()
 
-    assert calls == ["discover", "names"]
+    assert calls == ["models"]
 
 
 def test_presenter_auto_refresh_uses_enumerated_90hz_value_for_desktop_source() -> None:
@@ -11205,7 +11207,7 @@ def test_settings_menu_picture_quality_reset_preserves_resolution_and_color() ->
         "vulkan_projection_min_lod": 0.0,
         "vulkan_projection_max_lod": 0.35,
         "vulkan_projection_mip_lod_bias": -0.35,
-        "vulkan_projection_rcas_sharpness": 0.25,
+        "vulkan_projection_rcas_sharpness": 0.5,
     }
 
 
@@ -12709,5 +12711,5 @@ def test_settings_menu_blocks_screen_edge_snap_only_when_menu_is_in_front():
 
 def test_settings_menu_is_promoted_above_environment_and_projection_layers():
     source = inspect.getsource(OpenXrVulkanPresenter._render_tool_quad_layers)
-    assert 'foreground_order["settings_menu"] = 2' in source
-    assert 'foreground_order.update((key, 3) for key in _WINDOW_CURSOR_QUAD_KEYS)' in source
+    assert 'foreground_order["settings_menu"] = 3' in source
+    assert 'foreground_order.update((key, 4) for key in _WINDOW_CURSOR_QUAD_KEYS)' in source

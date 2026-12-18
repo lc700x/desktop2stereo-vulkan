@@ -204,7 +204,7 @@ class DinoVisionTransformer(nn.Module):
         N = self.pos_embed.shape[1] - 1
         if npatch == N and w == h:
             return self.pos_embed
-        pos_embed = self.pos_embed.float()
+        pos_embed = self.pos_embed.float().clone()
         class_pos_embed = pos_embed[:, 0]
         patch_pos_embed = pos_embed[:, 1:]
         dim = x.shape[-1]
@@ -237,7 +237,7 @@ class DinoVisionTransformer(nn.Module):
         if masks is not None:
             x = torch.where(masks.unsqueeze(-1), self.mask_token.to(x.dtype).unsqueeze(0), x)
 
-        x = torch.cat((self.cls_token.expand(x.shape[0], -1, -1), x), dim=1)
+        x = torch.cat((self.cls_token.repeat(x.shape[0], 1, 1), x), dim=1)
         x = x + self.interpolate_pos_encoding(x, w, h)
 
         if self.register_tokens is not None: # self.register_tokens is None

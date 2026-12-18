@@ -1,0 +1,202 @@
+{
+  "schema_version": 2,
+  "source": "Desktop2Stereo GPU precision matrix benchmark",
+  "quality_policy": {
+    "min_spearman": 0.98,
+    "max_normalized_mae": 0.05,
+    "min_boundary_f1": 0.85,
+    "min_fps_ratio": 1.1,
+    "max_p95_ratio": 1.05,
+    "detail_noise_limits": {
+      "fp8": 0.25,
+      "int8": 0.35,
+      "nvfp4": 0.35,
+      "int4": 0.35
+    }
+  },
+  "platforms": {
+    "nvidia": {
+      "sm_120": {
+        "fingerprint": {
+          "vendor": "nvidia",
+          "arch_token": "sm_120",
+          "device_name": "NVIDIA GeForce RTX 5070 Ti",
+          "torch_version": "2.11.0+cu128",
+          "torch_cuda": "12.8",
+          "torch_hip": null,
+          "backend": "tensorrt_native",
+          "accelerator": "tensorrt",
+          "accelerator_version": "10.14.1.48.post1",
+          "implementation_sha256": "da6cda9824f50028c6e887222967fc7dc9a6e58dfdb7781f1a0f8e6a6202881c",
+          "benchmark_warmup": 10,
+          "benchmark_iterations": 50
+        },
+        "models": {
+          "depth-anything-large": {
+            "family": "depth-anything-v1",
+            "long_edge": 518,
+            "fingerprint": {
+              "vendor": "nvidia",
+              "arch_token": "sm_120",
+              "device_name": "NVIDIA GeForce RTX 5070 Ti",
+              "torch_version": "2.11.0+cu128",
+              "torch_cuda": "12.8",
+              "torch_hip": null,
+              "backend": "tensorrt_native",
+              "accelerator": "tensorrt",
+              "accelerator_version": "10.14.1.48.post1",
+              "implementation_sha256": "1f590938c857dc86569c43b739ac9e59dcdb1c6aef232c3b3d049ec68873bc37",
+              "benchmark_warmup": 10,
+              "benchmark_iterations": 50
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 106.22242465262556,
+              "mean_ms": 9.414208000525832,
+              "median_ms": 9.172699999908218,
+              "p90_ms": 10.095500001625624,
+              "p95_ms": 10.200700002314989,
+              "p99_ms": 10.739100005594082,
+              "build_load_ms": 541.6355000052135,
+              "peak_vram_mb": 742.0,
+              "artifact_path": "model_fp16_294x518.trt",
+              "artifact_size_bytes": 675116492,
+              "quality_pass": true,
+              "quality_reference_precision": null,
+              "finite": true,
+              "zero_free": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "spearman": null,
+              "normalized_mae": null,
+              "normalized_rmse": null,
+              "boundary_f1": null,
+              "detail_noise_ratio": null,
+              "precision_label_pass": true,
+              "gpu_only": true,
+              "cpu_fallback_rejected": false
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 128.6702215684408,
+              "mean_ms": 7.771805999946082,
+              "median_ms": 7.594599999720231,
+              "p90_ms": 8.429000001342501,
+              "p95_ms": 8.53099999949336,
+              "p99_ms": 9.082399999897461,
+              "build_load_ms": 117475.71510000125,
+              "peak_vram_mb": 1250.0,
+              "artifact_path": "model_fp8_294x518.trt",
+              "artifact_size_bytes": 344100588,
+              "quality_pass": true,
+              "quality_reference_precision": "fp32",
+              "finite": true,
+              "zero_free": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "spearman": 0.9889626502990723,
+              "normalized_mae": 0.02076095629297823,
+              "normalized_rmse": 0.030547988197844957,
+              "boundary_f1": 0.9618877531633545,
+              "detail_noise_ratio": 0.05451650456296638,
+              "precision_label_pass": true,
+              "gpu_only": true,
+              "cpu_fallback_rejected": false
+            }
+          },
+          "Metric-Video-Depth-Anything-Large": {
+            "family": "metric-video-depth-anything",
+            "long_edge": 518,
+            "fingerprint": {
+              "vendor": "nvidia",
+              "arch_token": "sm_120",
+              "device_name": "NVIDIA GeForce RTX 5070 Ti",
+              "torch_version": "2.11.0+cu128",
+              "torch_cuda": "12.8",
+              "torch_hip": null,
+              "backend": "tensorrt_native",
+              "accelerator": "tensorrt",
+              "accelerator_version": "10.14.1.48.post1",
+              "implementation_sha256": "1f590938c857dc86569c43b739ac9e59dcdb1c6aef232c3b3d049ec68873bc37",
+              "benchmark_warmup": 10,
+              "benchmark_iterations": 50
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 775.4957495987703,
+              "mean_ms": 1.2894977187397672,
+              "median_ms": 1.2735499999507738,
+              "p90_ms": 1.376012500259094,
+              "p95_ms": 1.4024624997546198,
+              "p99_ms": 1.475762499467237,
+              "build_load_ms": 2153.23399999761,
+              "peak_vram_mb": 880.0,
+              "artifact_path": "temporal_model_fp16_294x518.trt",
+              "artifact_size_bytes": 781377756,
+              "quality_pass": true,
+              "quality_reference_precision": null,
+              "finite": true,
+              "zero_free": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "spearman": null,
+              "normalized_mae": null,
+              "normalized_rmse": null,
+              "boundary_f1": null,
+              "detail_noise_ratio": null,
+              "precision_label_pass": true,
+              "gpu_only": true,
+              "cpu_fallback_rejected": false
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 877.3498616446494,
+              "mean_ms": 1.1397961562624914,
+              "median_ms": 1.0456062495904916,
+              "p90_ms": 1.2062374999004533,
+              "p95_ms": 1.3484500004778965,
+              "p99_ms": 2.746862500316638,
+              "build_load_ms": 141843.26839999994,
+              "peak_vram_mb": 1292.0,
+              "artifact_path": "temporal_model_fp8_294x518.trt",
+              "artifact_size_bytes": 394510948,
+              "quality_pass": true,
+              "quality_reference_precision": "fp32",
+              "finite": true,
+              "zero_free": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "spearman": 0.9945954084396362,
+              "normalized_mae": 0.02008010972143811,
+              "normalized_rmse": 0.026161411832564305,
+              "boundary_f1": 0.8743096771236738,
+              "detail_noise_ratio": 0.11322634664176777,
+              "precision_label_pass": true,
+              "gpu_only": true,
+              "cpu_fallback_rejected": false
+            }
+          }
+        }
+      }
+    },
+    "amd": {
+      "gfx1200": {
+        "fingerprint": {
+          "vendor": "amd",
+          "arch_token": "gfx1200",
+          "device_name": "AMD Radeon RX 9060 XT",
+          "torch_version": "2.11.0+rocm10.1.0a20260822",
+          "torch_cuda": null,
+          "torch_hip": "7.16.26332",
+          "backend": "migraphx_rocm",
+          "accelerator": "migraphx",
+          "accelerator_version": "0.1.2",
+          "implementation_sha256": "da6cda9824f50028c6e887222967fc7dc9a6e58dfdb7781f1a0f8e6a6202881c",
+          "benchmark_warmup": 5,
+          "benchmark_iterations": 20
+        },
+        "models": {}
+      }
+    }
+  }
+}

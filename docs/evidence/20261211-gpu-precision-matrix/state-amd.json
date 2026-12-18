@@ -1,0 +1,1597 @@
+{
+  "runs": {
+    "Distill-Any-Depth-Small:518": {
+      "model": "Distill-Any-Depth-Small",
+      "family": "distill-any-depth",
+      "backend": "migraphx_rocm",
+      "long_edge": 518,
+      "status": "ok",
+      "supported_precisions": [
+        "fp16",
+        "int8",
+        "fp8"
+      ],
+      "runs": {
+        "fp16": {
+          "model": "Distill-Any-Depth-Small",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 2610.8042000014393,
+          "artifact_path": "model_fp16_294x518.mgx",
+          "artifact_size_bytes": 235834091,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3024516701698303
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4589560627937317
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.22176691889762878
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 16.005070000064734,
+            "median_ms": 16.011550000257557,
+            "p90_ms": 16.13750000069558,
+            "p95_ms": 16.19800000116811,
+            "p99_ms": 16.44069999929343,
+            "min_ms": 15.725600000223494,
+            "max_ms": 16.44069999929343,
+            "fps": 62.48020158586969
+          },
+          "measured_seconds": 5.917623999999705,
+          "peak_vram_mb": 11.06494140625,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Small",
+            "model_id": "xingyang1<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp16",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        },
+        "int8": {
+          "model": "Distill-Any-Depth-Small",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "int8",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 3422.649600001023,
+          "artifact_path": "model_int8_qlinear_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 285569533,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.30535808205604553
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4587498903274536
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.2210138738155365
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 12.939898000113317,
+            "median_ms": 12.89840000026743,
+            "p90_ms": 13.143300000592717,
+            "p95_ms": 13.266599999042228,
+            "p99_ms": 14.709600000060163,
+            "min_ms": 12.506700000812998,
+            "max_ms": 14.709600000060163,
+            "fps": 77.28036186925452
+          },
+          "measured_seconds": 5.717439000000013,
+          "peak_vram_mb": 576.203125,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Small",
+            "model_id": "xingyang1<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-int8",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "int8",
+            "executed_precision": "int8",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9981566667556763,
+              "normalized_mae": 0.0064275868335595615,
+              "normalized_rmse": 0.009672914898935995,
+              "boundary_f1": 0.920353168398786,
+              "max_abs": 0.21958041191101074,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9962607026100159,
+              "normalized_mae": 0.004607588560428686,
+              "normalized_rmse": 0.008420071888885878,
+              "boundary_f1": 0.9272717216968088,
+              "max_abs": 0.25748389959335327,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9991490840911865,
+              "normalized_mae": 0.0027798784656230713,
+              "normalized_rmse": 0.005114375226729758,
+              "boundary_f1": 0.9815601443759667,
+              "max_abs": 0.12213964760303497,
+              "quality_pass": true
+            }
+          ]
+        },
+        "fp8": {
+          "model": "Distill-Any-Depth-Small",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "fp8",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 3653.084999999919,
+          "artifact_path": "model_fp8_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 164625019,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.35690465569496155
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4871819019317627
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.23858888447284698
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 9.343386000109604,
+            "median_ms": 8.807850000266626,
+            "p90_ms": 12.066900000718306,
+            "p95_ms": 12.215200000355253,
+            "p99_ms": 12.548499998956686,
+            "min_ms": 8.312099998875055,
+            "max_ms": 12.548499998956686,
+            "fps": 107.02758079225983
+          },
+          "measured_seconds": 5.568874700000379,
+          "peak_vram_mb": 576.203125,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Small",
+            "model_id": "xingyang1<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp8",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp8",
+            "executed_precision": "fp8",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9696234464645386,
+              "normalized_mae": 0.06600221076443673,
+              "normalized_rmse": 0.09564735714107198,
+              "boundary_f1": 0.45747995908561095,
+              "max_abs": 0.5959113836288452,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9788661003112793,
+              "normalized_mae": 0.03444901434503838,
+              "normalized_rmse": 0.06425406889674362,
+              "boundary_f1": 0.3958612664120013,
+              "max_abs": 0.6388328671455383,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9639722108840942,
+              "normalized_mae": 0.021273039266342247,
+              "normalized_rmse": 0.04010630373766265,
+              "boundary_f1": 0.5703448389597111,
+              "max_abs": 0.31027305126190186,
+              "quality_pass": true
+            }
+          ]
+        }
+      }
+    },
+    "Distill-Any-Depth-Base:518": {
+      "model": "Distill-Any-Depth-Base",
+      "family": "distill-any-depth",
+      "backend": "migraphx_rocm",
+      "long_edge": 518,
+      "status": "ok",
+      "supported_precisions": [
+        "fp16",
+        "int8",
+        "fp8"
+      ],
+      "runs": {
+        "fp16": {
+          "model": "Distill-Any-Depth-Base",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 3217.0039000011457,
+          "artifact_path": "model_fp16_294x518.mgx",
+          "artifact_size_bytes": 660178645,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3073681890964508
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4153735935688019
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.2339630126953125
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 41.085929999935615,
+            "median_ms": 41.091250000135915,
+            "p90_ms": 41.241099999751896,
+            "p95_ms": 41.33480000018608,
+            "p99_ms": 42.87639999893145,
+            "min_ms": 40.52120000051218,
+            "max_ms": 42.87639999893145,
+            "fps": 24.339232433136285
+          },
+          "measured_seconds": 7.184388699999545,
+          "peak_vram_mb": 11.06494140625,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Base",
+            "model_id": "lc700x<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp16",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        },
+        "int8": {
+          "model": "Distill-Any-Depth-Base",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "int8",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 4759.455400000661,
+          "artifact_path": "model_int8_qlinear_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 730877933,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3063109517097473
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.4154897928237915
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.2340841293334961
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 36.9383179999204,
+            "median_ms": 36.94995000023482,
+            "p90_ms": 37.120599999980186,
+            "p95_ms": 37.174499999309774,
+            "p99_ms": 37.213000001429464,
+            "min_ms": 36.603299999114824,
+            "max_ms": 37.213000001429464,
+            "fps": 27.07215851036192
+          },
+          "measured_seconds": 6.972762100000182,
+          "peak_vram_mb": 576.203125,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Base",
+            "model_id": "lc700x<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-int8",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "int8",
+            "executed_precision": "int8",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9968018531799316,
+              "normalized_mae": 0.007896479551743687,
+              "normalized_rmse": 0.0112425846980727,
+              "boundary_f1": 0.8467461875283104,
+              "max_abs": 0.25986409187316895,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9921212196350098,
+              "normalized_mae": 0.006752967181222731,
+              "normalized_rmse": 0.009843118111927883,
+              "boundary_f1": 0.8755025047931227,
+              "max_abs": 0.2750210165977478,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9995537996292114,
+              "normalized_mae": 0.0034698875547779814,
+              "normalized_rmse": 0.006338836927162532,
+              "boundary_f1": 0.983031618408721,
+              "max_abs": 0.1508745551109314,
+              "quality_pass": true
+            }
+          ]
+        },
+        "fp8": {
+          "model": "Distill-Any-Depth-Base",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "fp8",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 4058.9377999986027,
+          "artifact_path": "model_fp8_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 374069534,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.33965033292770386
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.44111737608909607
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.2942543625831604
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 15.43307799991453,
+            "median_ms": 15.353249999861873,
+            "p90_ms": 15.553799999906914,
+            "p95_ms": 15.622999999322928,
+            "p99_ms": 18.762499999866122,
+            "min_ms": 15.113600000404404,
+            "max_ms": 18.762499999866122,
+            "fps": 64.79588841613695
+          },
+          "measured_seconds": 5.914219399999638,
+          "peak_vram_mb": 576.203125,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Base",
+            "model_id": "lc700x<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp8",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp8",
+            "executed_precision": "fp8",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9888758063316345,
+              "normalized_mae": 0.04468793445999264,
+              "normalized_rmse": 0.06711967323997313,
+              "boundary_f1": 0.38786183852104744,
+              "max_abs": 0.5470664501190186,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9800021052360535,
+              "normalized_mae": 0.0363067010015592,
+              "normalized_rmse": 0.05626352119642191,
+              "boundary_f1": 0.309918019610995,
+              "max_abs": 0.5677258968353271,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9985319375991821,
+              "normalized_mae": 0.07359387786828162,
+              "normalized_rmse": 0.103779504867725,
+              "boundary_f1": 0.6016583448182372,
+              "max_abs": 0.3912929892539978,
+              "quality_pass": true
+            }
+          ]
+        }
+      }
+    },
+    "Distill-Any-Depth-Large:518": {
+      "model": "Distill-Any-Depth-Large",
+      "family": "distill-any-depth",
+      "backend": "migraphx_rocm",
+      "long_edge": 518,
+      "status": "ok",
+      "supported_precisions": [
+        "fp16",
+        "int8",
+        "fp8"
+      ],
+      "runs": {
+        "fp16": {
+          "model": "Distill-Any-Depth-Large",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 4350.454899999022,
+          "artifact_path": "model_fp16_294x518.mgx",
+          "artifact_size_bytes": 1026735912,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.30578452348709106
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3908207416534424
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.22885076701641083
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 30.120263999924646,
+            "median_ms": 30.100149999270798,
+            "p90_ms": 30.268900000010035,
+            "p95_ms": 30.331399999340647,
+            "p99_ms": 30.6308999988687,
+            "min_ms": 29.860299999199924,
+            "max_ms": 30.6308999988687,
+            "fps": 33.20024021046103
+          },
+          "measured_seconds": 6.671708300000319,
+          "peak_vram_mb": 11.06494140625,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Large",
+            "model_id": "xingyang1<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp16",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        },
+        "int8": {
+          "model": "Distill-Any-Depth-Large",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "int8",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 10686.365399998976,
+          "artifact_path": "model_int8_qlinear_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 2149837955,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3086055517196655
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.38968750834465027
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.2282942682504654
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 103.46878200001811,
+            "median_ms": 105.57074999996985,
+            "p90_ms": 112.53509999914968,
+            "p95_ms": 112.63189999954193,
+            "p99_ms": 112.72009999993315,
+            "min_ms": 90.3044000006048,
+            "max_ms": 112.72009999993315,
+            "fps": 9.664750861760652
+          },
+          "measured_seconds": 10.239220900000873,
+          "peak_vram_mb": 576.203125,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Large",
+            "model_id": "xingyang1<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-int8",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "int8",
+            "executed_precision": "int8",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.991959810256958,
+              "normalized_mae": 0.012277705109796226,
+              "normalized_rmse": 0.015798970422572108,
+              "boundary_f1": 0.5280577997998487,
+              "max_abs": 0.20429623126983643,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9931548237800598,
+              "normalized_mae": 0.00789233399734731,
+              "normalized_rmse": 0.01175221892879676,
+              "boundary_f1": 0.5803517803517804,
+              "max_abs": 0.22354617714881897,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9989904165267944,
+              "normalized_mae": 0.006648611009960377,
+              "normalized_rmse": 0.011464786476813846,
+              "boundary_f1": 0.8399882094188603,
+              "max_abs": 0.1763487458229065,
+              "quality_pass": true
+            }
+          ]
+        },
+        "fp8": {
+          "model": "Distill-Any-Depth-Large",
+          "family": "distill-any-depth",
+          "backend": "migraphx_rocm",
+          "precision": "fp8",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 8167.243599998983,
+          "artifact_path": "model_fp8_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 1063258131,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.35213521122932434
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.45716893672943115
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.28102442622184753
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 50,
+            "mean_ms": 38.057603999841376,
+            "median_ms": 38.02929999983462,
+            "p90_ms": 38.13099999933911,
+            "p95_ms": 38.17669999989448,
+            "p99_ms": 40.345900000829715,
+            "min_ms": 37.73609999916516,
+            "max_ms": 40.345900000829715,
+            "fps": 26.275957887526708
+          },
+          "measured_seconds": 6.9877950999998575,
+          "peak_vram_mb": 576.203125,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "Distill-Any-Depth-Large",
+            "model_id": "xingyang1<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp8",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp8",
+            "executed_precision": "fp8",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9856290817260742,
+              "normalized_mae": 0.05790965855543676,
+              "normalized_rmse": 0.0874935319605357,
+              "boundary_f1": 0.44908570554693816,
+              "max_abs": 0.721809446811676,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9705145955085754,
+              "normalized_mae": 0.07271188896967758,
+              "normalized_rmse": 0.10994325643291279,
+              "boundary_f1": 0.31959706959706957,
+              "max_abs": 0.8168070316314697,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9990414977073669,
+              "normalized_mae": 0.06420379755214493,
+              "normalized_rmse": 0.08991636893722545,
+              "boundary_f1": 0.7587388953263808,
+              "max_abs": 0.4670596420764923,
+              "quality_pass": true
+            }
+          ]
+        }
+      }
+    },
+    "FlashDepth-S:518": {
+      "model": "FlashDepth-S",
+      "family": "flashdepth",
+      "backend": "migraphx_rocm",
+      "long_edge": 518,
+      "status": "ok",
+      "supported_precisions": [
+        "fp16",
+        "int8",
+        "fp8"
+      ],
+      "runs": {
+        "fp16": {
+          "model": "FlashDepth-S",
+          "family": "flashdepth",
+          "backend": "migraphx_rocm",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 8,
+          "build_load_ms": 3526.4157000001433,
+          "artifact_path": "flashdepth_s_model_fp16_294x518.mgx",
+          "artifact_size_bytes": 235675828,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.34210431575775146
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.49906080961227417
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.12830322980880737
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 400,
+            "mean_ms": 1.8907669999993004,
+            "median_ms": 1.8358499999067135,
+            "p90_ms": 2.2618499999680353,
+            "p95_ms": 2.337137500035169,
+            "p99_ms": 2.402775000064139,
+            "min_ms": 1.7019500000969856,
+            "max_ms": 2.59246249993339,
+            "fps": 528.885896570212
+          },
+          "measured_seconds": 47.552096900000834,
+          "peak_vram_mb": 49.32177734375,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "FlashDepth-S",
+            "model_id": "Eyeline-Labs<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp16",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "spatial-temporal-off",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        },
+        "int8": {
+          "model": "FlashDepth-S",
+          "family": "flashdepth",
+          "backend": "migraphx_rocm",
+          "precision": "int8",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 8,
+          "build_load_ms": 4574.7460999991745,
+          "artifact_path": "flashdepth_s_model_int8_qlinear_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 285676519,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3432587683200836
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.5009188652038574
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.12054172903299332
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 400,
+            "mean_ms": 1.5630988124951273,
+            "median_ms": 1.5100250000159576,
+            "p90_ms": 1.908849999836093,
+            "p95_ms": 1.9908125000256405,
+            "p99_ms": 2.1155375000034837,
+            "min_ms": 1.4070374998027546,
+            "max_ms": 2.263524999989386,
+            "fps": 639.7548203646386
+          },
+          "measured_seconds": 46.34263389999978,
+          "peak_vram_mb": 386.4599609375,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "FlashDepth-S",
+            "model_id": "Eyeline-Labs<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-int8",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "spatial-temporal-off",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "int8",
+            "executed_precision": "int8",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9927640557289124,
+              "normalized_mae": 0.00793738876378926,
+              "normalized_rmse": 0.012647566560305672,
+              "boundary_f1": 0.870855774985039,
+              "max_abs": 0.26763302087783813,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.988658607006073,
+              "normalized_mae": 0.006627059861006753,
+              "normalized_rmse": 0.012091611594742126,
+              "boundary_f1": 0.9136425201998973,
+              "max_abs": 0.24595993757247925,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9862177968025208,
+              "normalized_mae": 0.023957801045136673,
+              "normalized_rmse": 0.04261384918343331,
+              "boundary_f1": 0.4888246791875584,
+              "max_abs": 0.5034992098808289,
+              "quality_pass": true
+            }
+          ]
+        },
+        "fp8": {
+          "model": "FlashDepth-S",
+          "family": "flashdepth",
+          "backend": "migraphx_rocm",
+          "precision": "fp8",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 8,
+          "build_load_ms": 5036.006499998621,
+          "artifact_path": "flashdepth_s_model_fp8_fp32cal_294x518.mgx",
+          "artifact_size_bytes": 164467678,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.3681677281856537
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.5090960264205933
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.999999974752427e-07,
+              "max_value": 1.0,
+              "mean_value": 0.12546847760677338
+            }
+          ],
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 400,
+            "mean_ms": 1.0124058437492067,
+            "median_ms": 0.9478875000468179,
+            "p90_ms": 1.4000375001614884,
+            "p95_ms": 1.4703500000905478,
+            "p99_ms": 1.5922874999887426,
+            "min_ms": 0.9145250000983651,
+            "max_ms": 1.76231249997727,
+            "fps": 987.7461752855312
+          },
+          "measured_seconds": 44.575436700000864,
+          "peak_vram_mb": 386.4599609375,
+          "provider": {
+            "provider": "MIGraphX",
+            "model_name": "FlashDepth-S",
+            "model_id": "Eyeline-Labs<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_files_only",
+            "depth_backend": "migraphx_rocm",
+            "runtime": "migraphx-fp8",
+            "onnx_path": "<local-path>",
+            "execution_provider": "MIGraphX ROCm",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": null,
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "spatial-temporal-off",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp8",
+            "executed_precision": "fp8",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          },
+          "quality": [
+            {
+              "spearman": 0.9576865434646606,
+              "normalized_mae": 0.052435214706204575,
+              "normalized_rmse": 0.08834738859036764,
+              "boundary_f1": 0.46498296722659455,
+              "max_abs": 0.6470710635185242,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9656877517700195,
+              "normalized_mae": 0.038113445960649514,
+              "normalized_rmse": 0.06100499492075729,
+              "boundary_f1": 0.5930286029614642,
+              "max_abs": 0.597477912902832,
+              "quality_pass": true
+            },
+            {
+              "spearman": 0.9875712990760803,
+              "normalized_mae": 0.011534945334699667,
+              "normalized_rmse": 0.02885719921599389,
+              "boundary_f1": 0.8415979885458864,
+              "max_abs": 0.7793929576873779,
+              "quality_pass": true
+            }
+          ]
+        }
+      }
+    }
+  },
+  "environment": {
+    "platform": "amd",
+    "python": "python.exe",
+    "torch": "2.11.0+rocm10.1.0a20260822",
+    "torch_cuda": null,
+    "torch_hip": "7.16.26332",
+    "cuda_available": true,
+    "gpu": "AMD Radeon RX 9060 XT",
+    "gpu_memory_mb": 16304.0,
+    "gpu_capability": [
+      12,
+      0
+    ],
+    "gcn_arch": "gfx1200",
+    "migraphx": "0.1.2"
+  },
+  "planned_models": [
+    "Distill-Any-Depth-Base",
+    "Distill-Any-Depth-Large",
+    "Distill-Any-Depth-Small",
+    "FlashDepth-S"
+  ],
+  "run_status": "partial",
+  "benchmark_config": {
+    "warmup": 10,
+    "measured_iterations": 50,
+    "temporal_frames": 8,
+    "sample_count_per_model": 3,
+    "quality_gate": {
+      "min_spearman": 0.9,
+      "max_normalized_mae": 0.1
+    }
+  }
+}

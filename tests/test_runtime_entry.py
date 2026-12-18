@@ -1127,10 +1127,38 @@ def test_media_capture_options_derive_stable_recent_history_path(
 
 @pytest.mark.parametrize("mode, expected", [
     ("OpenXR", True), ("OpenXR Link", True), ("Viewer", True), ("Local Viewer", True),
-    ("RTMP Streamer", False), ("MJPEG Streamer", False),
+    ("RTMP Streamer", False), ("Moonlight Streamer", False), ("MJPEG Streamer", False),
 ])
 def test_media_presentation_audio_sync_is_enabled_only_for_measured_viewers(mode, expected):
     from app_runtime.runtime_context import _media_capture_options_from_environment
 
     options = _media_capture_options_from_environment(mode)
     assert options["media_presentation_sync"] is expected
+
+
+@pytest.mark.parametrize("configured_mode, expected", [
+    ("Local Viewer", True),
+    ("3D Monitor", True),
+    ("OpenXR Link", True),
+    ("Moonlight Streamer", False),
+    ("RTMP Streamer", False),
+    ("MJPEG Streamer", False),
+])
+def test_canonical_viewer_contract_uses_configured_streamer_sync_policy(configured_mode, expected):
+    from app_runtime.runtime_context import _media_capture_options_from_environment
+
+    # Runtime setup passes canonical "Viewer" for local viewer and every
+    # streamer; the configured Run Mode must still decide presentation sync.
+    options = _media_capture_options_from_environment(
+        "Viewer", {"Run Mode": configured_mode}
+    )
+    assert options["media_presentation_sync"] is expected
+
+
+def test_mjpeg_streamer_disables_media_audio_under_canonical_viewer_contract():
+    from app_runtime.runtime_context import _media_capture_options_from_environment
+
+    options = _media_capture_options_from_environment(
+        "Viewer", {"Run Mode": "MJPEG Streamer"}
+    )
+    assert options["media_audio_enabled"] is False

@@ -77,6 +77,7 @@ def get_rtmp_cmd(os_name=OS_NAME, window=None):
         else:
             import win32gui
             import win32api
+            from utils.win32_handles import detach_win32_handle
 
             def find_window_by_prefix(prefix):
                 target_hwnd = None
@@ -98,17 +99,23 @@ def get_rtmp_cmd(os_name=OS_NAME, window=None):
                 center_y = (top + bottom) // 2
                 
                 monitors = []
-                for hMonitor, hdcMonitor, (left, top, right, bottom) in win32api.EnumDisplayMonitors():
-                    info = win32api.GetMonitorInfo(hMonitor)
-                    monitors.append({
-                        'index': len(monitors),  # This order matches gfxcapture monitor_idx
-                        'left': left,
-                        'top': top,
-                        'right': right,
-                        'bottom': bottom,
-                        'width': right - left,
-                        'height': bottom - top,
-                    })
+                enum_monitors = win32api.EnumDisplayMonitors()
+                try:
+                    for hMonitor, _hdcMonitor, (left, top, right, bottom) in enum_monitors:
+                        info = win32api.GetMonitorInfo(hMonitor)
+                        monitors.append({
+                            'index': len(monitors),  # This order matches gfxcapture monitor_idx
+                            'left': left,
+                            'top': top,
+                            'right': right,
+                            'bottom': bottom,
+                            'width': right - left,
+                            'height': bottom - top,
+                        })
+                finally:
+                    for hMonitor, hdcMonitor, _rect in enum_monitors:
+                        detach_win32_handle(hMonitor)
+                        detach_win32_handle(hdcMonitor)
                 
                 for mon in monitors:
                     if mon['left'] <= center_x < mon['right'] and mon['top'] <= center_y < mon['bottom']:

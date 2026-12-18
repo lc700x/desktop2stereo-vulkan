@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from .model_registry import DepthModelSpec, ModelRegistry, resolve_model_dir
+from .precision import PrecisionMode
 from .progress import stage_progress
 
 OnnxDtypeMode = Literal["auto", "fp16", "fp32"]
@@ -55,7 +56,18 @@ class ModelArtifactPaths:
     onnx_fp16_path: Path
     onnx_fp32_path: Path
     trt_fp16_path: Path
+    trt_fp8_path: Path
+    trt_int8_path: Path
+    trt_nvfp4_path: Path
+    trt_mxfp4_path: Path
+    trt_int4_path: Path
     migraphx_fp16_path: Path
+    migraphx_fp32_path: Path
+    migraphx_fp8_path: Path
+    migraphx_int8_path: Path
+    migraphx_nvfp4_path: Path
+    migraphx_mxfp4_path: Path
+    migraphx_int4_path: Path
     export_height: int
     export_width: int
 
@@ -73,13 +85,60 @@ class ModelArtifactPaths:
             return self.trt_fp16_path.with_name(self.trt_fp16_path.name.replace("model_fp16_", "model_fp32_"))
         raise ValueError(f"unknown TensorRT dtype: {dtype_name!r}")
 
+    def trt_path_for_precision(self, precision: PrecisionMode) -> Path:
+        if precision == "nvfp4":
+            return self.trt_nvfp4_path
+        if precision == "mxfp4":
+            return self.trt_mxfp4_path
+        if precision == "int4":
+            return self.trt_int4_path
+        if precision == "fp8":
+            return self.trt_fp8_path
+        if precision == "int8":
+            return self.trt_int8_path
+        return self.trt_path_for_dtype(precision)
+
+    def migraphx_path_for_precision(self, precision: PrecisionMode) -> Path:
+        if precision == "fp32":
+            return self.migraphx_fp32_path
+        if precision == "nvfp4":
+            return self.migraphx_nvfp4_path
+        if precision == "mxfp4":
+            return self.migraphx_mxfp4_path
+        if precision == "int4":
+            return self.migraphx_int4_path
+        if precision == "fp8":
+            return self.migraphx_fp8_path
+        if precision == "int8":
+            return self.migraphx_int8_path
+        return self.migraphx_fp16_path
+
+    def int8_calibration_path(self, backend: str) -> Path:
+        engine = self.trt_int8_path if backend == "tensorrt" else self.migraphx_int8_path
+        return engine.with_suffix(engine.suffix + ".calib")
+
+    def int8_validation_path(self, backend: str) -> Path:
+        engine = self.trt_int8_path if backend == "tensorrt" else self.migraphx_int8_path
+        return engine.with_suffix(engine.suffix + ".validation.json")
+
     def to_report(self) -> dict[str, str | int]:
         report = asdict(self)
         report["model_dir"] = str(self.model_dir)
         report["onnx_fp16_path"] = str(self.onnx_fp16_path)
         report["onnx_fp32_path"] = str(self.onnx_fp32_path)
         report["trt_fp16_path"] = str(self.trt_fp16_path)
+        report["trt_fp8_path"] = str(self.trt_fp8_path)
+        report["trt_int8_path"] = str(self.trt_int8_path)
+        report["trt_nvfp4_path"] = str(self.trt_nvfp4_path)
+        report["trt_mxfp4_path"] = str(self.trt_mxfp4_path)
+        report["trt_int4_path"] = str(self.trt_int4_path)
         report["migraphx_fp16_path"] = str(self.migraphx_fp16_path)
+        report["migraphx_fp32_path"] = str(self.migraphx_fp32_path)
+        report["migraphx_fp8_path"] = str(self.migraphx_fp8_path)
+        report["migraphx_int8_path"] = str(self.migraphx_int8_path)
+        report["migraphx_nvfp4_path"] = str(self.migraphx_nvfp4_path)
+        report["migraphx_mxfp4_path"] = str(self.migraphx_mxfp4_path)
+        report["migraphx_int4_path"] = str(self.migraphx_int4_path)
         return report
 
 
@@ -115,6 +174,12 @@ def _nearest_multiple(value: int, patch: int) -> int:
 
 def export_size_for_model(model_id: str, export_height: int = 294, export_width: int = 518) -> tuple[int, int]:
     model_lower = str(model_id).lower()
+    if "depthpro" in model_lower and "depthpro2" not in model_lower and "depth-pro-2" not in model_lower:
+        # apple/DepthPro-hf's official processor and network are trained at a
+        # fixed 1536x1536 input.  Downsampling ratios by aspect ratio can make
+        # the smallest scale smaller than the 384px encoder patch and fail the
+        # export probe, so native artifacts must always use the square size.
+        return 1536, 1536
     if "depthpro2" in model_lower or "depth-pro-2" in model_lower:
         patch = 32
     elif "zipdepth" in model_lower:
@@ -147,6 +212,11 @@ def artifact_paths_for_model(
         if spec.family in ZIPDEPTH_CHECKPOINT_FILENAMES or spec.family in SHARED_REPO_ARTIFACT_FAMILIES
         else ""
     )
+    if spec.family in {"video-depth-anything", "metric-video-depth-anything"}:
+        # Earlier artifacts used a base-DPT fallback instead of VDA's official
+        # first-frame temporal path. Keep the corrected graph under a distinct
+        # contract name so stale caches cannot silently reproduce noisy depth.
+        artifact_prefix = f"temporal_{artifact_prefix}"
     return ModelArtifactPaths(
         model_id=spec.model_id,
         model_name=spec.name,
@@ -154,7 +224,18 @@ def artifact_paths_for_model(
         onnx_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.onnx",
         onnx_fp32_path=root / f"{artifact_prefix}model_fp32_{export_height}x{export_width}.onnx",
         trt_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.trt",
+        trt_fp8_path=root / f"{artifact_prefix}model_fp8_{export_height}x{export_width}.trt",
+        trt_int8_path=root / f"{artifact_prefix}model_int8_{export_height}x{export_width}.trt",
+        trt_nvfp4_path=root / f"{artifact_prefix}model_nvfp4_{export_height}x{export_width}.trt",
+        trt_mxfp4_path=root / f"{artifact_prefix}model_mxfp4_{export_height}x{export_width}.trt",
+        trt_int4_path=root / f"{artifact_prefix}model_int4_{export_height}x{export_width}.trt",
         migraphx_fp16_path=root / f"{artifact_prefix}model_fp16_{export_height}x{export_width}.mgx",
+        migraphx_fp32_path=root / f"{artifact_prefix}model_fp32_{export_height}x{export_width}.mgx",
+        migraphx_fp8_path=root / f"{artifact_prefix}model_fp8_fp32cal_{export_height}x{export_width}.mgx",
+        migraphx_int8_path=root / f"{artifact_prefix}model_int8_qlinear_fp32cal_{export_height}x{export_width}.mgx",
+        migraphx_nvfp4_path=root / f"{artifact_prefix}model_nvfp4_fp32cal_{export_height}x{export_width}.mgx",
+        migraphx_mxfp4_path=root / f"{artifact_prefix}model_mxfp4_fp32cal_{export_height}x{export_width}.mgx",
+        migraphx_int4_path=root / f"{artifact_prefix}model_int4_fp32cal_{export_height}x{export_width}.mgx",
         export_height=int(export_height),
         export_width=int(export_width),
     )
@@ -487,7 +568,11 @@ def ensure_migraphx_graph(
 ) -> Path:
     graph_path = Path(graph_path)
     onnx_path = Path(onnx_path)
-    stabilize_attention = model_spec.family == "depth-pro-2"
+    stabilize_attention = model_spec.family in {
+        "depth-pro-2",
+        "infinidepth",
+        "moge-3",
+    }
     cache_invalidated = False
     if stabilize_attention and onnx_path.is_file():
         from .onnx_compat import normalize_onnx_transpose_perms, stabilize_onnx_attention_for_migraphx

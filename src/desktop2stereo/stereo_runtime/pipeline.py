@@ -958,6 +958,25 @@ def _runtime_result_cuda_device(runtime_result):
     return None
 
 
+def _infer_gpu_vendor(*parts: object) -> str:
+    """Infer the active GPU vendor for legacy backend-status telemetry."""
+    text = " ".join(str(part or "") for part in parts).casefold()
+    if any(token in text for token in ("migraphx", "rocm", "hip")):
+        return "amd"
+    if any(token in text for token in ("tensorrt", "nvfp4", "nvidia", "cuda")):
+        return "nvidia"
+    try:
+        import torch
+
+        if getattr(getattr(torch, "version", None), "hip", None) is not None:
+            return "amd"
+        if torch.cuda.is_available():
+            return "nvidia"
+    except Exception:
+        pass
+    return "unknown"
+
+
 def _attach_cuda_ready_event(runtime_result, *, native_hip: bool = False):
     if getattr(runtime_result, "cuda_ready_event", None) is not None:
         return runtime_result
@@ -1488,6 +1507,7 @@ class RuntimePipelineLoop:
         self._preprocess_diagnostic_saved = False
         self._preprocess_diagnostic_first_frame_time = None
         self._backend_status_emitted = False
+        self._backend_status_deferred_frames = 0
 
     def _observe_cadence_governor(self, debug_info, published_at: float) -> None:
         if getattr(self, "_cadence_governor", None) is None or not isinstance(debug_info, dict):
@@ -1827,6 +1847,24 @@ class RuntimePipelineLoop:
     def _emit_backend_status_once(self, debug_info: dict | None) -> None:
         if self._backend_status_emitted or not isinstance(debug_info, dict):
             return
+        # Capture backends attach zero-copy metadata only after their initial
+        # session/exclusion setup. Emitting the one-shot status on that first
+        # pre-ready frame showed zero_copy=false and fallback=true for
+        # local-screen even though streaming zero-copy was active afterwards.
+        capture_mode = str(debug_info.get("capture_mode", "") or "").strip().casefold()
+        capture_telemetry_ready = (
+            "capture_zero_copy" in debug_info
+            or "capture_zero_copy_ready" in debug_info
+        )
+        if (
+            capture_mode not in {"", "video", "image"}
+            and not capture_telemetry_ready
+            and not debug_info.get("capture_fallback_reason")
+        ):
+            deferred = int(getattr(self, "_backend_status_deferred_frames", 0)) + 1
+            self._backend_status_deferred_frames = deferred
+            if deferred < 30:
+                return
         runtime = self.context.stereo_runtime
         provider_report = {}
         try:
@@ -1864,9 +1902,25 @@ class RuntimePipelineLoop:
             and os.environ.get("D2S_MAC_VIEWER", "vulkan").strip().lower() == "vulkan"
             and os.environ.get("D2S_VK_FUSED_WARP", "1") not in {"0", "false", "off"}
         )
-        if stereo_reason and stereo_reason not in {"selected_by_priority", "explicit_request"} and not (
-            mac_fused_viewer and stereo_reason == "not_resolved"
-        ) and not (native_coreml_vulkan and stereo_reason == "not_resolved"):
+        direct_sbs_backend = str(debug_info.get("sbs_backend") or "").strip()
+        direct_sbs_backend_present = direct_sbs_backend not in {
+            "",
+            "none",
+            "unknown",
+            "not_used",
+            "not_attempted",
+        }
+        if (
+            stereo_reason
+            and stereo_reason not in {"selected_by_priority", "explicit_request"}
+            and not (mac_fused_viewer and stereo_reason == "not_resolved")
+            and not (native_coreml_vulkan and stereo_reason == "not_resolved")
+            # Some direct synthesis paths (Triton fused SBS / half SBS) do not
+            # call _resolve_stereo_compute_backend(), so the lazy reason stays
+            # "not_resolved" even though a concrete GPU SBS backend just ran.
+            # That is a successful direct path, not a fallback.
+            and not (direct_sbs_backend_present and stereo_reason == "not_resolved")
+        ):
             fallback_reasons.append(stereo_reason)
         gpu_copy_count = debug_info.get("capture_gpu_copy_count")
         try:
@@ -1880,47 +1934,76 @@ class RuntimePipelineLoop:
             and debug_info.get("capture_zero_copy_ready", False)
             and not gpu_to_cpu
         )
-        stereo_backend = debug_info.get(
-            "stereo_compute_backend",
-            getattr(runtime, "_resolved_stereo_compute_backend", "unknown"),
+        stereo_backend = debug_info.get("stereo_compute_backend") or getattr(
+            runtime, "_resolved_stereo_compute_backend", None
         )
+        if not stereo_backend and direct_sbs_backend_present:
+            stereo_backend = direct_sbs_backend
+        elif not stereo_backend:
+            stereo_backend = "unknown"
         if mac_fused_viewer and stereo_reason == "not_resolved":
             stereo_backend = "mps_fused_vulkan"
         if native_coreml_local_metal:
             stereo_backend = "coreml_metal_local"
         elif native_coreml_vulkan:
             stereo_backend = "coreml_metal_vulkan"
+        depth_backend = str(
+            provider_report.get("depth_backend")
+            or debug_info.get("depth_backend_resolved")
+            or debug_info.get("runtime_depth_backend")
+            or "unknown"
+        )
+        runtime_device = str(getattr(getattr(runtime, "config", None), "device", "") or "")
+        gpu_vendor = (
+            debug_info.get("gpu_vendor")
+            or provider_report.get("gpu_vendor")
+            or getattr(getattr(runtime, "config", None), "gpu_vendor", None)
+        )
+        vendor_key = str(gpu_vendor or "").strip().casefold()
+        if vendor_key in {"", "none", "unknown"}:
+            gpu_vendor = _infer_gpu_vendor(depth_backend, stereo_backend, runtime_device)
+        elif vendor_key in {"amd", "nvidia"}:
+            gpu_vendor = vendor_key
+        status_stereo_backend = stereo_backend
+        if gpu_vendor == "amd" and str(stereo_backend).strip().casefold() == "cuda_triton":
+            # The Triton kernels execute through HIP on ROCm; keep the
+            # internal enum unchanged and label only the status payload.
+            status_stereo_backend = "rocm_triton"
+        coreml_requested = (
+            native_coreml_vulkan or str(depth_backend).strip().casefold() == "coreml"
+        )
         payload = {
             "os": platform.system(),
-            "device": str(getattr(getattr(runtime, "config", None), "device", "")),
+            "device": runtime_device,
             "capture_mode": debug_info.get("capture_mode"),
             "capture_tool": debug_info.get("capture_tool"),
             "capture_frame_status": debug_info.get("capture_frame_status"),
-            "depth_backend": provider_report.get(
-                "depth_backend",
-                debug_info.get("depth_backend_resolved", debug_info.get("runtime_depth_backend", "unknown")),
-            ),
-            "stereo_backend": stereo_backend,
+            "depth_backend": depth_backend,
+            "stereo_backend": status_stereo_backend,
             "stereo_backend_reason": (
                 "mps_fused_vulkan" if mac_fused_viewer and stereo_reason == "not_resolved"
                 else "native_coreml_metal_deferred_warp" if native_coreml_local_metal
                 else "native_coreml_metal_vulkan_gpu_warp_host_handoff" if native_coreml_vulkan
+                else "frame_sbs_backend_selected"
+                if stereo_reason == "not_resolved" and direct_sbs_backend_present
                 else stereo_reason or "not_reported"
             ),
+            "sbs_backend": direct_sbs_backend or None,
             "fallback": bool(attempts or fallback_reasons),
             "coreml_fallback": bool(
-                not native_coreml_vulkan
-                or provider_report.get("depth_backend") != "coreml"
-                or provider_report.get("fallback_reason")
+                coreml_requested
+                and (
+                    not native_coreml_vulkan
+                    or str(depth_backend).strip().casefold() != "coreml"
+                    or provider_report.get("fallback_reason")
+                )
             ),
             "fallback_reasons": fallback_reasons,
             "adapter_luid": debug_info.get("capture_adapter_luid"),
             "adapter_uuid": debug_info.get("capture_adapter_uuid"),
             "pci_bdf": debug_info.get("capture_pci_bdf"),
             "adapter_identity": debug_info.get("capture_adapter_identity"),
-            "gpu_vendor": debug_info.get("gpu_vendor")
-            or provider_report.get("gpu_vendor")
-            or getattr(getattr(runtime, "config", None), "gpu_vendor", "unknown"),
+            "gpu_vendor": gpu_vendor,
             "resource_kind": debug_info.get("capture_resource_kind"),
             "resource_format": debug_info.get("capture_resource_format"),
             "capture_size": debug_info.get("capture_size"),

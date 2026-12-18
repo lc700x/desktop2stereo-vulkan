@@ -27,6 +27,13 @@ def test_default_registry_contains_d2s_models():
     assert len(registry.names()) >= 42
 
 
+def test_depthpro_large_uses_gui_native_resolution():
+    spec = ModelRegistry.default().get("DepthPro-Large")
+
+    assert spec.default_resolution == 1536
+    assert GUI_MODEL_CATALOG["DepthPro-Large"]["resolutions"] == [1536]
+
+
 def test_depth_runtime_config_resolves_model_dir_from_model_name():
     config = DepthRuntimeConfig(model_id="Distill-Any-Depth-Base", cache_dir="./models")
 
@@ -125,7 +132,7 @@ def test_zipdepth_runtime_config_preserves_selected_variant():
 
 
 def test_zipdepth_download_cache_uses_variant_checkpoint(monkeypatch, tmp_path):
-    import stereo_runtime.depth_provider as depth_provider
+    from stereo_runtime import depth_provider
 
     def fake_download(model_id, filename, cache_dir, endpoint):
         path = resolve_model_dir(model_id, cache_dir) / filename

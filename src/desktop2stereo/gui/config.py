@@ -207,6 +207,7 @@ DEFAULTS = {
     "Vulkan Projection RCAS Sharpness": 0.5,
     "Vulkan Projection Screen Oversample": 1.5,
     "Display Mode": "Half-SBS",
+    "Precision": "FP16",
     "FP16": True,
     "torch.compile": False,
     "TensorRT": False,
@@ -404,9 +405,22 @@ class _IndentedSafeDumper(yaml.SafeDumper):
         return super().increase_indent(flow, False)
 
 
+def _settings_write_path(path):
+    """Redirect benchmark settings writes without changing production callers."""
+    override = os.environ.get("D2S_SETTINGS_WRITE_PATH", "").strip()
+    if not override:
+        return path
+    try:
+        basename = os.path.basename(os.fspath(path)).casefold()
+    except TypeError:
+        return path
+    return override if basename == "settings.yaml" else path
+
+
 def save_yaml(path, cfg):
     if not HAVE_YAML:
         return False, "PyYAML not installed"
+    path = _settings_write_path(path)
     try:
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -417,6 +431,12 @@ def save_yaml(path, cfg):
                 allow_unicode=True,
                 sort_keys=False,
             )
+        if os.path.exists(path):
+            with open(path, "rb") as current, open(tmp, "rb") as pending:
+                identical = current.read() == pending.read()
+            if identical:
+                os.remove(tmp)
+                return True, ""
         os.replace(tmp, path)
         return True, ""
     except Exception as e:

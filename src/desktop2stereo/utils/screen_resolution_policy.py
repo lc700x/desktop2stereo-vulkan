@@ -244,12 +244,15 @@ def build_projection_screen_sampling_plan(
             quality_height=height,
         )
     # Oversampling may sharpen a minified screen, but it must not force an
-    # artificial upscale beyond the source texture. Preserve the existing
-    # EASU path when the requested footprint is already larger than the source.
-    oversampled_width = float(footprint_width) * oversample
-    unquantized_width = (
-        oversampled_width if oversampled_width <= width else float(footprint_width)
-    )
+    # artificial upscale beyond the source texture. A footprint at or beyond
+    # the source extent keeps the existing EASU path. Otherwise cap the
+    # supersampled extent at the source size so an exact 2.0x request at a
+    # half-source footprint uses native resolution instead of collapsing back
+    # to the unoversampled footprint.
+    if footprint_width >= width:
+        unquantized_width = float(footprint_width)
+    else:
+        unquantized_width = min(float(width), float(footprint_width) * oversample)
     quality_width = max(
         PROJECTION_QUALITY_WIDTH_QUANTUM,
         int(

@@ -3,6 +3,7 @@
 #include "d2s_screen_light_curtain.glsl"
 
 layout(constant_id = 0) const bool screen_underlay = false;
+layout(constant_id = 1) const bool preserve_source_alpha = false;
 
 layout(set = 0, binding = 0) uniform sampler2D screen_texture;
 layout(set = 0, binding = 1, std430) readonly buffer ScreenCropState {
@@ -232,9 +233,18 @@ void main() {
         : (params.size_curve.w > 0.5
             ? sample_pixel_area(media_uv)
             : texture(screen_texture, crop_source_uv(media_uv)));
+    if (preserve_source_alpha && params.center.w < 0.0) {
+        // EASU filters colour only. Keep the source texture's antialiased
+        // alpha so transparent tool textures do not become opaque Quads in
+        // the desktop XR preview.
+        color.a = texture(screen_texture, crop_source_uv(media_uv)).a;
+    }
     float opacity = params.size_curve.w < -0.5
         ? clamp(dot(color.rgb, vec3(0.299, 0.587, 0.114)) * 0.35, 0.0, 0.35)
         : 1.0;
+    if (preserve_source_alpha) {
+        opacity *= color.a;
+    }
     if (crop_state.target_viewport.z > 0.5 && params.size_curve.w >= -0.5) {
         vec2 crop_min = crop_min_uv();
         vec2 crop_span = crop_max_uv() - crop_min;

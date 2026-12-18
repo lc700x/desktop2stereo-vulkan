@@ -1751,7 +1751,16 @@ class MediaCaptureSource:
             self._media_timing_identity = identity
             captured_at = metadata.get("capture_poll_returned_at")
             if previous is not None and captured_at is not None:
-                latency = float(at) - float(captured_at)
+                # Measure preparation cost at runtime-ready time, not at
+                # presentation time. ``at`` is the scheduled presentation
+                # deadline and therefore includes intentional playback waiting;
+                # feeding that wait back into the preparation lead makes the
+                # viewer schedule frames progressively later each cycle.
+                ready_at = metadata.get("runtime_ready_at")
+                if ready_at is None:
+                    ready_at = metadata.get("viewer_ready_at")
+                measured_at = ready_at if ready_at is not None else at
+                latency = float(measured_at) - float(captured_at)
                 if math.isfinite(latency) and 0.0 <= latency <= 0.25:
                     samples = getattr(self, "_media_prepare_latency_samples", None)
                     if samples is None:

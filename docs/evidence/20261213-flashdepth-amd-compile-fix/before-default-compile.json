@@ -1,0 +1,169 @@
+{
+  "source": "20261213-official-backend-compare-amd-series",
+  "model": "FlashDepth-S",
+  "input_shape": [
+    294,
+    518
+  ],
+  "output_shape": [
+    294,
+    518
+  ],
+  "compiled": {
+    "status": "ok",
+    "first_call_ms": 25987.47049999656,
+    "timings": {
+      "count": 2,
+      "mean_ms": 7.573749997391133,
+      "median_ms": 7.573749997391133,
+      "p95_ms": 7.6206999947316945,
+      "fps": 132.03498931763812
+    },
+    "raw_shape": [
+      1,
+      294,
+      518
+    ],
+    "depth_shape": [
+      1,
+      1,
+      294,
+      518
+    ],
+    "device": "cuda:0",
+    "gpu_only": true,
+    "stats": {
+      "finite": true,
+      "nonfinite_count": 0,
+      "zero_count": 0,
+      "min_value": 9.999999974752427e-07,
+      "max_value": 1.0,
+      "mean_value": 0.44688329100608826
+    },
+    "provider": {
+      "model_name": "FlashDepth-S",
+      "model_id": "Eyeline-Labs/FlashDepth",
+      "backend": "torch.compile",
+      "precision": "fp16",
+      "gpu_only": true,
+      "implementation": "stereo_runtime.onnx_export.NativeFlashDepthOnnxExportWrapper",
+      "input_shape": [
+        294,
+        518
+      ]
+    },
+    "compile_wall_ms": 26012.0115000027
+  },
+  "original": {
+    "status": "ok",
+    "first_call_ms": 14.481500002148096,
+    "timings": {
+      "count": 2,
+      "mean_ms": 11.273149997578003,
+      "median_ms": 11.273149997578003,
+      "p95_ms": 11.50029999553226,
+      "fps": 88.70635095025317
+    },
+    "raw_shape": [
+      1,
+      294,
+      518
+    ],
+    "depth_shape": [
+      1,
+      1,
+      294,
+      518
+    ],
+    "device": "cuda:0",
+    "gpu_only": true,
+    "stats": {
+      "finite": true,
+      "nonfinite_count": 0,
+      "zero_count": 0,
+      "min_value": 9.999999974752427e-07,
+      "max_value": 1.0,
+      "mean_value": 0.12481443583965302
+    }
+  },
+  "accelerated": {
+    "status": "ok",
+    "first_call_ms": 9.32699999975739,
+    "timings": {
+      "count": 2,
+      "mean_ms": 6.061999996745726,
+      "median_ms": 6.061999996745726,
+      "p95_ms": 6.193699999130331,
+      "fps": 164.96205881504977
+    },
+    "provider": {
+      "provider": "MIGraphX",
+      "model_name": "FlashDepth-S",
+      "model_id": "Eyeline-Labs/FlashDepth",
+      "depth_resolution": 518,
+      "cache_dir": "F:\\d2s-gui-local-cache",
+      "load_mode": "local_files_only",
+      "depth_backend": "migraphx_rocm",
+      "runtime": "migraphx-fp16",
+      "onnx_path": "F:\\d2s-gui-local-cache\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp16_294x518.onnx",
+      "execution_provider": "MIGraphX ROCm",
+      "fallback_reason": null,
+      "io_binding": false,
+      "dlpack": false,
+      "native_io_binding": false,
+      "native_output_backing": false,
+      "native_io_reason": null,
+      "output_device": "cuda",
+      "trt_lib_dirs": null,
+      "raw_output_semantics": "relative_inverse_depth",
+      "dibr_output_semantics": "relative_inverse_depth",
+      "model_profile": "spatial-temporal-off",
+      "zero_copy_output": true,
+      "host_readback_bytes": 0,
+      "coreml_compute_units": null,
+      "coreml_compute_plan": null,
+      "coreml_artifact_path": null,
+      "temporal_history_weight": 0.0,
+      "requested_precision": "fp16",
+      "executed_precision": "fp16",
+      "gpu_only": true,
+      "cpu_fallback_rejected": false
+    },
+    "depth_shape": [
+      1,
+      1,
+      294,
+      518
+    ],
+    "device": "cuda:0",
+    "gpu_only": true,
+    "stats": {
+      "finite": true,
+      "nonfinite_count": 0,
+      "zero_count": 0,
+      "min_value": 9.999999974752427e-07,
+      "max_value": 1.0,
+      "mean_value": 0.12485979497432709
+    }
+  },
+  "comparisons": {
+    "accelerated_vs_original": {
+      "shape_match": true,
+      "max_abs_diff": 0.0025845468044281006,
+      "mean_abs_diff": 0.00012573329149745405,
+      "cosine": 0.9999995827674866
+    },
+    "accelerated_vs_compiled": {
+      "shape_match": true,
+      "max_abs_diff": 0.9367849826812744,
+      "mean_abs_diff": 0.32393771409988403,
+      "cosine": 0.6519796848297119
+    },
+    "original_vs_compiled": {
+      "shape_match": true,
+      "max_abs_diff": 0.9367849826812744,
+      "mean_abs_diff": 0.32398590445518494,
+      "cosine": 0.6518009901046753
+    }
+  }
+}

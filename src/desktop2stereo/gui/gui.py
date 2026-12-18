@@ -15,6 +15,7 @@ ensure_vendored_flet_view()
 
 import flet as ft
 from utils import VERSION, OS_NAME, bootstrap_settings
+from utils.process_exit import finish_process
 from .builders import GUIBuilderMixin
 from .handlers import GUIHandlerMixin
 from .config_mgr import GUIConfigMixin
@@ -103,6 +104,10 @@ class Desktop2StereoGUI(
         self._model_download_running = False
         self._model_download_task = None
         self._instance_activation_task = None
+        self._startup_defer_precision = True
+        self._precision_refresh_task = None
+        self._precision_requested_key = None
+        self._precision_refresh_cache = {}
 
     async def setup(self):
         try:
@@ -199,6 +204,8 @@ class Desktop2StereoGUI(
         self._fit_window_to_content(update=False, resize_window=True)
         self.page.window.visible = True
         self.page.update()
+        self._startup_defer_precision = False
+        self._refresh_precision_options()
         self._device_startup_task = asyncio.create_task(
             self.populate_devices_after_startup()
         )
@@ -364,4 +371,8 @@ async def _async_main(page: ft.Page):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        exit_code = main()
+    except SystemExit as exc:
+        exit_code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    finish_process(exit_code)

@@ -212,12 +212,14 @@ class DistillAnyDepthBaseTensorRtOrt:
             providers=[
                 ("TensorrtExecutionProvider", trt_options),
                 "CUDAExecutionProvider",
-                "CPUExecutionProvider",
             ],
         )
         active = session.get_providers()
         if "TensorrtExecutionProvider" not in active:
             raise RuntimeError(f"TensorRT provider did not activate; active providers: {active}")
+        forbidden = [provider for provider in active if provider == "CPUExecutionProvider"]
+        if forbidden:
+            raise RuntimeError(f"CPU execution is forbidden for GPU depth inference; active providers: {active}")
         print(
             "[TensorRT] ONNXRuntime TensorRT EP loaded:"
             f" onnx={self.onnx_path}"

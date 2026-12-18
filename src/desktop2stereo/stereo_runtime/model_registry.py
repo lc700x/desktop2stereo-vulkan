@@ -83,13 +83,27 @@ def resolve_model_dir(model_id: str, cache_dir: str | Path = "./models") -> Path
     return Path(cache_dir) / ("models--" + str(model_id).replace("/", "--"))
 
 
+MODEL_ID_ALIASES = {
+    # The original MoGe-3 repositories were migrated to Microsoft's
+    # organization and had their weights removed. Keep legacy IDs resolving to
+    # the canonical repository so older settings and caches fail cleanly with
+    # an explicit download instead of an opaque missing-weights error.
+    "ruicheng/moge-3-vitl": "microsoft/moge-3-vitl",
+    "ruicheng/moge-3-vitg": "microsoft/moge-3-vitg",
+}
+
+
 class ModelRegistry:
     def __init__(self, specs: Iterable[DepthModelSpec]) -> None:
         self._by_name: dict[str, DepthModelSpec] = {}
         self._by_id: dict[str, DepthModelSpec] = {}
         for spec in specs:
             self._by_name[_key(spec.name)] = spec
-            self._by_id.setdefault(_key(spec.model_id), spec)
+            canonical_key = _key(spec.model_id)
+            self._by_id.setdefault(canonical_key, spec)
+            for legacy_id, canonical_id in MODEL_ID_ALIASES.items():
+                if _key(canonical_id) == canonical_key:
+                    self._by_id.setdefault(_key(legacy_id), spec)
 
     @classmethod
     def default(cls) -> ModelRegistry:
@@ -220,7 +234,13 @@ DEFAULT_MODEL_SPECS: tuple[DepthModelSpec, ...] = (
     DepthModelSpec("zoedepth-nyu-kitti", "Intel/zoedepth-nyu-kitti", "zoedepth", "metric_z_depth"),
     DepthModelSpec("zoedepth-nyu", "Intel/zoedepth-nyu", "zoedepth", "metric_z_depth"),
     DepthModelSpec("zoedepth-kitti", "Intel/zoedepth-kitti", "zoedepth", "metric_z_depth"),
-    DepthModelSpec("DepthPro-Large", "apple/DepthPro-hf", "depthpro", "metric_z_depth"),
+    DepthModelSpec(
+        "DepthPro-Large",
+        "apple/DepthPro-hf",
+        "depthpro",
+        "metric_z_depth",
+        default_resolution=1536,
+    ),
     DepthModelSpec(
         "DepthPro2-S",
         DEPTHPRO2_MODEL_ID,
@@ -271,21 +291,21 @@ DEFAULT_MODEL_SPECS: tuple[DepthModelSpec, ...] = (
     ),
     DepthModelSpec(
         "MoGe3-L",
-        "Ruicheng/moge-3-vitl",
+        "microsoft/moge-3-vitl",
         "moge-3",
         "metric_z_depth",
         weight_files=("model.pt",),
-        license_id="mit",
+        license_id="cc-by-nc-sa-4.0",
         full_fidelity_backends=("pytorch_cuda", "pytorch_rocm", "pytorch_mps", "coreml"),
         compat_profile="spatial-refine-off",
     ),
     DepthModelSpec(
         "MoGe3-G",
-        "Ruicheng/moge-3-vitg",
+        "microsoft/moge-3-vitg",
         "moge-3",
         "metric_z_depth",
         weight_files=("model.pt",),
-        license_id="mit",
+        license_id="cc-by-nc-sa-4.0",
         full_fidelity_backends=("pytorch_cuda", "pytorch_rocm", "pytorch_mps", "coreml"),
         compat_profile="spatial-refine-off",
     ),

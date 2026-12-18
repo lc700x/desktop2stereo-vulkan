@@ -1,16 +1,17 @@
 import sys
 from pathlib import Path
 
-from path_config import APP_ROOT
-
 import torch
+from path_config import APP_ROOT
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP_ROOT))
 
 from stereo_runtime.model_artifacts import artifact_paths_for_model
+from stereo_runtime.model_impl.video_depth_anything.vda2_s import VideoDepthAnything
 from stereo_runtime.onnx_export import (
     _da3_preset,
+    _deterministic_randperm_for_export,
     _is_da3_model,
     _load_da3_checkpoint,
     _quiet_onnx_export_warnings,
@@ -76,11 +77,64 @@ def test_da3_safetensors_loader_handles_shared_layernorm_aliases(tmp_path):
     assert torch.equal(target.right.bias, source.right.bias)
 
 
+def test_deterministic_randperm_export_context_restores_torch_function():
+    original_randperm = torch.randperm
+    original_randint = torch.randint
+    original_quantile = torch.quantile
+
+    with _deterministic_randperm_for_export():
+        assert torch.randperm(5).tolist() == [0, 1, 2, 3, 4]
+        assert torch.randint(0, 10, (3,)).tolist() == [0, 1, 2]
+        assert torch.quantile(torch.tensor([0.0, 1.0]), 0.5).item() == 0.5
+
+    assert torch.randperm is original_randperm
+    assert torch.randint is original_randint
+    assert torch.quantile is original_quantile
+
+
 def test_default_output_path_uses_actual_dtype_name():
     path = artifact_paths_for_model("xingyang1/Distill-Any-Depth-Large-hf", cache_dir=ROOT / "models").onnx_path_for_dtype("fp16")
 
     assert path.name == "model_fp16_294x518.onnx"
     assert "models--xingyang1--Distill-Any-Depth-Large-hf" in str(path)
+
+
+def test_video_depth_export_defaults_to_official_temporal_head(monkeypatch):
+    calls = []
+
+    class TemporalHead:
+        def __call__(self, features, patch_h, patch_w, frame_length, **kwargs):
+            calls.append(("temporal", frame_length))
+            return torch.ones(1, 1, 28, 28), ["state"]
+
+    class BaseHead:
+        def __call__(self, features, patch_h, patch_w):
+            calls.append(("base", 0))
+            return torch.zeros(1, 1, 28, 28)
+
+    class Harness:
+        head = TemporalHead()
+        _head_forward_base = BaseHead()
+
+    monkeypatch.setattr(torch.jit, "is_tracing", lambda: True)
+    depth, _ = VideoDepthAnything.forward_depth(
+        Harness(),
+        features=[],
+        x_shape=(1, 1, 3, 28, 28),
+    )
+    assert calls == [("temporal", 1)]
+    assert float(depth.min()) == 1.0
+
+    harness = Harness()
+    harness._d2s_export_base_head = True
+    calls.clear()
+    depth, _ = VideoDepthAnything.forward_depth(
+        harness,
+        features=[],
+        x_shape=(1, 1, 3, 28, 28),
+    )
+    assert calls == [("base", 0)]
+    assert float(depth.max()) == 0.0
 
 
 def test_probe_model_dtype_rejects_all_zero_output():

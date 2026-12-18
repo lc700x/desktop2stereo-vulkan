@@ -54,7 +54,7 @@ def _model_license(name):
     if name.startswith("DepthPro2-"):
         return {"license_id": "apple-research-only", "research_only": False}
     if name.startswith("MoGe3-"):
-        return {"license_id": "mit", "research_only": False}
+        return {"license_id": "cc-by-nc-sa-4.0", "research_only": False}
     if name.startswith("FlashDepth-"):
         return {"license_id": "apache-2.0", "research_only": False}
     return {}

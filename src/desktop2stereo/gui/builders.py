@@ -1,30 +1,51 @@
 """GUI Builder Mixin — UI construction, layout calculation, window sizing."""
-import os
 import asyncio
 import logging
+import os
+
 import flet as ft
-from utils import OS_NAME, DEFAULT_PORT
+from utils import DEFAULT_PORT, OS_NAME
 from utils.xr_headset_presets import xr_headset_options, xr_headset_to_display
+
+from .capture_sources import (
+    PRIMARY_MONITOR_SUFFIX,
+    get_capture_tool_options,
+    get_default_windows_capture_tool,
+    get_primary_monitor_index,
+    list_monitors,
+)
 from .config import (
-    DEFAULTS, DEFAULT_FAMILIES, DEFAULT_MODEL_LIST,
-    FAMILY_SIZE_TO_MODEL, FAMILY_TO_SIZES,
-    environment_display_label, get_environment_model_options,
-    load_environment_display_names, parse_model_name, GUI_MODEL_CATALOG,
+    DEFAULT_FAMILIES,
+    DEFAULT_MODEL_LIST,
+    DEFAULTS,
+    FAMILY_TO_SIZES,
+    GUI_MODEL_CATALOG,
+    environment_display_label,
+    get_environment_model_options,
+    load_environment_display_names,
+    parse_model_name,
 )
 from .controls import (
-    FONT_SIZE, SCALE, CompactDisplayField, CompactDropdown, CompactTextField,
-    S, set_label_align_width,
-)
-from .paths import BASE_DIR
-from .localization import UI_MESSAGES
-from .theme import color
-from .capture_sources import (
-    PRIMARY_MONITOR_SUFFIX, get_capture_tool_options,
-    get_default_windows_capture_tool, get_primary_monitor_index,
-    list_monitors, list_windows,
+    FONT_SIZE,
+    SCALE,
+    CompactDisplayField,
+    CompactDropdown,
+    CompactTextField,
+    S,
+    set_label_align_width,
 )
 from .devices import DEVICES
-
+from .localization import UI_MESSAGES
+from .paths import BASE_DIR
+from .theme import color
+from .ui_components import (
+    action_button_style,
+    make_semantic_slider,
+    ui_radius,
+)
+from .ui_components import (
+    panel_border as shared_panel_border,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,66 +61,10 @@ PANEL_PADDING_Y = S(8)
 
 
 def _main_menu_action_style(variant: str) -> ft.ButtonStyle:
-    state = ft.ControlState
-    neutral_background = color("surface")
-
-    if variant == "primary":
-        backgrounds = {
-            state.DEFAULT: color("primary"),
-            state.HOVERED: color("primary_hover"),
-            state.PRESSED: color("primary"),
-            state.FOCUSED: color("primary_hover"),
-            state.DISABLED: neutral_background,
-        }
-        foregrounds = {
-            state.DEFAULT: color("primary_state_text"),
-            state.HOVERED: color("primary_state_text"),
-            state.PRESSED: color("primary_state_text"),
-            state.FOCUSED: color("primary_state_text"),
-            state.DISABLED: color("text_disabled"),
-        }
-    elif variant == "danger":
-        backgrounds = {
-            state.DEFAULT: color("action_destructive"),
-            state.HOVERED: color("action_destructive_hover"),
-            state.PRESSED: color("action_destructive_pressed"),
-            state.FOCUSED: color("action_destructive_hover"),
-            state.DISABLED: neutral_background,
-        }
-        foregrounds = {
-            state.DEFAULT: color("action_destructive_text"),
-            state.HOVERED: color("action_destructive_text"),
-            state.PRESSED: color("action_destructive_text"),
-            state.FOCUSED: color("action_destructive_text"),
-            state.DISABLED: color("text_disabled"),
-        }
-    elif variant == "secondary":
-        backgrounds = {
-            state.DEFAULT: color("primary_container"),
-            state.HOVERED: color("primary_hover"),
-            state.PRESSED: color("primary"),
-            state.FOCUSED: color("primary_hover"),
-            state.DISABLED: neutral_background,
-        }
-        foregrounds = {
-            state.DEFAULT: color("primary_state_text"),
-            state.HOVERED: color("primary_state_text"),
-            state.PRESSED: color("primary_state_text"),
-            state.FOCUSED: color("primary_state_text"),
-            state.DISABLED: color("text_disabled"),
-        }
-    else:
-        raise ValueError(f"Unknown main-menu button variant: {variant}")
-
-    return ft.ButtonStyle(
-        bgcolor=backgrounds,
-        color=foregrounds,
-        elevation=0,
-        # Keep actions visually distinct from the pill-shaped dropdowns.
-        shape=ft.RoundedRectangleBorder(radius=S(7)),
+    return action_button_style(
+        variant,
+        radius=S(ui_radius("button")),
         padding=ft.Padding(S(12), S(4), S(12), S(4)),
-        text_style=ft.TextStyle(weight=ft.FontWeight.W_600),
-        animation_duration=120,
     )
 
 
@@ -362,6 +327,7 @@ class GUIBuilderMixin:
             self.antialiasing_label, self.stereo_preset_label, self.parallax_budget_label,
             self.scene_reset_label, self.edge_dilation_label, self.mask_feather_label, self.hole_fill_mode_label,
             self.depth_separation_label, self.parallel_inference_label,
+            self.precision_label,
             self.acceleration_label, self.computing_device_label, self.capture_tool_label,
             self.target_fps_label, self.render_policy_label, self.render_fixed_label,
             self.render_min_dimension_label, self.run_mode_label, self.xr_headset_label,
@@ -464,13 +430,32 @@ class GUIBuilderMixin:
             ),
             style=_main_menu_action_style("secondary"),
         )
-        self.fp16_cb = ft.Checkbox(scale=SCALE, visual_density=ft.VisualDensity.COMPACT, label="FP16")
+        precision_tooltip = (
+            "Depth inference precision. Only modes that pass the production quality, validity, "
+            "GPU-only, and speed gates for the selected GPU, accelerator, model, and resolution "
+            "are listed. Slower or lower-accuracy modes are hidden; CPU fallback is disabled."
+        )
+        self.precision_label = ft.Text(
+            "Precision:", size=FONT_SIZE, tooltip=precision_tooltip
+        )
+        self.precision_dd = CompactDropdown(
+            options=["FP16", "FP32"],
+            value="FP16",
+            width=S(130),
+            on_select=self.on_precision_change,
+            tooltip=precision_tooltip,
+        )
+        self.precision_status_dot = ft.Text(
+            "🟢 Recommended",
+            size=FONT_SIZE,
+            tooltip="Precision status: green = available, yellow = testing/experimental, red = disabled.",
+        )
         parallel_inference_tooltip = (
             "Pipelines depth inference with SBS synthesis. Two workers are recommended; "
             "three workers use more VRAM and may not improve throughput."
         )
         self.parallel_inference_label = ft.Text(
-            "Parallel Inference:", size=FONT_SIZE, width=S(130),
+            "Parallel Inference:", size=FONT_SIZE,
             tooltip=parallel_inference_tooltip,
         )
         self.parallel_inference_dd = CompactDropdown(
@@ -488,7 +473,9 @@ class GUIBuilderMixin:
 
         # Row 2: Depth resolution + Depth Quick
         self.depth_resolution_label = ft.Text("Depth Resolution:", size=FONT_SIZE, width=S(130))
-        self.depth_res_dd = CompactDropdown(options=[], width=S(130))
+        self.depth_res_dd = CompactDropdown(
+            options=[], width=S(130), on_select=self.on_depth_resolution_change
+        )
         self.convergence_label = ft.Text("Convergence:", size=FONT_SIZE, width=S(130))
         conv_options = [f"{i / 100:.2f}" for i in range(-50, 101, 5)]
         self.convergence_dd = CompactDropdown(width=S(130),
@@ -612,8 +599,11 @@ class GUIBuilderMixin:
             label="Cross Eyed", value=False, on_change=self.on_stereo_hot_param_change)
         stereo_row4 = ft.Row([
             self.parallel_inference_label, self.parallel_inference_dd,
-            ft.Container(width=S(40)), self.cross_eyed_cb,
-            ft.Container(width=S(20)), self.fp16_cb,
+            ft.Container(width=S(25)), self.cross_eyed_cb,
+        ], spacing=1)
+        precision_row = ft.Row([
+            self.precision_label, self.precision_dd,
+            ft.Container(width=S(8)), self.precision_status_dot,
         ], spacing=1)
 
         self.color_brightness_label = ft.Text("Color Brightness:", size=FONT_SIZE, width=S(130))
@@ -700,7 +690,7 @@ class GUIBuilderMixin:
             self.projection_screen_oversample_dd,
         ], spacing=1)
 
-        self._advanced_stereo_rows = [convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3, stereo_row3b, stereo_row3c, stereo_row4]
+        self._advanced_stereo_rows = [convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3, stereo_row3b, stereo_row3c, stereo_row4, precision_row]
 
         # Acceleration group
         self.acceleration_label = ft.Text("Acceleration:", size=FONT_SIZE, width=S(130))
@@ -942,14 +932,16 @@ class GUIBuilderMixin:
         self.row7a = ft.Row([
             self.run_mode_label, self.run_mode_dd, self.lossless_cb, self.lsfg_cb,
         ], spacing=1)
+        self._xr_headset_row_gap = ft.Container(width=S(8))
+        self._xr_headset_display_mode_gap = ft.Container(width=S(40))
         self.xr_headset_row = ft.Row(
             [
                 self.xr_headset_label,
                 self.xr_headset_dd,
-                ft.Container(width=S(8)),
+                self._xr_headset_row_gap,
                 self.openxr_floating_widget_cb,
                 self.openxr_controls_button,
-                ft.Container(width=S(40)),
+                self._xr_headset_display_mode_gap,
                 self.display_mode_label,
                 self.display_mode_dd,
             ],
@@ -1157,19 +1149,12 @@ class GUIBuilderMixin:
             on_click=self.on_media_forward,
             disabled=True,
         )
-        self.media_seek_slider = ft.Slider(
-            min=0,
-            max=1,
+        self.media_seek_slider = make_semantic_slider(
+            "seek",
+            minimum=0,
+            maximum=1,
             value=0,
             height=S(34),
-            active_color=color("primary"),
-            inactive_color=color("track"),
-            thumb_color=color("primary_hover"),
-            overlay_color={
-                ft.ControlState.HOVERED: ft.Colors.with_opacity(0.20, color("primary_hover")),
-                ft.ControlState.FOCUSED: ft.Colors.with_opacity(0.24, color("outline")),
-                ft.ControlState.PRESSED: ft.Colors.with_opacity(0.28, color("primary_hover")),
-            },
             expand=1,
             on_change_end=self.on_media_seek,
         )
@@ -1192,20 +1177,13 @@ class GUIBuilderMixin:
             width=S(48),
             no_wrap=True,
         )
-        self.media_volume_slider = ft.Slider(
-            min=0,
-            max=1,
+        self.media_volume_slider = make_semantic_slider(
+            "volume",
+            minimum=0,
+            maximum=1,
             value=1,
             height=S(34),
             width=S(125),
-            active_color=color("media_volume_fill"),
-            inactive_color=color("media_volume_track"),
-            thumb_color=color("media_volume_fill_hover"),
-            overlay_color={
-                ft.ControlState.HOVERED: ft.Colors.with_opacity(0.20, color("media_volume_fill_hover")),
-                ft.ControlState.FOCUSED: ft.Colors.with_opacity(0.24, color("outline")),
-                ft.ControlState.PRESSED: ft.Colors.with_opacity(0.28, color("media_volume_fill_hover")),
-            },
             on_change=self.on_media_volume,
         )
         self.media_status_text = ft.Text(
@@ -1246,12 +1224,7 @@ class GUIBuilderMixin:
             spacing=COMPONENT_GAP,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
-        panel_border = ft.Border(
-            ft.BorderSide(1, ft.Colors.with_opacity(0.55, color("outline"))),
-            ft.BorderSide(1, ft.Colors.with_opacity(0.55, color("outline"))),
-            ft.BorderSide(1, ft.Colors.with_opacity(0.55, color("outline"))),
-            ft.BorderSide(1, ft.Colors.with_opacity(0.55, color("outline"))),
-        )
+        panel_border = shared_panel_border("outline", opacity=0.55)
         self.media_controls_row = ft.Container(
             content=ft.Column(
                 [
@@ -1264,7 +1237,7 @@ class GUIBuilderMixin:
             padding=ft.Padding(PANEL_PADDING_X, PANEL_PADDING_Y, PANEL_PADDING_X, PANEL_PADDING_Y),
             bgcolor=color("surface"),
             border=panel_border,
-            border_radius=S(14),
+            border_radius=S(ui_radius("control")),
             visible=False,
         )
 
@@ -1332,7 +1305,7 @@ class GUIBuilderMixin:
         depth_group = ft.Container(
             ft.Column([self._depth_stereo_group_heading, row0, row1, stereo_row0, hole_fill_row, advanced_stereo_row,
                        convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3,
-                       stereo_row3b, stereo_row3c, stereo_row4, self.row4a, self.row4b, self.row4d], spacing=ROW_GAP),
+                       stereo_row3b, stereo_row3c, stereo_row4, precision_row, self.row4a, self.row4b, self.row4d], spacing=ROW_GAP),
             border=ft.Border(ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE),
                              ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE)),
             border_radius=6, padding=ft.Padding(PANEL_PADDING_X, PANEL_PADDING_Y, PANEL_PADDING_X, PANEL_PADDING_Y))
@@ -1864,6 +1837,7 @@ class GUIBuilderMixin:
             if saved_label:
                 self.device_dd.value = saved_label
             self.on_device_change(None)
+            self._refresh_precision_options()
             saved_capture_tool = self._config.get(
                 "Capture Tool", DEFAULTS["Capture Tool"]
             )

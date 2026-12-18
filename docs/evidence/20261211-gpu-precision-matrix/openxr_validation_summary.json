@@ -1,0 +1,34 @@
+{
+  "validation": "pass",
+  "runtime": "local OpenXR-Simulator",
+  "backend": "cuda",
+  "gpu": "NVIDIA GeForce RTX 5070 Ti",
+  "profile": "GUI Reset Defaults",
+  "depth_model": "Distill-Any-Depth-Small",
+  "depth_resolution": 518,
+  "runtime_depth_backend": "tensorrt_native",
+  "rc": 0,
+  "captures": 311,
+  "presents": 311,
+  "source_frame_range": [0, 310],
+  "session_state": 5,
+  "presented_layers_min": 5,
+  "presented_layers_max": 7,
+  "refresh_hz": 90.0000009,
+  "media": {
+    "decode_backend": "nvdec",
+    "decode_fallback_reason": "",
+    "source_width": 1280,
+    "source_height": 720,
+    "source_fps": 30.0
+  },
+  "swapchain_eye_sizes": [[1843, 2016], [1843, 2016]],
+  "eye_image_sizes": [[1280, 720], [1280, 720]],
+  "elapsed_seconds": 37.26948480000101,
+  "scenario_errors": [],
+  "missing_media_paths": [],
+  "notes": [
+    "The run used a synthetic 12-second 30fps video to avoid duplicate still-image frames.",
+    "Every accepted media frame reached presentation; no CPU inference fallback or runtime error was observed."
+  ]
+}

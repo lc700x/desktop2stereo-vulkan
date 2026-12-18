@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from ...depth_provider import (
 )
 from ...depth_upsample import DepthUpsampleMode, _upsample_depth_canonical
 from ...output import ensure_bchw
+from ...precision import PrecisionMode
 from ...progress import activity_progress, emit_progress_event, status_write, write_bytes_with_progress
 from .tensorrt_ort import ensure_tensorrt_dll_path
 
@@ -139,8 +141,9 @@ def _tensorrt_needs_attention_stabilization(model_id: str, model_name: str) -> b
     return any(
         token in key
         for token in (
-            "moge3-g",
-            "moge-3-g",
+            "infinidepth",
+            "moge3-",
+            "moge-3-",
             "moge-3-vitg",
         )
     )
@@ -630,26 +633,105 @@ def _parse_tensorrt_onnx(parser: Any, onnx_path: Path) -> bool:
         return parser.parse(data)
 
 
+def _make_tensorrt_entropy_calibrator(
+    trt: Any,
+    samples: Sequence[torch.Tensor],
+    cache_path: str | Path | None,
+    *,
+    device: torch.device,
+):
+    """Create a TensorRT entropy calibrator backed by torch samples."""
+    if not samples:
+        raise ValueError("INT8 TensorRT calibration requires at least one input sample")
+
+    class _TensorRtEntropyCalibrator(trt.IInt8EntropyCalibrator2):
+        def __init__(self) -> None:
+            super().__init__()
+            self._samples = [sample.detach().contiguous() for sample in samples]
+            self._cache_path = Path(cache_path) if cache_path is not None else None
+            self._device = device
+            self._index = 0
+            first = self._samples[0]
+            if first.device.type != "cuda":
+                first = first.to(device=device)
+            self._device_batch = torch.empty_like(first, device=device)
+
+        def get_batch_size(self) -> int:
+            return 1
+
+        def get_batch(self, names: Sequence[str]) -> list[int] | None:
+            del names
+            if self._index >= len(self._samples):
+                return None
+            sample = self._samples[self._index].to(device=self._device, non_blocking=False)
+            if tuple(sample.shape) != tuple(self._device_batch.shape):
+                raise ValueError(
+                    "calibration sample shape changed: "
+                    f"expected {tuple(self._device_batch.shape)}, got {tuple(sample.shape)}"
+                )
+            self._device_batch.copy_(sample)
+            self._index += 1
+            torch.cuda.synchronize(self._device)
+            return [int(self._device_batch.data_ptr())]
+
+        def read_calibration_cache(self) -> bytes | None:
+            if self._cache_path is None or not self._cache_path.is_file():
+                return None
+            return self._cache_path.read_bytes()
+
+        def write_calibration_cache(self, cache: bytes) -> None:
+            if self._cache_path is None:
+                return
+            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+            self._cache_path.write_bytes(bytes(cache))
+
+    return _TensorRtEntropyCalibrator()
+
+
+def _resolve_build_precision(*, precision: PrecisionMode | None, fp16: bool | None) -> PrecisionMode:
+    if precision is not None:
+        return precision
+    if fp16 is None:
+        return "fp16"
+    return "fp16" if fp16 else "fp32"
+
+
 def build_native_tensorrt_engine(
     onnx_path: str | Path,
     engine_path: str | Path,
     *,
-    fp16: bool = True,
+    precision: PrecisionMode | None = None,
+    fp16: bool | None = None,
+    calibration_data: Sequence[torch.Tensor] | None = None,
+    calibration_cache_path: str | Path | None = None,
     workspace_gb: int = 4,
     force: bool = False,
+    stabilize_sensitive_layers: bool = False,
 ) -> Path:
     onnx_path = Path(onnx_path)
     engine_path = Path(engine_path)
+    precision = _resolve_build_precision(precision=precision, fp16=fp16)
     if engine_path.exists() and not force:
         return engine_path
     if not onnx_path.exists():
         raise FileNotFoundError(f"ONNX file not found: {onnx_path}")
+    if precision == "int8" and not calibration_data:
+        raise ValueError("INT8 TensorRT builds require calibration data")
+    if precision == "int4" and not calibration_data:
+        raise ValueError("INT4 TensorRT builds require calibration data")
+    if precision in {"nvfp4", "mxfp4"}:
+        from stereo_runtime.onnx_fp4_quantization import quantization_available
+
+        available, reason = quantization_available(precision)
+        if not available:
+            raise RuntimeError(reason)
 
     print(
         "[TensorRT] building native engine:"
         f" onnx={_compact_artifact_path(onnx_path)}"
         f" engine={_compact_artifact_path(engine_path)}"
-        f" dtype={'fp16' if fp16 else 'fp32'}"
+        f" precision={precision}"
+        f" calibration_samples={len(calibration_data or ())}"
         f" workspace_gb={workspace_gb}"
         f" force={force}",
         flush=True,
@@ -663,16 +745,129 @@ def build_native_tensorrt_engine(
     network = builder.create_network(1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH))
     parser = trt.OnnxParser(network, logger)
 
-    with activity_progress(f"Parsing ONNX for TensorRT: {onnx_path.name}"):
-        parsed = _parse_tensorrt_onnx(parser, onnx_path)
+    quantization_source = onnx_path
+    if precision == "fp8":
+        from stereo_runtime.onnx_fp8_quantization import quantize_onnx_fp8
+
+        quantization_source = engine_path.with_name(
+            f"{engine_path.stem}_fp8_qdq.onnx"
+        )
+        quantize_onnx_fp8(
+            onnx_path,
+            quantization_source,
+            calibration_data=calibration_data or (),
+        )
+    elif precision == "int8":
+        from stereo_runtime.onnx_fp8_quantization import quantize_onnx_int8_modelopt
+
+        quantization_source = engine_path.with_name(
+            f"{engine_path.stem}_int8_modelopt_qdq.onnx"
+        )
+        quantize_onnx_int8_modelopt(
+            onnx_path,
+            quantization_source,
+            calibration_data=calibration_data or (),
+        )
+    elif precision in {"nvfp4", "mxfp4", "int4"}:
+        from stereo_runtime.onnx_fp4_quantization import prepare_quantized_onnx
+
+        precision_tag = "int4" if precision == "int4" else precision
+        quantization_source = engine_path.with_name(
+            f"{engine_path.stem}_{precision_tag}_qdq.onnx"
+        )
+        prepare_quantized_onnx(
+            precision,
+            onnx_path,
+            quantization_source,
+            calibration_data=calibration_data or (),
+        )
+
+    if precision in {"int8", "fp8", "int4", "nvfp4", "mxfp4"}:
+        from stereo_runtime.migraphx_quantization import lower_onnx_float_ops_to_fp16
+
+        if quantization_source == onnx_path:
+            quantization_source = engine_path.with_name(
+                f"{engine_path.stem}_{precision}_mixed_fp16.onnx"
+            )
+            source_for_lowering = onnx_path
+        else:
+            source_for_lowering = quantization_source
+        with activity_progress(
+            f"Lowering {precision.upper()} fallback layers to FP16: {quantization_source.name}"
+        ):
+            lower_onnx_float_ops_to_fp16(source_for_lowering, quantization_source)
+
+    try:
+        with activity_progress(f"Parsing ONNX for TensorRT: {quantization_source.name}"):
+            parsed = _parse_tensorrt_onnx(parser, quantization_source)
+    finally:
+        if quantization_source != onnx_path:
+            from stereo_runtime.migraphx_quantization import remove_onnx_with_external_data
+
+            remove_onnx_with_external_data(quantization_source)
     if not parsed:
         errors = [str(parser.get_error(index)) for index in range(parser.num_errors)]
         raise RuntimeError("TensorRT ONNX parse failed: " + "; ".join(errors))
 
     config = builder.create_builder_config()
-    if fp16:
+    if stabilize_sensitive_layers:
+        stabilized_layers = 0
+        # Force only the QK score MatMul and its Softmax. These are the two
+        # numerically sensitive attention boundaries; forcing every MatMul
+        # prevents TensorRT tactical fusion and can make large engines take
+        # hours to build. The remaining attention/projection MatMuls stay FP16.
+        for layer_index in range(network.num_layers):
+            layer = network.get_layer(layer_index)
+            is_score_matmul = (
+                layer.type == trt.LayerType.MATRIX_MULTIPLY
+                and str(layer.name).endswith("/attn/MatMul")
+            )
+            if layer.type != trt.LayerType.SOFTMAX and not is_score_matmul:
+                continue
+            layer.precision = trt.float32
+            stabilized_layers += 1
+        if stabilized_layers:
+            print(
+                f"[TensorRT] forced {stabilized_layers} sensitive attention layers to FP32",
+                flush=True,
+            )
+    if precision == "fp16":
         config.set_flag(trt.BuilderFlag.FP16)
-    config.set_flag(trt.BuilderFlag.TF32)
+        # Allow TF32 for layers that cannot remain safely in FP16. This keeps
+        # the requested FP16 fast path while avoiding all-NaN attention tails.
+        config.set_flag(trt.BuilderFlag.TF32)
+        # Stabilized ONNX graphs use explicit FP32 attention-score casts. Honor
+        # those constraints so TensorRT does not silently execute them in FP16.
+        if hasattr(trt.BuilderFlag, "OBEY_PRECISION_CONSTRAINTS"):
+            config.set_flag(trt.BuilderFlag.OBEY_PRECISION_CONSTRAINTS)
+    elif precision == "fp8":
+        if not hasattr(trt.BuilderFlag, "FP8"):
+            raise RuntimeError(
+                "This TensorRT build does not expose BuilderFlag.FP8"
+            )
+        config.set_flag(trt.BuilderFlag.FP8)
+        # FP8-capable layers use FP8; unsupported layers retain a safe FP16 path.
+        config.set_flag(trt.BuilderFlag.FP16)
+    elif precision == "int8":
+        config.set_flag(trt.BuilderFlag.INT8)
+        # TensorRT weak-typed networks reject INT8+FP8 mixed precision on
+        # Blackwell. Keep FP16 as the validated fallback for INT8 graphs;
+        # FP8 remains a separate target-precision build.
+        config.set_flag(trt.BuilderFlag.FP16)
+        if hasattr(trt.QuantizationFlag, "CALIBRATE_BEFORE_FUSION"):
+            config.set_quantization_flag(trt.QuantizationFlag.CALIBRATE_BEFORE_FUSION)
+    elif precision in {"nvfp4", "mxfp4"}:
+        if not hasattr(trt.BuilderFlag, "FP4"):
+            raise RuntimeError("This TensorRT build does not expose BuilderFlag.FP4")
+        config.set_flag(trt.BuilderFlag.FP4)
+        config.set_flag(trt.BuilderFlag.FP16)
+    elif precision == "int4":
+        if not hasattr(trt.BuilderFlag, "INT4"):
+            raise RuntimeError("This TensorRT build does not expose BuilderFlag.INT4")
+        config.set_flag(trt.BuilderFlag.INT4)
+        config.set_flag(trt.BuilderFlag.FP16)
+    else:
+        config.set_flag(trt.BuilderFlag.TF32)
     if hasattr(trt.BuilderFlag, "SPARSE_WEIGHTS"):
         config.set_flag(trt.BuilderFlag.SPARSE_WEIGHTS)
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, int(workspace_gb) << 30)
@@ -685,6 +880,17 @@ def build_native_tensorrt_engine(
     profile = builder.create_optimization_profile()
     profile.set_shape(input_tensor.name, input_shape, input_shape, input_shape)
     config.add_optimization_profile(profile)
+    calibrator = None
+    if precision == "int8":
+        calibrator = _make_tensorrt_entropy_calibrator(
+            trt,
+            calibration_data or (),
+            calibration_cache_path,
+            device=torch.device("cuda"),
+        )
+        config.int8_calibrator = calibrator
+        if hasattr(config, "set_calibration_profile"):
+            config.set_calibration_profile(profile)
 
     build_desc = f"Building TensorRT engine: {engine_path.name}"
     monitor = _attach_tensorrt_progress_monitor(trt, config, build_desc)
@@ -720,6 +926,8 @@ class DistillAnyDepthBaseNativeTensorRt:
         cache_dir: str | Path | None = None,
         onnx_path: str | Path | None = None,
         onnx_dtype: str = "auto",
+        precision: PrecisionMode = "fp16",
+        calibration_dir: str | Path | None = None,
         engine_path: str | Path | None = None,
         model_id: str = DISTILL_ANY_DEPTH_BASE_MODEL_ID,
         model_name: str = DISTILL_ANY_DEPTH_BASE_NAME,
@@ -740,6 +948,8 @@ class DistillAnyDepthBaseNativeTensorRt:
         self.cache_dir = Path(cache_dir) if cache_dir is not None else default_lab_cache_dir()
         self._explicit_onnx_path = Path(onnx_path) if onnx_path is not None else None
         self.onnx_dtype = str(onnx_dtype)
+        self.precision = precision
+        self.calibration_dir = Path(calibration_dir) if calibration_dir is not None else None
         self._explicit_engine_path = Path(engine_path) if engine_path is not None else None
         self.onnx_path = self._explicit_onnx_path or default_onnx_path(self.cache_dir)
         if self._explicit_engine_path is not None:
@@ -763,6 +973,7 @@ class DistillAnyDepthBaseNativeTensorRt:
         self._last_raw_output_stats: _TensorRtOutputStats | None = None
         self._frame_count = 0
         self._raw_output_validation_interval = 60
+        self._safe_fp32_engine_attempted = False
         self.depth_resolution = max(1, int(depth_resolution))
         self.local_files_only = bool(local_files_only)
         self.force_download = bool(force_download)
@@ -783,7 +994,11 @@ class DistillAnyDepthBaseNativeTensorRt:
             cache_dir=str(self.cache_dir),
             load_mode="local_onnx_native_tensorrt",
             depth_backend="tensorrt_native_graph" if self.use_cuda_graph else "tensorrt_native",
-            runtime=("tensorrt-native-cudagraph" if self.use_cuda_graph else "tensorrt-native") + ("-profile-sync" if self.profile_sync else "-async"),
+            runtime=(
+                "tensorrt-native-cudagraph" if self.use_cuda_graph else "tensorrt-native"
+            )
+            + f"-{self.precision}"
+            + ("-profile-sync" if self.profile_sync else "-async"),
             onnx_path=str(self.onnx_path),
             io_binding=False,
             output_device="cuda",
@@ -852,6 +1067,19 @@ class DistillAnyDepthBaseNativeTensorRt:
                     engine_path = engine_path.with_name(f"{engine_path.stem}_attnfp32{engine_path.suffix}")
         return stabilized_onnx, engine_path
 
+    def _mark_rebuild_if_engine_stale(self) -> None:
+        if (
+            self.engine_path.is_file()
+            and self.onnx_path.is_file()
+            and self.engine_path.stat().st_mtime_ns < self.onnx_path.stat().st_mtime_ns
+        ):
+            print(
+                "[TensorRT] ONNX is newer than the cached engine; rebuilding: "
+                f"{_compact_artifact_path(self.engine_path)}",
+                flush=True,
+            )
+            self.force_rebuild = True
+
     def _ensure_artifacts_for_input(self, height: int, width: int) -> None:
         input_size = self._preprocessor.input_size(height, width)
         if self._explicit_onnx_path is not None or self._explicit_engine_path is not None:
@@ -861,9 +1089,45 @@ class DistillAnyDepthBaseNativeTensorRt:
                 or input_size
             )
             onnx_path, engine_path = self._stabilize_fp16_artifacts(self.onnx_path, self.engine_path)
+            if (
+                engine_path.is_file()
+                and onnx_path.is_file()
+                and engine_path.stat().st_mtime_ns < onnx_path.stat().st_mtime_ns
+            ):
+                print(
+                    "[TensorRT] ONNX is newer than the cached engine; rebuilding: "
+                    f"{_compact_artifact_path(engine_path)}",
+                    flush=True,
+                )
+                self.force_rebuild = True
             self._set_artifact_paths(onnx_path, engine_path, fixed_size)
             return
         if self._artifact_input_size == input_size and self.engine_path.exists():
+            return
+        if self.precision in {"fp8", "int8", "int4", "nvfp4", "mxfp4"}:
+            cfg = DepthProviderConfig(
+                model_id=self.model_id,
+                model_name=self.model_name,
+                device=self.device,
+                cache_dir=self.cache_dir,
+                local_files_only=self.local_files_only,
+                force_download=self.force_download,
+                onnx_dtype="fp32",
+                precision=self.precision,
+                build_engine=False,
+                force_rebuild=False,
+            )
+            artifacts = _prepare_accelerated_artifacts(cfg, build_trt=False, input_size=input_size)
+            if artifacts.selected_onnx_path is None:
+                raise FileNotFoundError(
+                    f"FP32 ONNX artifact not found for {self.model_id} at input size {input_size}"
+                )
+            self._set_artifact_paths(
+                artifacts.paths.onnx_path_for_dtype("fp32"),
+                artifacts.paths.trt_path_for_precision(self.precision),
+                input_size,
+            )
+            self._mark_rebuild_if_engine_stale()
             return
         cfg = DepthProviderConfig(
             model_id=self.model_id,
@@ -873,6 +1137,7 @@ class DistillAnyDepthBaseNativeTensorRt:
             local_files_only=self.local_files_only,
             force_download=self.force_download,
             onnx_dtype=self.onnx_dtype,
+            precision=self.precision,
             build_engine=self.build_engine,
             force_rebuild=self.force_rebuild,
         )
@@ -886,6 +1151,7 @@ class DistillAnyDepthBaseNativeTensorRt:
             artifacts.paths.trt_path_for_dtype(dtype_name),
         )
         self._set_artifact_paths(onnx_path, engine_path, input_size)
+        self._mark_rebuild_if_engine_stale()
 
     def load(self) -> NativeTensorRtEngine | None:
         if self._engine is not None:
@@ -905,15 +1171,67 @@ class DistillAnyDepthBaseNativeTensorRt:
             self._ensure_artifacts_for_input(294, 518)
         if self._explicit_onnx_path is None and self._explicit_engine_path is None and self._artifact_input_size is None:
             return None
-        if self.build_engine or self.force_rebuild or not self.engine_path.exists():
-            build_native_tensorrt_engine(self.onnx_path, self.engine_path, fp16=self.dtype == torch.float16, force=self.force_rebuild)
+        def build_current_engine() -> None:
+            calibration_data = None
+            calibration_cache_path = None
+            if self.precision in {"int8", "fp8", "int4"}:
+                from ...calibration_data import prepare_sample_inputs, split_bundled_samples
+
+                calibration_paths, _validation_paths = split_bundled_samples(self.calibration_dir)
+                fixed_size = self._artifact_input_size or self._preprocessor.input_size(294, 518)
+                calibration_data = prepare_sample_inputs(
+                    self._preprocessor,
+                    calibration_paths,
+                    height=fixed_size[0],
+                    width=fixed_size[1],
+                    device=self.device,
+                )
+                calibration_cache_path = Path(str(self.engine_path) + ".calib")
+            build_native_tensorrt_engine(
+                self.onnx_path,
+                self.engine_path,
+                precision=self.precision,
+                calibration_data=calibration_data,
+                calibration_cache_path=calibration_cache_path,
+                force=True,
+                stabilize_sensitive_layers=(
+                    self._attention_stabilization or self._fp16_residual_stabilization
+                ),
+            )
+
+        # `build_engine` means "allowed to build if missing" (for example when the
+        # TensorRT precision is selected). Only an explicit Recompile or a missing
+        # plan should rebuild an existing cached engine; otherwise every launch
+        # pays the full TensorRT compilation latency again.
+        if self.force_rebuild or not self.engine_path.exists():
+            build_current_engine()
         trt_lib_dirs = ensure_tensorrt_dll_path()
-        self._engine = NativeTensorRtEngine(
-            self.engine_path,
-            device=self.device,
-            dtype=self.dtype,
-            execution_slot_count=self.execution_slot_count,
-        )
+        try:
+            self._engine = NativeTensorRtEngine(
+                self.engine_path,
+                device=self.device,
+                dtype=self.dtype,
+                execution_slot_count=self.execution_slot_count,
+            )
+        except RuntimeError as exc:
+            # TensorRT plans are device-specific even though they live under the
+            # model cache. Reuse across GPUs, driver upgrades, or a cache copied
+            # from another machine must rebuild the plan rather than fail.
+            if "failed to deserialize TensorRT engine" not in str(exc):
+                raise
+            print(
+                "[TensorRT] cached engine is incompatible with this device; rebuilding: "
+                f"{_compact_artifact_path(self.engine_path)}",
+                flush=True,
+            )
+            self.engine_path.unlink(missing_ok=True)
+            build_current_engine()
+            self._engine = NativeTensorRtEngine(
+                self.engine_path,
+                device=self.device,
+                dtype=self.dtype,
+                execution_slot_count=self.execution_slot_count,
+            )
         self._preprocessor.fixed_input_size = self._engine.input_image_size
         compact_engine_path = Path(self.engine_path.parent.name) / self.engine_path.name
         print(
@@ -962,8 +1280,74 @@ class DistillAnyDepthBaseNativeTensorRt:
         self._frame_count += 1
         return frame_index < 2 or frame_index % self._raw_output_validation_interval == 0
 
+    def _activate_safe_fp32_engine(self, reason: str) -> bool:
+        if self.precision != "fp16" or self._safe_fp32_engine_attempted:
+            return False
+        info = getattr(self, "info", None)
+        model_key = " ".join(
+            str(value or "")
+            for value in (
+                getattr(self, "model_id", None),
+                getattr(self, "model_name", None),
+                getattr(info, "model_id", None),
+                getattr(info, "model_name", None),
+            )
+        ).casefold()
+        if "moge" in model_key:
+            # TensorRT 10.14 on Blackwell can abort the display driver while
+            # compiling a MoGe FP32/TF32 Myelin fallback (ForeignNode/Clip).
+            # Fail closed instead of attempting a driver-risking rebuild.
+            print(
+                "[TensorRT] refusing automatic FP32/TF32 rebuild for MoGe after "
+                f"invalid FP16 output: {reason}",
+                flush=True,
+            )
+            return False
+        self._safe_fp32_engine_attempted = True
+        safe_engine_path = self.engine_path.with_name(
+            f"{self.engine_path.stem}_fp32safe{self.engine_path.suffix}"
+        )
+        needs_build = (
+            not safe_engine_path.is_file()
+            or safe_engine_path.stat().st_mtime_ns < self.onnx_path.stat().st_mtime_ns
+        )
+        build_native_tensorrt_engine(
+            self.onnx_path,
+            safe_engine_path,
+            precision="fp32",
+            force=needs_build,
+            workspace_gb=4,
+        )
+        self.engine_path = safe_engine_path
+        self.precision = "fp32"
+        self._engine = None
+        self._cuda_graph_prepared = False
+        previous = self.info.fallback_reason
+        fallback_reason = (
+            f"FP16 TensorRT output was invalid ({reason}); using GPU FP32/TF32 engine"
+        )
+        self.info = replace(
+            self.info,
+            runtime="tensorrt-native-fp32-safe",
+            executed_precision="fp32",
+            fallback_reason=f"{previous}; {fallback_reason}" if previous else fallback_reason,
+        )
+        print(f"[TensorRT] {fallback_reason}", flush=True)
+        return True
+
     def predict_profile(self, rgb: torch.Tensor) -> DepthProfileResult:
-        result = self._predict_profile_once(rgb)
+        try:
+            result = self._predict_profile_once(rgb)
+        except RuntimeError as exc:
+            reason = str(exc)
+            if (
+                "invalid raw depth" not in reason
+                and "invalid normalized depth" not in reason
+            ):
+                raise
+            if not self._activate_safe_fp32_engine(reason):
+                raise
+            result = self._predict_profile_once(rgb)
         stats = self._last_raw_output_stats
         if stats is not None and not stats.valid:
             raise RuntimeError(

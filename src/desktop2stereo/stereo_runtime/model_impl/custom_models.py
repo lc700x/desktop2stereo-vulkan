@@ -116,6 +116,21 @@ def load_depth_pro_2(
     return model.eval(), spec
 
 
+def _convert_inference_parameters_to_buffers(model: Any) -> None:
+    """Freeze a loaded model without PyTorch AOT parameter weakrefs.
+
+    MoGe inference is immutable. Converting parameters to buffers keeps the same
+    state-dict names and values while avoiding a PyTorch 2.11 AOTAutograd
+    weakref failure on Windows CUDA when torch.compile traces parameter views.
+    """
+    for module in model.modules():
+        for name, parameter in list(module._parameters.items()):
+            if parameter is None:
+                continue
+            del module._parameters[name]
+            module.register_buffer(name, parameter.detach())
+
+
 def load_moge_3(
     *,
     model_name_or_id: str,
@@ -140,6 +155,7 @@ def load_moge_3(
         str(weights[0]),
         model_kwargs=model_kwargs,
     )
+    _convert_inference_parameters_to_buffers(model)
     return model.to(torch_device).eval(), spec
 
 
@@ -202,27 +218,12 @@ def _moge_point_map_to_depth(
     return torch.where(valid, depth, torch.full_like(depth, torch.inf))
 
 
-def predict_moge_3_depth(
-    model: Any,
-    rgb: torch.Tensor,
+def moge_3_depth_from_output(
+    output: dict[str, Any],
     *,
-    target_resolution: int = 518,
     apply_mask: bool = True,
 ) -> torch.Tensor:
-    """Run the stateless MoGe-3 path and return metric Z depth ``[B,H,W]``."""
-    rgb = rgb.to(dtype=model.dtype, device=model.device).clamp_(0.0, 1.0)
-    num_tokens = _moge_num_tokens(model, target_resolution)
-    with torch.inference_mode(), torch.autocast(
-        device_type=model.device.type,
-        dtype=torch.float16,
-        enabled=model.device.type in {"cuda", "mps"} and model.dtype != torch.float16,
-    ):
-        output = model.forward(
-            rgb,
-            num_tokens=num_tokens,
-            refine_steps=0,
-            return_per_step=False,
-        )
+    """Convert a raw MoGe output dictionary to metric Z depth."""
     points = output.get("points")
     if points is None:
         raise RuntimeError("MoGe-3 returned no point map")
@@ -235,6 +236,47 @@ def predict_moge_3_depth(
     if isinstance(metric_scale, torch.Tensor):
         depth = depth * metric_scale.float()[:, None, None]
     return depth
+
+
+def predict_moge_3_depth_core(
+    model: Any,
+    rgb: torch.Tensor,
+    *,
+    target_resolution: int = 518,
+    apply_mask: bool = True,
+) -> torch.Tensor:
+    """Run the compile-safe MoGe core on an already prepared GPU tensor."""
+    num_tokens = _moge_num_tokens(model, target_resolution)
+    output = model.forward(
+        rgb,
+        num_tokens=num_tokens,
+        refine_steps=0,
+        return_per_step=False,
+    )
+    return moge_3_depth_from_output(output, apply_mask=apply_mask)
+
+
+def predict_moge_3_depth(
+    model: Any,
+    rgb: torch.Tensor,
+    *,
+    target_resolution: int = 518,
+    apply_mask: bool = True,
+    force_fp32: bool = False,
+) -> torch.Tensor:
+    """Run the stateless MoGe-3 path and return metric Z depth ``[B,H,W]``."""
+    rgb = rgb.to(dtype=model.dtype, device=model.device).clamp_(0.0, 1.0)
+    with torch.inference_mode(), torch.autocast(
+        device_type=model.device.type,
+        dtype=torch.float16,
+        enabled=not force_fp32 and model.device.type in {"cuda", "mps"} and model.dtype != torch.float16,
+    ):
+        return predict_moge_3_depth_core(
+            model,
+            rgb,
+            target_resolution=target_resolution,
+            apply_mask=apply_mask,
+        )
 
 
 def _flashdepth_config(variant: str) -> dict[str, Any]:
@@ -316,6 +358,8 @@ def load_flashdepth(
 def predict_flashdepth(
     model: Any,
     rgb: torch.Tensor,
+    *,
+    force_fp32: bool = False,
 ) -> torch.Tensor:
     """Run the stateless FlashDepth compatibility path.
 
@@ -331,7 +375,7 @@ def predict_flashdepth(
     with torch.inference_mode(), torch.autocast(
         device_type=rgb.device.type,
         dtype=torch.float16,
-        enabled=rgb.device.type in {"cuda", "mps"} and rgb.dtype != torch.float16,
+        enabled=not force_fp32 and rgb.device.type in {"cuda", "mps"} and rgb.dtype != torch.float16,
     ):
         features = model.get_dpt_features(
             rgb,

@@ -1,0 +1,13 @@
+{
+  "backend": "rocm",
+  "profile": "GUI Reset Defaults",
+  "mode": "openxr",
+  "rc": 0,
+  "gpu": "AMD Radeon RX 9060 XT",
+  "elapsed_seconds": 41.813850399998046,
+  "captures": 712,
+  "presents": 286,
+  "observations": 43,
+  "scenario_errors": 0,
+  "missing_media": 0
+}

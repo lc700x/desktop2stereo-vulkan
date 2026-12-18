@@ -20,6 +20,13 @@ from streaming.audio import (
     query_ffmpeg_wasapi_audio_devices,
 )
 from stereo_runtime.render_size import _normalize_render_scale_tier
+from stereo_runtime.gpu_capabilities import (
+    BACKEND_MIGRAPHX,
+    BACKEND_TENSORRT,
+    detect_gpu_profile,
+    precision_capabilities,
+)
+from stereo_runtime.precision import QUANTIZED_PRECISIONS, precision_setting
 from streaming.stream_calibration import automatic_peak_bitrate_mbps
 from streaming.wasapi_audio import query_soundcard_loopback_devices
 from capture.media_browser import is_disc_directory
@@ -309,9 +316,13 @@ class GUIHandlerMixin:
         self._config["Depth Model"] = model
         self._last_applied_model_name = model
         self.update_depth_resolution_options(model)
+        self._config["Depth Resolution"] = self._parse_int(
+            getattr(getattr(self, "depth_res_dd", None), "value", None),
+            DEFAULTS["Depth Resolution"],
+        )
         self.auto_enable_optimizers_based_on_device()
-        if "CUDA" in self.device_dd.value:
-            if devices_module.IS_ROCM:
+        if devices_module.is_gpu_device_label(self.device_dd.value):
+            if devices_module.is_rocm_device_label(self.device_dd.value):
                 self.update_migraphx_visibility_based_on_model(model)
             else:
                 self.update_tensorrt_visibility_based_on_model(model)
@@ -319,7 +330,22 @@ class GUIHandlerMixin:
             self.update_coreml_visibility_based_on_model(model)
         elif "XPU" in self.device_dd.value:
             self.update_openvino_visibility_based_on_model(model)
+        self._refresh_precision_options()
         self._fit_window_to_content()
+        if (
+            not getattr(self, "_startup_defer_devices", False)
+            and hasattr(self, "_schedule_stereo_hot_save")
+        ):
+            self._schedule_stereo_hot_save()
+
+    def on_depth_resolution_change(self, e=None):
+        self._config["Depth Resolution"] = self._parse_int(
+            getattr(getattr(self, "depth_res_dd", None), "value", None),
+            DEFAULTS["Depth Resolution"],
+        )
+        self._refresh_precision_options()
+        if hasattr(self, "_schedule_stereo_hot_save"):
+            self._schedule_stereo_hot_save()
 
     def on_download_model(self, e=None):
         """Download the selected model without starting the pipeline."""
@@ -535,14 +561,15 @@ class GUIHandlerMixin:
         self._sync_nvfruc_visibility(device_label)
         self._sync_lsfg_visibility()
         self.auto_enable_optimizers_based_on_device()
+        self._refresh_precision_options()
         self._fit_window_to_content()
 
     def _sync_nvfruc_visibility(self, device_label=None):
         device_label = device_label if device_label is not None else self.device_dd.value
         is_nvidia_cuda = (
             OS_NAME == "Windows"
-            and "CUDA" in (device_label or "")
-            and not devices_module.IS_ROCM
+            and devices_module.is_gpu_device_label(device_label)
+            and not devices_module.is_rocm_device_label(device_label)
         )
         self.lossless_cb.visible = is_nvidia_cuda
         self.lossless_cb.disabled = not is_nvidia_cuda
@@ -559,8 +586,8 @@ class GUIHandlerMixin:
         )
 
     def _update_accelerator_visibility(self, device_label):
-        cuda = "CUDA" in device_label
-        rocm = cuda and devices_module.IS_ROCM
+        cuda = devices_module.is_gpu_device_label(device_label)
+        rocm = devices_module.is_rocm_device_label(device_label)
         dml = "DirectML" in device_label
         mps = "MPS" in device_label
         xpu = "XPU" in device_label
@@ -578,7 +605,11 @@ class GUIHandlerMixin:
         self.openvino_cb.visible = xpu
         self.openvino_cb.disabled = False
         self.recompile_openvino_cb.visible = self.openvino_cb.value if self.openvino_cb.visible else False
-        self.fp16_cb.visible = not (dml or mps)
+        precision_visible = cuda or xpu
+        self.precision_label.visible = precision_visible
+        if hasattr(self, "precision_label_cell"):
+            self.precision_label_cell.visible = precision_visible
+        self.precision_dd.visible = precision_visible
         self.acceleration_label.visible = not (dml or other)
         is_windows_or_mac = OS_NAME in ("Windows", "Darwin")
         capture_tool_visible = (
@@ -607,6 +638,229 @@ class GUIHandlerMixin:
             self.update_coreml_visibility_based_on_model(current_model)
         if xpu:
             self.update_openvino_visibility_based_on_model(current_model)
+
+    def on_precision_change(self, e):
+        precision = str(self.precision_dd.value or "").upper()
+        config = getattr(self, "_config", None)
+        if isinstance(config, dict):
+            config["Precision"] = precision
+            config["FP16"] = precision == "FP16"
+        quantized_settings = {
+            precision_setting(mode) for mode in QUANTIZED_PRECISIONS
+        }
+        if precision in quantized_settings and devices_module.is_gpu_device_label(self.device_dd.value):
+            active_cb = self.migraphx_cb if devices_module.is_rocm_device_label(self.device_dd.value) else self.tensorrt_cb
+            if active_cb.visible and not active_cb.disabled:
+                active_cb.value = True
+                if devices_module.is_rocm_device_label(self.device_dd.value):
+                    self._on_migraphx_toggle(None)
+                else:
+                    self._on_trt_toggle(None)
+        self._update_precision_status_indicator(precision)
+        self._safe_update(self.precision_status_dot)
+        self.on_stereo_hot_param_change(e)
+
+    def _precision_backend_for_device(self, device_label=None):
+        device_label = device_label or self.device_dd.value or ""
+        if not devices_module.is_gpu_device_label(device_label):
+            return None
+        if devices_module.is_rocm_device_label(device_label):
+            return BACKEND_MIGRAPHX
+        return BACKEND_TENSORRT
+
+    def _precision_request_key(self):
+        device_label = self.device_dd.value or ""
+        backend = self._precision_backend_for_device(device_label)
+        device_index = self.device_label_to_index.get(device_label, 0)
+        device_info = devices_module.DEVICES.get(device_index) or {}
+        device = device_info.get("Computing Device")
+        try:
+            long_edge = int(str(getattr(self, "depth_res_dd", None).value or "").strip())
+        except (TypeError, ValueError, AttributeError):
+            long_edge = None
+        return (device_label, device_index, device, backend, self.current_model_name, long_edge)
+
+    def _refresh_precision_options(self):
+        """Refresh precision capabilities without blocking the Flet event loop."""
+        if not hasattr(self, "precision_dd"):
+            return
+        if getattr(self, "_startup_defer_precision", False):
+            return
+        loop = getattr(self, "_loop", None)
+        if loop is None or loop.is_closed():
+            return
+        self._precision_requested_key = self._precision_request_key()
+        task = getattr(self, "_precision_refresh_task", None)
+        if task is not None and not task.done():
+            return
+        self._precision_refresh_task = loop.create_task(
+            self._refresh_precision_options_async()
+        )
+
+    async def _refresh_precision_options_async(self):
+        try:
+            while True:
+                request = self._precision_requested_key
+                if request is None:
+                    return
+                cached = self._precision_refresh_cache.get(request)
+                if cached is None:
+                    # Let the first frame and window fit settle before importing
+                    # TensorRT/ModelOpt and probing optional accelerator runtimes.
+                    await asyncio.sleep(0.05)
+                    cached = await asyncio.to_thread(
+                        self._compute_precision_options,
+                        request,
+                    )
+                    self._precision_refresh_cache[request] = cached
+                if request != self._precision_requested_key:
+                    continue
+                self._apply_precision_options(cached)
+                return
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:  # noqa: BLE001 - surface probe failures without killing the GUI
+            if getattr(self, "_closed", False):
+                return
+            self._apply_precision_options((None, None, f"{type(exc).__name__}: {exc}"))
+        finally:
+            self._precision_refresh_task = None
+
+    def _compute_precision_options(self, request):
+        _device_label, device_index, device, backend, model_name, long_edge = request
+        try:
+            profile = detect_gpu_profile(device, device_index=device_index)
+            capabilities = precision_capabilities(
+                profile,
+                backend=backend,
+                model_name=model_name,
+                long_edge=long_edge,
+            )
+            return profile, capabilities, None
+        except Exception as exc:  # noqa: BLE001 - probe failures are reported to the UI
+            return None, None, f"{type(exc).__name__}: {exc}"
+
+    def _apply_precision_options(self, result):
+        if getattr(self, "_closed", False) or not hasattr(self, "precision_dd"):
+            return
+        profile, capabilities, error = result
+        if error or capabilities is None:
+            options = ["FP16", "FP32"]
+            available = ["FP16 [Recommended]", "FP32 [Compatibility]"]
+            hidden = [f"capability probe failed: {error or 'unknown error'}"]
+            self._gpu_compute_profile = None
+            self._precision_capability_map = {}
+        else:
+            options = [cap.setting for cap in capabilities if cap.available]
+            available = [
+                f"{cap.setting} [{cap.classification}]"
+                for cap in capabilities
+                if cap.available
+            ]
+            hidden = [
+                f"{cap.setting}: {cap.reason}"
+                for cap in capabilities
+                if not cap.available and cap.mode != "fp32"
+            ]
+            self._gpu_compute_profile = profile
+            self._precision_capability_map = {
+                cap.setting: cap for cap in capabilities
+            }
+        if not options:
+            options = ["FP16"]
+            available = ["FP16 [Recommended]"]
+        current = str(self.precision_dd.value or "").upper()
+        if current not in options:
+            current = "FP16" if "FP16" in options else "FP32"
+        tooltip_parts = []
+        if profile is not None:
+            tooltip_parts.append(
+                f"GPU: {profile.vendor.upper()} {profile.architecture} ({profile.arch_token})"
+            )
+            tooltip_parts.append(f"Backend: {self._precision_backend_for_device() or 'GPU'}")
+        tooltip_parts.append("Available: " + ", ".join(available))
+        tooltip_parts.append(
+            "Production policy: FP16 is the default; only modes that pass the measured "
+            "quality, finite/zero, GPU-only, and speed gates are listed."
+        )
+        if hidden:
+            tooltip_parts.append("Hidden: " + " | ".join(hidden))
+        tooltip = "; ".join(tooltip_parts)
+        self.precision_dd.options = options
+        self.precision_dd.value = current
+        self.precision_dd.tooltip = tooltip
+        self.precision_label.tooltip = tooltip
+        self._update_precision_status_indicator(current)
+        self._safe_update(self.precision_dd, self.precision_label, self.precision_status_dot)
+
+    def _update_precision_status_indicator(self, current):
+        dot = getattr(self, "precision_status_dot", None)
+        if dot is None:
+            return
+        capability = self._precision_capability_map.get(current)
+        performance_hint = self._precision_speed_hint(capability)
+        accuracy_hint = self._precision_accuracy_hint(capability)
+        runtime_detail = performance_hint + accuracy_hint
+        if not runtime_detail and current in {"FP16", "FP32"}:
+            runtime_detail = " · Baseline"
+        if capability is not None and capability.available:
+            if capability.classification == "Experimental":
+                dot.value = f"🟡 Experimental{runtime_detail}"
+                dot.tooltip = (
+                    f"{current} is measured and quality-valid, but remains in testing "
+                    "because it does not meet the strict production gate."
+                )
+            elif capability.classification == "Recommended":
+                dot.value = f"🟢 Recommended{runtime_detail}"
+                dot.tooltip = (
+                    f"{current} is recommended for this GPU, model, runtime, "
+                    "and depth resolution."
+                )
+            else:
+                dot.value = f"🟢 {capability.classification}{runtime_detail}"
+                dot.tooltip = (
+                    f"{current} is available for this GPU, model, runtime, "
+                    "and depth resolution."
+                )
+            return
+        if current in {"FP16", "FP32"} and current in (self.precision_dd.options or []):
+            dot.value = "🟢 Available · Baseline"
+            dot.tooltip = f"{current} is available as a GPU baseline."
+            return
+        dot.value = "🔴 Disabled"
+        dot.tooltip = f"{current or 'This precision'} is disabled for the current GPU/model/runtime."
+
+    @staticmethod
+    def _precision_speed_hint(capability):
+        reason = str(getattr(capability, "reason", "") or "")
+        match = re.search(
+            r"pass:\s+([0-9]+(?:\.[0-9]+)?)x|FPS ratio\s+([0-9]+(?:\.[0-9]+)?)",
+            reason,
+        )
+        if not match:
+            return ""
+        return f" · {float(match.group(1) or match.group(2)):.2f}x"
+
+    @staticmethod
+    def _precision_accuracy_hint(capability):
+        accuracy_percent = getattr(capability, "accuracy_percent", None)
+        if isinstance(accuracy_percent, (int, float)):
+            return f" · {max(0.0, min(100.0, float(accuracy_percent))):.2f}%"
+        reason = str(getattr(capability, "reason", "") or "")
+        match = re.search(
+            r"(?:NMAE|normalized MAE)\s+([0-9]+(?:\.[0-9]+)?)",
+            reason,
+        )
+        if not match:
+            return ""
+        accuracy = max(0.0, min(100.0, (1.0 - float(match.group(1))) * 100.0))
+        return f" · {accuracy:.2f}%"
+
+    def _gpu_inference_allowed(self):
+        label = self.device_dd.value or ""
+        return devices_module.is_gpu_device_label(label) or any(
+            token in label for token in ("DirectML", "XPU", "MPS")
+        )
 
     def _on_trt_toggle(self, e):
         if e is not None:
@@ -657,13 +911,13 @@ class GUIHandlerMixin:
         recompile_cb = None
         disabled_by_model = False
 
-        if "CUDA" in device_label and devices_module.IS_ROCM:
+        if devices_module.is_rocm_device_label(device_label):
             active_key = "MIGraphX"
             recompile_key = "Recompile MIGraphX"
             active_cb = self.migraphx_cb
             recompile_cb = self.recompile_migraphx_cb
             disabled_by_model = any(kw in model_lower for kw in DISABLE_MIGRAPHX_KEYWORDS)
-        elif "CUDA" in device_label:
+        elif devices_module.is_gpu_device_label(device_label):
             active_key = "TensorRT"
             recompile_key = "Recompile TensorRT"
             active_cb = self.tensorrt_cb
@@ -721,8 +975,8 @@ class GUIHandlerMixin:
         if getattr(self, "_startup_defer_devices", False):
             return
         if (
-            "CUDA" in (self.device_dd.value or "")
-            and not devices_module.IS_ROCM
+            devices_module.is_gpu_device_label(self.device_dd.value)
+            and not devices_module.is_rocm_device_label(self.device_dd.value)
             and self._config.get("torch.compile") is None
         ):
             self.torch_compile_cb.value = True
@@ -731,7 +985,10 @@ class GUIHandlerMixin:
     def update_tensorrt_visibility_based_on_model(self, model_name):
         if not model_name:
             return
-        if not devices_module.IS_ROCM and "CUDA" in self.device_dd.value:
+        if (
+            devices_module.is_gpu_device_label(self.device_dd.value)
+            and not devices_module.is_rocm_device_label(self.device_dd.value)
+        ):
             should_disable = any(kw in model_name.lower() for kw in DISABLE_TRT_KEYWORDS)
             if should_disable:
                 self.tensorrt_cb.value = False
@@ -743,7 +1000,7 @@ class GUIHandlerMixin:
     def update_migraphx_visibility_based_on_model(self, model_name):
         if not model_name:
             return
-        if devices_module.IS_ROCM and "CUDA" in self.device_dd.value:
+        if devices_module.is_rocm_device_label(self.device_dd.value):
             should_disable = any(kw in model_name.lower() for kw in DISABLE_MIGRAPHX_KEYWORDS)
             if should_disable:
                 self.migraphx_cb.value = False
@@ -1385,9 +1642,9 @@ class GUIHandlerMixin:
         if self.run_mode_key == "Moonlight Streamer":
             if OS_NAME == "Darwin":
                 options = ["Auto", "Apple VideoToolbox"]
-            elif devices_module.IS_ROCM:
+            elif devices_module.is_rocm_device_label(getattr(self.device_dd, "value", "")):
                 options = ["Auto", "AMD AMF"]
-            elif "CUDA" in str(getattr(self.device_dd, "value", "")):
+            elif devices_module.is_gpu_device_label(getattr(self.device_dd, "value", "")):
                 options = ["Auto", "PyNvVideoCodec"]
             else:
                 options = ["Auto"]
@@ -2105,10 +2362,21 @@ class GUIHandlerMixin:
         is_openxr = mode == "OpenXR Link"
         self.display_mode_label.visible = not is_openxr
         self.display_mode_dd.visible = not is_openxr
-        # The target headset preset is shared by every output mode, so keep its
-        # dedicated row available independently of the current run mode.
-        self.xr_headset_label.visible = True
-        self.xr_headset_dd.visible = True
+        # The target headset preset only drives OpenXR projection targeting
+        # (headset-optimized render scale, screen size, controls). Local Viewer
+        # and streamers own their final display/encoder canvas, so a headset
+        # selector there would be misleading and is hidden.
+        self.xr_headset_label.visible = is_openxr
+        self.xr_headset_dd.visible = is_openxr
+        # The fixed left-column gaps only make sense with the headset controls.
+        # Hiding them keeps Display Mode left-aligned in Local Viewer/stream
+        # modes instead of leaving an empty indent.
+        headset_row_gap = getattr(self, "_xr_headset_row_gap", None)
+        if headset_row_gap is not None:
+            headset_row_gap.visible = is_openxr
+        display_mode_gap = getattr(self, "_xr_headset_display_mode_gap", None)
+        if display_mode_gap is not None:
+            display_mode_gap.visible = is_openxr
         self._sync_device_advanced_visibility(mode)
         openxr_controls_button = getattr(self, "openxr_controls_button", None)
         floating_widget_cb = getattr(self, "openxr_floating_widget_cb", None)
@@ -2375,7 +2643,7 @@ class GUIHandlerMixin:
                 else t["Download Model"]
             )
             self.download_model_btn.tooltip = t["tooltip_download_model"]
-        self.fp16_cb.label = t["FP16"]
+        self.precision_label.value = t["Precision:"]
         self.depth_resolution_label.value = t["Depth Resolution:"]
         self.convergence_label.value = t["Convergence:"]
         self.dynamic_convergence_label.value = t["Dynamic Convergence:"]

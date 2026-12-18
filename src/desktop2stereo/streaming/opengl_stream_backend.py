@@ -28,6 +28,9 @@ from typing import Any
 import numpy as np
 
 
+_WINDOWS_DLL_DIRECTORY_HANDLES: list[Any] = []
+
+
 @dataclass(frozen=True)
 class OpenGLFallbackCapabilities:
     available: bool
@@ -367,37 +370,178 @@ class _HipRuntimeAlias:
 class _HipOpenGLInterop(_CudaOpenGLInterop):
     """HIP equivalent of the CUDA/OpenGL graphics-resource adapter."""
 
+    def __init__(self, *, texture: int, width: int, height: int, gl_target: int) -> None:
+        super().__init__(
+            texture=texture, width=width, height=height, gl_target=gl_target
+        )
+        # Some ROCm/Windows OpenGL drivers successfully register and map a
+        # texture but reject hipMemcpy2DToArrayAsync on the mapped array.
+        # Verify the actual copy once before advertising HIP interop to the
+        # streaming path; otherwise it would fail on the first live frame.
+        try:
+            import torch
+
+            probe = torch.zeros((2, 2, 4), dtype=torch.uint8, device="cuda")
+            stream = int(torch.cuda.current_stream(device=probe.device).cuda_stream)
+            resources, array = self._resource_array(stream)
+            try:
+                self._check(
+                    self._cudart.cudaMemcpy2DToArrayAsync(
+                        array,
+                        ctypes.c_size_t(0),
+                        ctypes.c_size_t(0),
+                        ctypes.c_void_p(int(probe.data_ptr())),
+                        ctypes.c_size_t(8),
+                        ctypes.c_size_t(8),
+                        ctypes.c_size_t(2),
+                        ctypes.c_int(self._CUDA_MEMCPY_DEVICE_TO_DEVICE),
+                        ctypes.c_void_p(stream),
+                    ),
+                    "cudaMemcpy2DToArrayAsync(HIP interop probe)",
+                )
+            finally:
+                self._unmap(resources, stream)
+        except Exception as exc:
+            self.close()
+            raise RuntimeError(
+                f"HIP OpenGL interop mapped-array copy is unavailable: {exc}"
+            ) from exc
+
     @staticmethod
     def _load_cudart() -> Any:
+        """Find the versioned HIP runtime shipped by ROCm SDK wheels.
+
+        ROCm Python wheels install the shared library under
+        ``site-packages/_rocm_sdk_*/bin/amdhip64_7.dll`` (and the torch wheel
+        may carry another copy under ``torch/lib``). The plain
+        ``amdhip64.dll`` name is not present on those installations, so probe
+        the active interpreter, ROCm paths, PATH and ROCm SDK metadata before
+        giving up.
+        """
+        windows = platform.system() == "Windows"
         candidates: list[str] = []
-        hip_path = os.environ.get("HIP_PATH") or os.environ.get("ROCM_PATH")
-        if platform.system() == "Windows":
-            if hip_path:
-                candidates.append(str(Path(hip_path) / "bin" / "amdhip64.dll"))
-            candidates.append("amdhip64.dll")
+
+        def add_path(value: str | os.PathLike[str] | None) -> None:
+            if not value:
+                return
+            text = os.fspath(value).strip().strip('"')
+            if not text:
+                return
+            if any(char in text for char in "*?"):
+                path = Path(text)
+                try:
+                    if path.parent.is_dir():
+                        candidates.extend(
+                            str(match) for match in sorted(path.parent.glob(path.name))
+                        )
+                except OSError:
+                    return
+                return
+            candidates.append(text)
+
+        add_path(os.environ.get("D2S_HIP_RUNTIME_PATH"))
+        for env_name in ("HIP_PATH", "ROCM_PATH"):
+            root = os.environ.get(env_name, "").strip()
+            if root:
+                add_path(Path(root) / "bin" / ("amdhip64*.dll" if windows else "libamdhip64.so*"))
+
+        site_roots: list[Path] = []
+        try:
+            from runtime_paths import python_site_packages
+
+            site_roots.append(python_site_packages())
+        except Exception:
+            pass
+        if windows:
+            site_roots.append(Path(sys.prefix) / "Lib" / "site-packages")
+            site_roots.append(Path(__file__).resolve().parents[2] / "python3" / "Lib" / "site-packages")
         else:
-            if hip_path:
-                candidates.append(str(Path(hip_path) / "lib" / "libamdhip64.so"))
-            candidates.extend(["libamdhip64.so", "libamdhip64.so.6"])
-        for candidate in candidates:
+            site_roots.append(
+                Path(sys.prefix)
+                / "lib"
+                / f"python{sys.version_info.major}.{sys.version_info.minor}"
+                / "site-packages"
+            )
+            site_roots.append(Path(__file__).resolve().parents[2] / "python3" / "lib" / "site-packages")
+
+        seen_roots: set[str] = set()
+        for site in site_roots:
             try:
-                library = (
-                    ctypes.WinDLL(candidate)
-                    if platform.system() == "Windows"
-                    else ctypes.CDLL(candidate)
-                )
-                return _HipRuntimeAlias(library)
+                root_key = os.path.normcase(str(site.resolve()))
+            except OSError:
+                root_key = os.path.normcase(str(site))
+            if root_key in seen_roots:
+                continue
+            seen_roots.add(root_key)
+            if windows:
+                add_path(site / "torch" / "lib" / "amdhip64*.dll")
+                add_path(site / "_rocm_sdk_core" / "bin" / "amdhip64*.dll")
+                add_path(site / "_rocm_sdk_devel" / "bin" / "amdhip64*.dll")
+            else:
+                add_path(site / "torch" / "lib" / "libamdhip64.so*")
+                add_path(site / "_rocm_sdk_core" / "lib" / "libamdhip64.so*")
+                add_path(site / "_rocm_sdk_devel" / "lib" / "libamdhip64.so*")
+
+        try:
+            import rocm_sdk
+
+            for found in rocm_sdk.find_libraries("amdhip64"):
+                add_path(found)
+        except Exception:
+            pass
+
+        if windows:
+            for entry in os.environ.get("PATH", "").split(os.pathsep):
+                entry = entry.strip().strip('"')
+                if entry:
+                    add_path(Path(entry) / "amdhip64*.dll")
+            candidates.extend(["amdhip64.dll", "amdhip64_7.dll"])
+        else:
+            candidates.extend(["libamdhip64.so", "libamdhip64.so.6"])
+
+        if windows:
+            for candidate in candidates:
+                path = Path(candidate)
+                if not path.is_absolute():
+                    continue
+                try:
+                    handle = os.add_dll_directory(str(path.parent))
+                except (AttributeError, OSError):
+                    continue
+                _WINDOWS_DLL_DIRECTORY_HANDLES.append(handle)
+
+        required_symbols = (
+            "hipGraphicsGLRegisterImage",
+            "hipGraphicsMapResources",
+            "hipGraphicsUnmapResources",
+            "hipGraphicsSubResourceGetMappedArray",
+            "hipMemcpy2DToArrayAsync",
+            "hipMemcpy2DFromArrayAsync",
+            "hipGraphicsUnregisterResource",
+        )
+        seen_candidates: set[str] = set()
+        for candidate in candidates:
+            key = os.path.normcase(candidate)
+            if key in seen_candidates:
+                continue
+            seen_candidates.add(key)
+            try:
+                library = ctypes.WinDLL(candidate) if windows else ctypes.CDLL(candidate)
             except (OSError, TypeError):
                 continue
+            if not all(hasattr(library, name) for name in required_symbols):
+                continue
+            return _HipRuntimeAlias(library)
+
         located = ctypes.util.find_library("amdhip64")
         if located:
-            library = (
-                ctypes.WinDLL(located)
-                if platform.system() == "Windows"
-                else ctypes.CDLL(located)
-            )
-            return _HipRuntimeAlias(library)
-        raise RuntimeError("HIP Runtime library (amdhip64) is unavailable")
+            try:
+                library = ctypes.WinDLL(located) if windows else ctypes.CDLL(located)
+                if all(hasattr(library, name) for name in required_symbols):
+                    return _HipRuntimeAlias(library)
+            except (OSError, TypeError):
+                pass
+        raise RuntimeError("HIP Runtime library (amdhip64) with OpenGL interop is unavailable")
 
 
 class OpenGLFallbackBackend:

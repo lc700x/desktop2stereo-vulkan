@@ -268,6 +268,29 @@ def _model_gaussian_kernel(
     return kernel / kernel.sum().clamp_min(1e-6)
 
 
+def depth_display_response(
+    depth: torch.Tensor,
+    *,
+    gamma: float = 0.5,
+) -> torch.Tensor:
+    """Apply a display-only contrast curve to normalized inverse depth.
+
+    Some valid depth models concentrate most geometry in the dark half of the
+    linear response range (notably DA3 monocular Z-depth and FlashDepth's
+    sparse inverse response). Physical DIBR must keep the linear response, but
+    debug previews and evidence PNGs need enough mid-tone contrast to expose
+    noise and structure. This helper is GPU-friendly, finite-safe, and leaves
+    the true far-plane zero at zero.
+    """
+
+    gamma = float(gamma)
+    if not math.isfinite(gamma) or gamma <= 0.0:
+        raise ValueError(f"display gamma must be finite and positive, got {gamma!r}")
+    value = ensure_b1hw(depth).float()
+    value = torch.nan_to_num(value, nan=0.0, posinf=1.0, neginf=0.0).clamp_(0.0, 1.0)
+    return value if gamma == 1.0 else value.pow(gamma)
+
+
 def anti_alias_depth(
     depth: torch.Tensor,
     strength: float,

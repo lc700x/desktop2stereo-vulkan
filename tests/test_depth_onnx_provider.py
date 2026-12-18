@@ -12,6 +12,7 @@ sys.path.insert(0, str(APP_ROOT))
 from stereo_runtime.depth_onnx_provider import (
     DistillPreprocessor,
     ModelOnnxPreprocessor,
+    _dtype_from_onnx_name,
     _preprocess_distill_rgb,
     estimate_depth_onnx_cuda,
 )
@@ -60,8 +61,18 @@ def test_normalize_depth_uses_beta_percentile_bounds():
 
     mid = normalized[0, 0, 5, 0]
     assert 0.45 < float(mid) < 0.55
-    assert float(normalized.min()) == 0.0
+    from stereo_runtime.depth_provider import MIN_DEPTH_RESPONSE
+
+    assert float(normalized.min()) == pytest.approx(MIN_DEPTH_RESPONSE, rel=1e-5)
     assert float(normalized.max()) == 1.0
+
+
+def test_onnx_name_precision_ignores_internal_stabilization_suffixes():
+    fallback = torch.bfloat16
+
+    assert _dtype_from_onnx_name(Path("model_fp16_294x518_attnfp32.onnx"), fallback) is torch.float16
+    assert _dtype_from_onnx_name(Path("model_int8_qlinear_fp32cal_294x518.onnx"), fallback) is fallback
+    assert _dtype_from_onnx_name(Path("model_fp32_294x518.onnx"), fallback) is torch.float32
 
 
 def test_nvidia_provider_falls_back_when_onnx_missing(monkeypatch, tmp_path):
@@ -141,6 +152,19 @@ def test_create_depth_provider_falls_back_to_pytorch_when_ort_missing(monkeypatc
     assert isinstance(provider, DistillAnyDepthBase518)
     assert isinstance(provider, TorchDepthProvider)
     assert provider.info.depth_backend == "pytorch_cpu"
+
+
+def test_create_depth_provider_rejects_cpu_when_gpu_only(tmp_path):
+    with pytest.raises(RuntimeError, match="GPU-only depth inference"):
+        create_depth_provider(
+            DepthProviderConfig(
+                backend="onnx_cuda",
+                device="cpu",
+                cache_dir=tmp_path,
+                local_files_only=True,
+                gpu_only=True,
+            )
+        )
 
 
 def test_create_depth_provider_requires_ort_when_fallback_disabled(monkeypatch, tmp_path):
@@ -424,6 +448,41 @@ def test_infinidepth_onnx_preprocessor_uses_patch_16_without_normalization():
     assert float(actual.max()) <= 1.0
 
 
+def test_depthpro_large_onnx_preprocessor_uses_official_square_contract():
+    import torch.nn.functional as F
+
+    rgb = torch.rand(1, 3, 63, 97)
+    preprocessor = ModelOnnxPreprocessor(
+        model_id="apple/DepthPro-hf",
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        fixed_input_size=(16, 16),
+    )
+
+    assert preprocessor.input_size(63, 97) == (16, 16)
+    assert preprocessor._target_resolution == 1536
+
+    actual = preprocessor(rgb)
+    mean = torch.tensor((0.485, 0.456, 0.406)).view(1, 3, 1, 1)
+    std = torch.tensor((0.229, 0.224, 0.225)).view(1, 3, 1, 1)
+    normalized = (rgb - mean) / std
+    expected = F.interpolate(
+        normalized,
+        size=(16, 16),
+        mode="bilinear",
+        align_corners=False,
+        antialias=False,
+    )
+
+    assert torch.allclose(actual, expected, atol=1e-6, rtol=1e-6)
+
+
+def test_depthpro_large_native_input_is_square_at_target_resolution():
+    from stereo_runtime.depth_provider import _model_input_size_for_model
+
+    assert _model_input_size_for_model(868, 1540, 1536, 14, "apple/DepthPro-hf") == (1536, 1536)
+
+
 def test_depthpro2_onnx_preprocessor_uses_training_alignment():
     preprocessor = ModelOnnxPreprocessor(
         model_id="lc700x/DepthPro2",
@@ -490,6 +549,31 @@ def test_distill_preprocessor_uses_antialiased_bilinear_on_cuda():
     std = torch.tensor((0.229, 0.224, 0.225), device="cuda").view(1, 3, 1, 1)
 
     assert torch.allclose(actual, (expected - mean) / std, atol=1e-6, rtol=0.0)
+
+def test_flashdepth_onnx_preprocessor_uses_antialiased_bicubic() -> None:
+    import torch.nn.functional as F
+
+    rgb = torch.rand(1, 3, 64, 80)
+    preprocessor = ModelOnnxPreprocessor(
+        model_id="Eyeline-Labs/FlashDepth",
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        fixed_input_size=(16, 16),
+    )
+
+    actual = preprocessor(rgb)
+    resized = F.interpolate(
+        rgb,
+        size=(16, 16),
+        mode="bicubic",
+        align_corners=False,
+        antialias=True,
+    )
+    mean = torch.tensor((0.485, 0.456, 0.406)).view(1, 3, 1, 1)
+    std = torch.tensor((0.229, 0.224, 0.225)).view(1, 3, 1, 1)
+
+    assert torch.allclose(actual, (resized - mean) / std, atol=1e-6, rtol=0.0)
+
 
 def test_onnx_provider_defers_load_until_frame_artifact_size_is_known(tmp_path):
     from stereo_runtime.depth_onnx_provider import OnnxCudaDepthProvider
@@ -625,7 +709,7 @@ def test_native_tensorrt_provider_uses_engine_static_input_size(monkeypatch, tmp
 
         def __call__(self, tensor):
             captured["tensor_shape"] = tuple(tensor.shape)
-            return torch.ones(1, 1, 294, 518, dtype=torch.float32)
+            return torch.linspace(0.0, 1.0, 294 * 518, dtype=torch.float32).view(1, 1, 294, 518)
 
     class FakePreprocessor:
         fixed_input_size = None
@@ -663,7 +747,7 @@ def test_native_tensorrt_provider_reports_execution_slot(monkeypatch, tmp_path):
 
         def run_with_slot(self, tensor, *, synchronize):
             calls.append(("run", synchronize, tuple(tensor.shape)))
-            return torch.ones(1, 1, 2, 2, dtype=torch.float32), 1
+            return torch.linspace(0.0, 1.0, 4, dtype=torch.float32).view(1, 1, 2, 2), 1
 
         def slot_acquire_wait_ms(self, slot_index):
             assert slot_index == 1

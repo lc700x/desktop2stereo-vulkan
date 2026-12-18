@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -16,6 +17,14 @@ ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "src" / "desktop2stereo"
 sys.path[:0] = [str(ROOT / "src"), str(APP)]
 os.chdir(APP)
+
+
+def _file_fingerprint(path: Path):
+    try:
+        stat = path.stat()
+        return hashlib.sha256(path.read_bytes()).hexdigest(), stat.st_size, stat.st_mtime_ns
+    except FileNotFoundError:
+        return None
 
 
 def main():
@@ -35,6 +44,15 @@ def main():
     parser.add_argument("--model", help="Override Depth Model for this process")
     parser.add_argument("--resolution", type=int, help="Override Depth Resolution for this process")
     parser.add_argument("--environment-model", help="Override Environment Model for this process")
+    parser.add_argument(
+        "--xr-headset-model",
+        help="Override XR Headset Model for this process without changing saved settings",
+    )
+    parser.add_argument(
+        "--local-fullscreen",
+        action="store_true",
+        help="In local mode, set Stereo Output to the captured monitor for same-monitor fullscreen SBS",
+    )
     parser.add_argument("--seconds", type=float, default=90)
     parser.add_argument("--media", type=Path, help="Video to test without changing saved settings")
     parser.add_argument("--start-position", type=float, default=15.0)
@@ -78,6 +96,14 @@ def main():
     sys.stderr.reconfigure(encoding="utf-8")
     output = Path(args.output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
+    saved_settings_path = APP / "settings.yaml"
+    saved_settings_fingerprint = _file_fingerprint(saved_settings_path)
+    isolated_settings_path = output.with_suffix(".settings.yaml")
+    try:
+        isolated_settings_path.unlink()
+    except FileNotFoundError:
+        pass
+    os.environ["D2S_SETTINGS_WRITE_PATH"] = str(isolated_settings_path)
     os.environ.update(
         D2S_CUDA_STAGE_EVENTS="1" if args.cuda_stage_events == "on" else "0",
         D2S_FPS_BREAKDOWN="1",
@@ -150,8 +176,10 @@ def main():
             "Parallel Inference Workers": 1,
         }
     )
-    if not args.gui_reset_defaults:
-        settings["XR Headset Model"] = "Meta Quest 2"
+    if args.xr_headset_model:
+        settings["XR Headset Model"] = args.xr_headset_model
+    if args.local_fullscreen and args.mode == "local":
+        settings["Stereo Output"] = settings.get("Monitor Index")
     if args.model:
         settings["Depth Model"] = args.model
     if args.resolution is not None:
@@ -232,15 +260,18 @@ def main():
                     + json.dumps(response, sort_keys=True),
                     flush=True,
                 )
-                connection.settimeout(0.5)
-                while not scenario_stop.wait(0.25):
+                connection.settimeout(0.1)
+                # Drain continuously instead of sleeping between reads. A
+                # 250 ms drain loop throttled the synthetic client to ~4 FPS
+                # through TCP backpressure and understated Moonlight host FPS.
+                while not scenario_stop.is_set():
                     try:
                         payload = connection.recv(65536)
                         if not payload:
                             break
                         moonlight_sink_bytes[0] += len(payload)
                     except TimeoutError:
-                        pass
+                        continue
                 return
             scenario_errors.append("synthetic Moonlight bridge did not become available")
         except (OSError, ValueError, TypeError) as exc:
@@ -760,6 +791,9 @@ def main():
         missing_paths = [str(path) for path in next_media if str(path) not in observed_paths]
         if rc == 0 and (scenario_errors or missing_paths):
             rc = 4
+        saved_settings_unchanged = _file_fingerprint(saved_settings_path) == saved_settings_fingerprint
+        if rc == 0 and not saved_settings_unchanged:
+            rc = 5
         output.write_text(
             json.dumps(
                 {
@@ -770,7 +804,9 @@ def main():
                         "readback_enabled": bool(args.capture_stages),
                         "stage_events_enabled": os.environ.get("D2S_CUDA_STAGE_EVENTS"),
                     },
-                    "requested_media_paths": [settings["Media Path"], *(str(path) for path in next_media)],
+                    "requested_media_paths": [settings.get("Media Path"), *(str(path) for path in next_media)],
+                    "saved_settings_unchanged": saved_settings_unchanged,
+                    "isolated_settings_path": str(isolated_settings_path),
                     "backend": args.backend,
                     "mode": args.mode,
                     "profile": "GUI Reset Defaults" if args.gui_reset_defaults else "saved settings overrides",
@@ -822,4 +858,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit as exc:
+        exit_code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    else:
+        exit_code = 0
+    from utils.process_exit import finish_process
+
+    finish_process(exit_code)

@@ -1,0 +1,1994 @@
+{
+  "schema_version": 1,
+  "source": "Desktop2Stereo GPU precision matrix benchmark",
+  "platforms": {
+    "nvidia": {
+      "sm_120": {
+        "models": {
+          "Distill-Any-Depth-Small": {
+            "fp16": {
+              "status": "ok",
+              "fps": 98.06125062668376,
+              "mean_ms": 10.197707999941485,
+              "p95_ms": 11.939100000745384,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 257.104306183143,
+              "mean_ms": 3.8894720000826055,
+              "p95_ms": 7.104299998900387,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 191.73940620213835,
+              "mean_ms": 5.21541200010688,
+              "p95_ms": 12.138000000049942,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 99.69865085883134,
+              "mean_ms": 10.030225999907998,
+              "p95_ms": 13.137199999619043,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 85.69956987359815,
+              "mean_ms": 11.66867000003549,
+              "p95_ms": 17.180000000735163,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Distill-Any-Depth-Base": {
+            "fp16": {
+              "status": "ok",
+              "fps": 100.60317640486532,
+              "mean_ms": 9.940043999959016,
+              "p95_ms": 17.336999999315594,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 53.198042907372866,
+              "mean_ms": 18.797684000164736,
+              "p95_ms": 36.06870000112394,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 47.267869854663054,
+              "mean_ms": 21.156019999943965,
+              "p95_ms": 28.398100001140847,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 60.41844120692572,
+              "mean_ms": 16.551237999919977,
+              "p95_ms": 27.191700000912533,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 134.39465689571335,
+              "mean_ms": 7.4407720001545385,
+              "p95_ms": 13.96759999988717,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Distill-Any-Depth-Large": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 114.48134000071522,
+              "mean_ms": 8.735047999907692,
+              "p95_ms": 9.359199999380508,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 114.98334121334014,
+              "mean_ms": 8.696912000013981,
+              "p95_ms": 9.627500000533473,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 114.11880086717441,
+              "mean_ms": 8.762797999988834,
+              "p95_ms": 9.43580000057409,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 103.70614655961698,
+              "mean_ms": 9.642629999998462,
+              "p95_ms": 10.519600000407081,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 71.1491686430139,
+              "mean_ms": 14.054978000058327,
+              "p95_ms": 29.640600000675477,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Depth-Anything-V2-Small": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 116.25908942576062,
+              "mean_ms": 8.601478000036877,
+              "p95_ms": 18.844799999897077,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 194.76039990902873,
+              "mean_ms": 5.134514000110357,
+              "p95_ms": 14.943400000447582,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 97.83240565449024,
+              "mean_ms": 10.221561999933328,
+              "p95_ms": 11.80209999984072,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 116.44176328171481,
+              "mean_ms": 8.587984000041615,
+              "p95_ms": 10.658999999577645,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 163.24403775558636,
+              "mean_ms": 6.125798000030045,
+              "p95_ms": 11.504399999466841,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Depth-Anything-V2-Base": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 116.45882260702882,
+              "mean_ms": 8.586725999921327,
+              "p95_ms": 20.606099999895378,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 82.22037098453136,
+              "mean_ms": 12.162436000053276,
+              "p95_ms": 13.632300000608666,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 74.82175960448713,
+              "mean_ms": 13.36509599996134,
+              "p95_ms": 28.55470000031346,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 96.10802849949802,
+              "mean_ms": 10.40495799999917,
+              "p95_ms": 21.016900000176975,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 71.37911589824003,
+              "mean_ms": 14.009700000005978,
+              "p95_ms": 28.48660000017844,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Depth-Anything-V2-Large": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 119.1945973384929,
+              "mean_ms": 8.389641999965534,
+              "p95_ms": 9.146499999587832,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 111.15915656891792,
+              "mean_ms": 8.99610999998913,
+              "p95_ms": 10.424000000057276,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 120.26429281053666,
+              "mean_ms": 8.31501999995453,
+              "p95_ms": 8.971700000074634,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 104.55128470550548,
+              "mean_ms": 9.564683999979025,
+              "p95_ms": 10.573599999588623,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 109.55592819206332,
+              "mean_ms": 9.127757999976893,
+              "p95_ms": 9.93780000044353,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "InfiniDepth-Small": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 136.21176025017664,
+              "mean_ms": 7.341510000042035,
+              "p95_ms": 8.036900000661262,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 135.28826682789378,
+              "mean_ms": 7.391623999974399,
+              "p95_ms": 8.416900000156602,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 143.1371190632299,
+              "mean_ms": 6.986307999941346,
+              "p95_ms": 8.21439999890572,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 129.23650176505066,
+              "mean_ms": 7.737751999957254,
+              "p95_ms": 8.368099999643164,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 142.1128774167567,
+              "mean_ms": 7.036659999976109,
+              "p95_ms": 7.591999999931431,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "InfiniDepth-SmallPlus": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 138.07097179138628,
+              "mean_ms": 7.242652000095404,
+              "p95_ms": 7.926000000225031,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 135.764900812282,
+              "mean_ms": 7.365673999811406,
+              "p95_ms": 8.207699998820317,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 137.47949492949047,
+              "mean_ms": 7.273812000203179,
+              "p95_ms": 7.651800000530784,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 130.36986975053063,
+              "mean_ms": 7.67048399997293,
+              "p95_ms": 8.20910000038566,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 146.91009865899315,
+              "mean_ms": 6.806883999997808,
+              "p95_ms": 7.804599999872153,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "InfiniDepth-Base": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 103.16048656189643,
+              "mean_ms": 9.693634000068414,
+              "p95_ms": 10.339600001316285,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 102.18976312074098,
+              "mean_ms": 9.785715999933018,
+              "p95_ms": 10.605899999063695,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 104.33917410329495,
+              "mean_ms": 9.584127999805787,
+              "p95_ms": 10.626600000250619,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 99.09596730995423,
+              "mean_ms": 10.091227999946568,
+              "p95_ms": 10.824399998455192,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 103.42483052557682,
+              "mean_ms": 9.66885799974989,
+              "p95_ms": 10.375100000601378,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "InfiniDepth-Large": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 77.52537754529114,
+              "mean_ms": 12.899001999903703,
+              "p95_ms": 13.47910000004049,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 76.88203374498035,
+              "mean_ms": 13.006940000013856,
+              "p95_ms": 13.865499999155873,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 78.45385650072474,
+              "mean_ms": 12.74634600009449,
+              "p95_ms": 13.49599999957718,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 71.62198147379867,
+              "mean_ms": 13.962193999977899,
+              "p95_ms": 14.49759999923117,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 78.52110215341493,
+              "mean_ms": 12.735430000029737,
+              "p95_ms": 13.71590000053402,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "ZipDepth-Base": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 139.10717122289756,
+              "mean_ms": 7.188702000112244,
+              "p95_ms": 11.747300000024552,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "quality_failed",
+              "fps": 91.43119628782041,
+              "mean_ms": 10.937185999973735,
+              "p95_ms": 15.527499999734573,
+              "quality_pass": false,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 280.06983821600323,
+              "mean_ms": 3.5705379999853903,
+              "p95_ms": 6.679000000076485,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "failed",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 108.84194995239484,
+              "mean_ms": 9.187633999918035,
+              "p95_ms": 14.353399999890826,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "ZipDepth-Small": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 118.04828410954087,
+              "mean_ms": 8.471109999973123,
+              "p95_ms": 14.90410000042175,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "quality_failed",
+              "fps": 86.67570752169885,
+              "mean_ms": 11.53725799988024,
+              "p95_ms": 16.13809999980731,
+              "quality_pass": false,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 115.38899129114066,
+              "mean_ms": 8.666337999929965,
+              "p95_ms": 12.112999999772,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "failed",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 124.30482526547581,
+              "mean_ms": 8.044739999950252,
+              "p95_ms": 10.929699999906006,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Video-Depth-Anything-Small": {
+            "int8": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp8": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "nvfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "int4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 1438.5128366472168,
+              "mean_ms": 0.6951623750057934,
+              "p95_ms": 1.6982249999273336,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Video-Depth-Anything-Base": {
+            "int8": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp8": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "nvfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "int4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 1405.8963292100389,
+              "mean_ms": 0.711289999997291,
+              "p95_ms": 1.5491249999968204,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Video-Depth-Anything-Large": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 981.419219296078,
+              "mean_ms": 1.01893256249582,
+              "p95_ms": 1.1065374999361666,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 971.6276232273553,
+              "mean_ms": 1.0292008750002424,
+              "p95_ms": 1.1198499998954503,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 999.6465936946344,
+              "mean_ms": 1.000353531245537,
+              "p95_ms": 1.0946250001779845,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 855.9964409791785,
+              "mean_ms": 1.1682291562522096,
+              "p95_ms": 1.2656625001454813,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 966.4475679690189,
+              "mean_ms": 1.0347172812504368,
+              "p95_ms": 1.1283124999863503,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "DA3-SMALL": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 82.48933000572289,
+              "mean_ms": 12.122779999917839,
+              "p95_ms": 17.33779999995022,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 77.4910745779235,
+              "mean_ms": 12.904712000017753,
+              "p95_ms": 25.47690000028524,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 81.8508775238236,
+              "mean_ms": 12.217339999915566,
+              "p95_ms": 14.935000001059962,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 90.09258995604998,
+              "mean_ms": 11.099692000061623,
+              "p95_ms": 16.100200000437326,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 80.01855150134514,
+              "mean_ms": 12.49710199994297,
+              "p95_ms": 16.16969999849971,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "DA3-BASE": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 67.97152047632322,
+              "mean_ms": 14.712044000079914,
+              "p95_ms": 35.23060000043188,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 118.84538381853345,
+              "mean_ms": 8.414294000067457,
+              "p95_ms": 19.9748000013642,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 229.5425904765897,
+              "mean_ms": 4.356490000063786,
+              "p95_ms": 4.870199998549651,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 130.38333221111773,
+              "mean_ms": 7.669692000054056,
+              "p95_ms": 13.787300000331015,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 128.94361141166036,
+              "mean_ms": 7.755327999984729,
+              "p95_ms": 14.772799999263952,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "DA3-LARGE": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 106.10212414265703,
+              "mean_ms": 9.42488200005755,
+              "p95_ms": 10.364399999161833,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 107.70145071657576,
+              "mean_ms": 9.284926000036648,
+              "p95_ms": 10.023000000728643,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 107.10362661594928,
+              "mean_ms": 9.336751999871922,
+              "p95_ms": 10.34810000055586,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 100.11992364383487,
+              "mean_ms": 9.988022000070487,
+              "p95_ms": 10.76909999937925,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 110.20602575823082,
+              "mean_ms": 9.073913999891374,
+              "p95_ms": 9.64870000098017,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "DA3-GIANT": {
+            "int8": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp8": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "nvfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "int4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 44.15948037358073,
+              "mean_ms": 22.645194000024276,
+              "p95_ms": 23.347300000295945,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "DA3METRIC-LARGE": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 119.12190006142863,
+              "mean_ms": 8.394761999970797,
+              "p95_ms": 8.87239999974554,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 124.74788452545748,
+              "mean_ms": 8.01616799999465,
+              "p95_ms": 8.570699999836506,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 119.9271130976671,
+              "mean_ms": 8.338398000005327,
+              "p95_ms": 8.841500000016822,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 80.7479456109432,
+              "mean_ms": 12.384215999973094,
+              "p95_ms": 27.73239999987709,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 121.30107533462106,
+              "mean_ms": 8.243949999960023,
+              "p95_ms": 9.111700000175915,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "DA3NESTED-GIANT-LARGE": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 44.44833614316097,
+              "mean_ms": 22.4980300000243,
+              "p95_ms": 23.83709999958228,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "failed",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 44.91752782539298,
+              "mean_ms": 22.263024000058067,
+              "p95_ms": 24.912900000344962,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 37.09879416311637,
+              "mean_ms": 26.955053999954544,
+              "p95_ms": 30.1804999999149,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 45.567789697250056,
+              "mean_ms": 21.94532599987724,
+              "p95_ms": 23.38209999834362,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "DA3MONO-LARGE": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 122.96084803672109,
+              "mean_ms": 8.132669999977225,
+              "p95_ms": 8.47059999978228,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 120.20617763527201,
+              "mean_ms": 8.31904000004215,
+              "p95_ms": 8.93880000057834,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 121.25780233346327,
+              "mean_ms": 8.246891999988293,
+              "p95_ms": 9.278499999709311,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "ok",
+              "fps": 83.02422032393497,
+              "mean_ms": 12.044677999965643,
+              "p95_ms": 27.76570000060019,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 122.68881870539204,
+              "mean_ms": 8.150702000002639,
+              "p95_ms": 8.74779999958264,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Depth-Anything-V2-Metric-Outdoor-Small": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 86.22159882023882,
+              "mean_ms": 11.598022000089259,
+              "p95_ms": 14.597000000321714,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 200.73726783392368,
+              "mean_ms": 4.981636000084109,
+              "p95_ms": 8.559900000363996,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 162.69649262215793,
+              "mean_ms": 6.146413999977085,
+              "p95_ms": 13.95810000030906,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "quality_failed",
+              "fps": 97.5051741119997,
+              "mean_ms": 10.25586600000679,
+              "p95_ms": 13.330699999642093,
+              "quality_pass": false,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 88.34206329582815,
+              "mean_ms": 11.319636000025639,
+              "p95_ms": 14.662900000075751,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Depth-Anything-V2-Metric-Outdoor-Base": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 184.8922337144507,
+              "mean_ms": 5.408555999947566,
+              "p95_ms": 24.646599999869068,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 86.07988419820144,
+              "mean_ms": 11.617116000034002,
+              "p95_ms": 26.396199999908276,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 62.44291936627698,
+              "mean_ms": 16.014626000014687,
+              "p95_ms": 27.62170000005426,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "nvfp4": {
+              "status": "quality_failed",
+              "fps": 101.31141548694399,
+              "mean_ms": 9.870555999968929,
+              "p95_ms": 21.22570000028645,
+              "quality_pass": false,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 59.10207401021812,
+              "mean_ms": 16.919879999932164,
+              "p95_ms": 28.01050000016403,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          }
+        }
+      }
+    },
+    "amd": {
+      "gfx1200": {
+        "models": {
+          "Distill-Any-Depth-Small": {
+            "fp16": {
+              "status": "ok",
+              "fps": 133.59803557012225,
+              "mean_ms": 7.485140000244428,
+              "p95_ms": 8.579100000133622,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "int8": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "int4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            }
+          },
+          "Distill-Any-Depth-Base": {
+            "fp16": {
+              "status": "ok",
+              "fps": 75.77425183378962,
+              "mean_ms": 13.197094999941328,
+              "p95_ms": 14.944200000172714,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "int4": {
+              "status": "failed",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            }
+          },
+          "Distill-Any-Depth-Large": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 30.315648962254244,
+              "mean_ms": 32.986263999991934,
+              "p95_ms": 33.15759999986767,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 9.216891428252412,
+              "mean_ms": 108.49644999991142,
+              "p95_ms": 118.12149999968824,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 22.466806865535208,
+              "mean_ms": 44.51010799999494,
+              "p95_ms": 57.42499999996653,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 8.511205470119984,
+              "mean_ms": 117.49216999996861,
+              "p95_ms": 137.68809999965015,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Depth-Anything-V2-Small": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 136.65197202387594,
+              "mean_ms": 7.317860000039218,
+              "p95_ms": 9.054300000570947,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 53.418689276283764,
+              "mean_ms": 18.72004000000743,
+              "p95_ms": 21.195100000113598,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 83.62361878808657,
+              "mean_ms": 11.958344000086072,
+              "p95_ms": 14.79860000017652,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 54.6319478452649,
+              "mean_ms": 18.30430800000613,
+              "p95_ms": 19.366900000022724,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Depth-Anything-V2-Base": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 77.37036093082767,
+              "mean_ms": 12.924846000059915,
+              "p95_ms": 14.402699999664037,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 25.494519749067916,
+              "mean_ms": 39.22411599993211,
+              "p95_ms": 40.20039999977598,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 56.534711634368854,
+              "mean_ms": 17.688248000049498,
+              "p95_ms": 20.254299999578507,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 20.88330708719899,
+              "mean_ms": 47.88513599998623,
+              "p95_ms": 50.84810000062134,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "Depth-Anything-V2-Large": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 32.592800993287476,
+              "mean_ms": 30.681622000083735,
+              "p95_ms": 32.72460000061983,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "ok",
+              "fps": 8.058510588994743,
+              "mean_ms": 124.09241000013935,
+              "p95_ms": 129.10620000002382,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "fp8": {
+              "status": "ok",
+              "fps": 22.233899466252968,
+              "mean_ms": 44.976365999937116,
+              "p95_ms": 48.48229999970499,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int4": {
+              "status": "ok",
+              "fps": 6.765371543179286,
+              "mean_ms": 147.81154199996308,
+              "p95_ms": 153.0284999998912,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          },
+          "InfiniDepth-Small": {
+            "mxfp4": {
+              "status": "unsupported",
+              "fps": null,
+              "mean_ms": null,
+              "p95_ms": null,
+              "quality_pass": false,
+              "finite": false,
+              "zero_free": true,
+              "precision_label_pass": false,
+              "gpu_only": false
+            },
+            "fp16": {
+              "status": "ok",
+              "fps": 62.77697988281072,
+              "mean_ms": 15.929405999886512,
+              "p95_ms": 19.16479999999865,
+              "quality_pass": true,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            },
+            "int8": {
+              "status": "quality_failed",
+              "fps": 19.044516061130206,
+              "mean_ms": 52.508554000014556,
+              "p95_ms": 54.68219999966095,
+              "quality_pass": false,
+              "finite": true,
+              "zero_free": true,
+              "precision_label_pass": true,
+              "gpu_only": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,80 @@
+[
+  {
+    "platform": "nvidia",
+    "gpu": "RTX 5070 Ti",
+    "model": "DA3-SMALL",
+    "fps": 304.6774074444732,
+    "mean_ms": 3.282160001253942,
+    "p95_ms": 3.8761999967391603,
+    "peak_vram_mb": 192.0,
+    "finite": true,
+    "gpu_only": true,
+    "display_gamma": 0.4,
+    "aa": 2.0
+  },
+  {
+    "platform": "nvidia",
+    "gpu": "RTX 5070 Ti",
+    "model": "DA3MONO-LARGE",
+    "fps": 123.14148710786394,
+    "mean_ms": 8.12073999986751,
+    "p95_ms": 8.740699995541945,
+    "peak_vram_mb": 728.0,
+    "finite": true,
+    "gpu_only": true,
+    "display_gamma": 0.4,
+    "aa": 2.0
+  },
+  {
+    "platform": "nvidia",
+    "gpu": "RTX 5070 Ti",
+    "model": "FlashDepth-S",
+    "fps": 361.21817224110134,
+    "mean_ms": 2.768409999407595,
+    "p95_ms": 3.0942999947001226,
+    "peak_vram_mb": 108.0,
+    "finite": true,
+    "gpu_only": true,
+    "display_gamma": 0.35,
+    "aa": 2.0
+  },
+  {
+    "platform": "amd",
+    "gpu": "RX 9060 XT",
+    "model": "DA3-SMALL",
+    "fps": 114.44318812972905,
+    "mean_ms": 8.737959998688893,
+    "p95_ms": 10.11129999824334,
+    "peak_vram_mb": 375.9375,
+    "finite": true,
+    "gpu_only": true,
+    "display_gamma": 0.4,
+    "aa": 2.0
+  },
+  {
+    "platform": "amd",
+    "gpu": "RX 9060 XT",
+    "model": "DA3MONO-LARGE",
+    "fps": 27.79292492087596,
+    "mean_ms": 35.98038000127417,
+    "p95_ms": 36.479599999438506,
+    "peak_vram_mb": 997.0625,
+    "finite": true,
+    "gpu_only": true,
+    "display_gamma": 0.4,
+    "aa": 2.0
+  },
+  {
+    "platform": "amd",
+    "gpu": "RX 9060 XT",
+    "model": "FlashDepth-S",
+    "fps": 107.82647700131977,
+    "mean_ms": 9.274160000495613,
+    "p95_ms": 10.139000005437993,
+    "peak_vram_mb": 106.4375,
+    "finite": true,
+    "gpu_only": true,
+    "display_gamma": 0.35,
+    "aa": 2.0
+  }
+]

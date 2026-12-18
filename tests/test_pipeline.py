@@ -1500,6 +1500,90 @@ def test_backend_status_log_reports_explicit_resource_fallback(capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_backend_status_log_treats_direct_sbs_path_as_resolved(capsys):
+    runtime = SimpleNamespace(
+        provider_report=lambda: {"depth_backend": "tensorrt_native"},
+        config=SimpleNamespace(device="cuda:0"),
+        _resolved_stereo_compute_backend=None,
+        _stereo_compute_backend_reason="not_resolved",
+    )
+    loop = object.__new__(RuntimePipelineLoop)
+    loop.context = SimpleNamespace(stereo_runtime=runtime)
+    loop._backend_status_emitted = False
+
+    loop._emit_backend_status_once({
+        "sbs_backend": "triton_half_sbs",
+        "capture_zero_copy": True,
+        "capture_zero_copy_ready": True,
+    })
+
+    line = capsys.readouterr().out.strip()
+    payload = json.loads(line.split(" ", 1)[1])
+    assert payload["fallback"] is False
+    assert payload["fallback_reasons"] == []
+    assert payload["stereo_backend"] == "triton_half_sbs"
+    assert payload["stereo_backend_reason"] == "frame_sbs_backend_selected"
+    assert payload["sbs_backend"] == "triton_half_sbs"
+
+
+def test_backend_status_waits_for_capture_telemetry(capsys):
+    runtime = SimpleNamespace(
+        provider_report=lambda: {"depth_backend": "tensorrt_native"},
+        config=SimpleNamespace(device="cuda:0"),
+        _resolved_stereo_compute_backend="cuda_triton",
+        _stereo_compute_backend_reason="selected_by_priority",
+    )
+    loop = object.__new__(RuntimePipelineLoop)
+    loop.context = SimpleNamespace(stereo_runtime=runtime)
+    loop._backend_status_emitted = False
+    loop._backend_status_deferred_frames = 0
+
+    loop._emit_backend_status_once({
+        "capture_mode": "Monitor",
+        "capture_tool": "WindowsCaptureCUDA",
+    })
+    assert capsys.readouterr().out == ""
+    assert loop._backend_status_emitted is False
+
+    loop._emit_backend_status_once({
+        "capture_mode": "Monitor",
+        "capture_zero_copy": True,
+        "capture_zero_copy_ready": True,
+    })
+    line = capsys.readouterr().out.strip()
+    assert line.startswith("[D2S_BACKEND_STATUS] ")
+    payload = json.loads(line.split(" ", 1)[1])
+    assert payload["zero_copy"] is True
+    assert payload["fallback"] is False
+    assert loop._backend_status_emitted is True
+
+
+def test_backend_status_labels_rocm_vendor_and_hip_triton(capsys):
+    runtime = SimpleNamespace(
+        provider_report=lambda: {"depth_backend": "migraphx_rocm"},
+        config=SimpleNamespace(device="cuda:0"),
+        _resolved_stereo_compute_backend="cuda_triton",
+        _stereo_compute_backend_reason="selected_by_priority",
+    )
+    loop = object.__new__(RuntimePipelineLoop)
+    loop.context = SimpleNamespace(stereo_runtime=runtime)
+    loop._backend_status_emitted = False
+
+    loop._emit_backend_status_once({
+        "capture_mode": "Monitor",
+        "capture_resource_kind": "rocm_tensor",
+        "capture_zero_copy": True,
+        "capture_zero_copy_ready": True,
+    })
+
+    line = capsys.readouterr().out.strip()
+    payload = json.loads(line.split(" ", 1)[1])
+    assert payload["gpu_vendor"] == "amd"
+    assert payload["depth_backend"] == "migraphx_rocm"
+    assert payload["stereo_backend"] == "rocm_triton"
+    assert payload["coreml_fallback"] is False
+
+
 def test_cuda_capture_disables_previously_enabled_openxr_cuda_graph():
     snapshots = []
 

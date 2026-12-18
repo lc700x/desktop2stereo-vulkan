@@ -3551,8 +3551,9 @@ class VulkanDirectSbsOutput(FfmpegDirectSbsOutput):
                 "CUDA/Vulkan physical-device UUID mismatch: "
                 f"CUDA={cuda_uuid!s} Vulkan={native_name or 'unknown'}:{native_uuid.hex()}"
             )
+        backend_label = "HIP" if getattr(getattr(torch, "version", None), "hip", None) is not None else "CUDA"
         print(
-            f"[VulkanStream] device matched: CUDA {cuda_device} <-> Vulkan "
+            f"[VulkanStream] device matched: {backend_label} {cuda_device} <-> Vulkan "
             f"{native_name or 'unknown'} uuid={native_uuid.hex()}",
             flush=True,
         )
@@ -3762,9 +3763,11 @@ class VulkanDirectSbsOutput(FfmpegDirectSbsOutput):
         try:
             image = getattr(frame, "sbs", frame)
             is_cuda = bool(getattr(image, "is_cuda", False))
+            is_hip = False
             if is_cuda:
                 import torch
 
+                is_hip = getattr(getattr(torch, "version", None), "hip", None) is not None
                 if image.ndim == 4:
                     image = image[0]
                 if image.ndim != 3:
@@ -3778,6 +3781,42 @@ class VulkanDirectSbsOutput(FfmpegDirectSbsOutput):
             else:
                 rgb = runtime_sbs_to_rgb(frame)
                 height, width = int(rgb.shape[0]), int(rgb.shape[1])
+            if is_cuda and is_hip:
+                # ROCm's Windows OpenGL runtime can expose mapped textures
+                # that reject HIP array copies. Bypass that unstable bridge:
+                # the native AMF bridge imports the HIP RGBA tensor directly
+                # into its shared D3D11 texture, keeping the frame on GPU.
+                try:
+                    fallback = self._new_opengl_amd_fallback()
+                    self._opengl_amd_fallback = fallback
+                    rgba = fallback._hip_rgba_tensor(frame)
+                    fallback._start_amd_encoder(rgba)
+                    fallback._submit_amd_packet(rgba)
+                    self._opengl_fallback_active = True
+                    print(
+                        "[OpenGLStream] active: encoder=AMF HIP→D3D11 "
+                        "gpu_to_cpu=False zero_copy=False gpu_copy_count=0 "
+                        f"resolution={width}x{height} fps={self.fps}",
+                        flush=True,
+                    )
+                    if vendor_first:
+                        print("[D2S_STATUS] Native vendor GPU streaming active", flush=True)
+                    else:
+                        print("[D2S_STATUS] Vulkan unavailable; using AMD GPU fallback", flush=True)
+                    return True
+                except Exception as direct_exc:
+                    self._close_secondary_output(self._opengl_amd_fallback)
+                    self._opengl_amd_fallback = None
+                    self._opengl_fallback_active = False
+                    print(
+                        "[OpenGLStream] direct AMD AMF GPU path unavailable: "
+                        f"{type(direct_exc).__name__}: {direct_exc}",
+                        flush=True,
+                    )
+                    if getattr(self, "gpu_required", False):
+                        if not vendor_first:
+                            self._fallback_to_host(frame, direct_exc)
+                        return False
             backend = OpenGLFallbackBackend(width, height, pbo_count=3)
             caps = backend.capabilities
             if getattr(self, "gpu_required", False) and bool(getattr(caps, "gpu_to_cpu", True)):
@@ -3864,11 +3903,6 @@ class VulkanDirectSbsOutput(FfmpegDirectSbsOutput):
                             flush=True,
                         )
             elif is_cuda and caps.hip_gl_interop:
-                if self.stereo_mix_device:
-                    raise RuntimeError(
-                        "OpenGL HIP/AMF fallback requires audio-disabled mode; "
-                        "use stable FFmpeg audio path"
-                    )
                 fallback = self._new_opengl_amd_fallback()
                 self._opengl_amd_fallback = fallback
                 rgba = backend.submit_cuda(frame)
@@ -3999,8 +4033,13 @@ class VulkanDirectSbsOutput(FfmpegDirectSbsOutput):
         pynv_fallback = self._opengl_pynv_fallback
         amd_fallback = self._opengl_amd_fallback
         fallback = getattr(self, "_host_fallback", None)
-        if self._opengl_fallback_active and opengl is not None:
+        if self._opengl_fallback_active and (opengl is not None or amd_fallback is not None):
             try:
+                if opengl is None:
+                    if amd_fallback is None:
+                        raise RuntimeError("OpenGL fallback output is unavailable")
+                    amd_fallback._submit_amd_packet(amd_fallback._hip_rgba_tensor(frame))
+                    return
                 if pynv_fallback is not None:
                     assert pynv_fallback._pynv_output is not None
                     if self._opengl_nvenc_mode == "direct":
@@ -4488,6 +4527,7 @@ class _AmdAmfDirectSbsOutputMixin:
         self._amd_encoder = None
         self._amd_packet_process: subprocess.Popen | None = None
         self._amd_fallback: FfmpegDirectSbsOutput | None = None
+        self._amd_frame_index = 0
 
     @staticmethod
     def _hip_rgba_tensor(frame):
@@ -4515,9 +4555,16 @@ class _AmdAmfDirectSbsOutputMixin:
             image = torch.cat((image, alpha), dim=-1)
         return image.contiguous()
 
+    def _close_amd_audio(self) -> None:
+        audio = getattr(self, "_soundcard_audio", None)
+        if audio is not None:
+            try:
+                audio.close()
+            except Exception:
+                pass
+            self._soundcard_audio = None
+
     def _start_amd_encoder(self, image) -> None:
-        if self.stereo_mix_device:
-            raise RuntimeError("native AMD AMF path requires audio to be disabled")
         from streaming.amd_encoder import AmdAmfSurfaceEncoder
 
         height, width = int(image.shape[0]), int(image.shape[1])
@@ -4527,30 +4574,113 @@ class _AmdAmfDirectSbsOutputMixin:
             width, height, self.fps, bitrate, hevc=self.use_hevc
         )
         codec = "hevc" if self.use_hevc else "h264"
-        destination = (
-            f"srt://127.0.0.1:8890?streamid=publish:{self.stream_key}&pkt_size=1316"
-        )
-        self._amd_packet_process = subprocess.Popen(
+        audio_args = self._audio_input_args()
+        audio_input_args = (
             [
-                str(self.ffmpeg_path),
-                "-hide_banner",
-                "-loglevel",
-                "warning",
-                "-fflags",
-                "nobuffer",
-                "-f",
-                codec,
-                "-r",
-                str(self.fps),
-                "-i",
-                "pipe:0",
-                "-an",
-                "-c:v",
-                "copy",
-                "-f",
-                "mpegts",
-                destination,
-            ],
+                "-thread_queue_size",
+                "512",
+                *(
+                    []
+                    if self._soundcard_audio is not None or self.os_name == "Darwin"
+                    else ["-use_wallclock_as_timestamps", "1"]
+                ),
+                *audio_args,
+            ]
+            if audio_args
+            else []
+        )
+        command = [
+            str(self.ffmpeg_path),
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-flags",
+            "low_delay",
+            # Do NOT pass -fflags nobuffer on this raw H.264 pipe: during input
+            # probing FFmpeg discards the initial access unit, which on the AMF
+            # surface path is the only packet carrying SPS/PPS unless a keyframe
+            # is requested. The muxer then emits an empty/undecodable stream.
+            # Allow enough probe budget to read a full 4K keyframe header.
+            "-probesize",
+            "1048576",
+            "-analyzeduration",
+            "100000",
+            # The AMF bridge emits Annex-B access units on stdin. Timestamp
+            # video at read time on the same wall clock as the audio loopback
+            # so producer stalls cannot permanently shift video PTS behind
+            # the real-time audio timeline.
+            "-use_wallclock_as_timestamps",
+            "1",
+            "-thread_queue_size",
+            "16",
+            "-f",
+            codec,
+            "-r",
+            str(self.fps),
+            "-i",
+            "pipe:0",
+            *audio_input_args,
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "copy",
+        ]
+        if audio_args:
+            command.extend(["-map", "1:a:0", "-af", self._audio_filter_graph()])
+            if self.protocol == "WEBRTC":
+                command.extend(
+                    [
+                        "-c:a",
+                        "libopus",
+                        "-ar",
+                        "48000",
+                        "-ac",
+                        "2",
+                        "-b:a",
+                        "96k",
+                    ]
+                )
+            else:
+                command.extend(["-c:a", "aac", "-ar", "48000", "-b:a", "128k"])
+        else:
+            command.append("-an")
+        command.extend(
+            [
+                "-muxdelay",
+                "0",
+                "-muxpreload",
+                "0",
+                "-flush_packets",
+                "1",
+                "-max_interleave_delta",
+                "100000",
+            ]
+        )
+        if self.protocol == "WEBRTC":
+            command.extend(
+                [
+                    "-f",
+                    "rtsp",
+                    "-rtsp_transport",
+                    "tcp",
+                    "-pkt_size",
+                    "1452",
+                    f"rtsp://127.0.0.1:{self.publish_rtsp_port}/{self.stream_key}"
+                    "?pkt_size=1452",
+                ]
+            )
+        else:
+            command.extend(
+                [
+                    "-f",
+                    "mpegts",
+                    "-mpegts_flags",
+                    "+resend_headers",
+                    f"srt://127.0.0.1:8890?streamid=publish:{self.stream_key}&pkt_size=1316",
+                ]
+            )
+        self._amd_packet_process = subprocess.Popen(
+            command,
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -4561,8 +4691,13 @@ class _AmdAmfDirectSbsOutputMixin:
             ),
         )
         self._frame_size = (width, height)
+        self._amd_frame_index = 0
+        audio_label = ""
+        if audio_args:
+            codec_label = "Opus" if self.protocol == "WEBRTC" else "AAC"
+            audio_label = f" + SoundCard/{codec_label}"
         print(
-            f"[DirectSbsStream] AMD HIP→D3D11→AMF GPU path active: "
+            f"[DirectSbsStream] AMD HIP→D3D11→AMF GPU path active{audio_label}: "
             f"{width}x{height}@{self.fps}",
             flush=True,
         )
@@ -4577,9 +4712,20 @@ class _AmdAmfDirectSbsOutputMixin:
         if process.poll() is not None or process.stdin is None:
             raise RuntimeError("AMF packet muxer is unavailable")
         stream = int(torch.cuda.current_stream(device=image.device).cuda_stream)
-        self._amd_encoder.submit_hip_rgba(
-            int(image.data_ptr()), int(image.stride(0) * image.element_size()), stream
+        # AMF's low-latency usage only emits one real IDR at stream start, so
+        # late-joining RTMP/WebRTC/Moonlight viewers would receive only non-IDR
+        # slices. Request an IDR (with in-band SPS/PPS from the native bridge)
+        # once per second; this mirrors the FFmpeg AMF path's GOP of fps frames.
+        gop_frames = max(1, int(getattr(self, "fps", 30) or 30))
+        force_idr = self._amd_frame_index % gop_frames == 0
+        accepted = self._amd_encoder.submit_hip_rgba(
+            int(image.data_ptr()),
+            int(image.stride(0) * image.element_size()),
+            stream,
+            force_idr=force_idr,
         )
+        if accepted:
+            self._amd_frame_index += 1
         while True:
             packet = self._amd_encoder.read_packet()
             if not packet:
@@ -4603,6 +4749,7 @@ class _AmdAmfDirectSbsOutputMixin:
         if self._amd_encoder is not None:
             self._amd_encoder.close()
             self._amd_encoder = None
+        self._close_amd_audio()
         self._amd_fallback = FfmpegDirectSbsOutput(
             base_dir=self.base_dir,
             protocol=self.protocol,
@@ -4638,6 +4785,7 @@ class _AmdAmfDirectSbsOutputMixin:
         if self._amd_fallback is not None:
             self._amd_fallback.close()
             self._amd_fallback = None
+        self._close_amd_audio()
         super().close()
 
 

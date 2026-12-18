@@ -1,0 +1,194 @@
+[
+  {
+    "platform": "amd",
+    "model": "FlashDepth-S",
+    "model_id": "Eyeline-Labs/FlashDepth",
+    "family": "flashdepth",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 533.7429999999586,
+      "timings": {
+        "count": 20,
+        "mean_ms": 5.835779999688384,
+        "median_ms": 5.820199996378506,
+        "p95_ms": 6.196800000907388,
+        "fps": 171.35669954203166
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "FlashDepth-S",
+        "model_id": "Eyeline-Labs/FlashDepth",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--Eyeline-Labs--FlashDepth\\flashdepth_s_model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "relative_inverse_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "spatial-temporal-off",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.12485979497432709
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "FlashDepth-S",
+        "model_id": "Eyeline-Labs/FlashDepth",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.NativeFlashDepthOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 8321.971999997913,
+        "timings": {
+          "count": 20,
+          "mean_ms": 10.22846999912872,
+          "median_ms": 10.19905000066501,
+          "p95_ms": 10.72819999535568,
+          "fps": 97.7663326074361
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.12481443583965302
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 103015.34139999421,
+        "timings": {
+          "count": 20,
+          "mean_ms": 9.96103499965102,
+          "median_ms": 10.045499995612772,
+          "p95_ms": 10.569300000497606,
+          "fps": 100.39117421382764
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.12472439557313919
+        },
+        "provider": {
+          "model_name": "FlashDepth-S",
+          "model_id": "Eyeline-Labs/FlashDepth",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.NativeFlashDepthOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 103264.73149999947
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.0025845468044281006,
+        "mean_abs_diff": 0.00012573329149745405,
+        "cosine": 0.9999995827674866
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0032524876296520233,
+        "mean_abs_diff": 0.0001615858927834779,
+        "cosine": 0.9999995827674866
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0027404017746448517,
+        "mean_abs_diff": 0.00012239732313901186,
+        "cosine": 0.9999997615814209
+      }
+    },
+    "shape_consistent": true
+  }
+]

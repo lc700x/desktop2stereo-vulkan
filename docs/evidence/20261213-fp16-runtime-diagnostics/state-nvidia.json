@@ -1,0 +1,420 @@
+{
+  "runs": {
+    "DA3-SMALL:518": {
+      "model": "DA3-SMALL",
+      "family": "da3",
+      "backend": "tensorrt_native",
+      "long_edge": 518,
+      "implementation_sha256": "090381d452cd30d816bb42d6081c9f65949eca283861c8fae59bb2c53b61bd95",
+      "status": "ok",
+      "supported_precisions": [
+        "fp16"
+      ],
+      "runs": {
+        "fp16": {
+          "model": "DA3-SMALL",
+          "family": "da3",
+          "backend": "tensorrt_native",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 2544.5304999957443,
+          "artifact_path": "model_fp16_294x518.trt",
+          "artifact_size_bytes": 57680084,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.99999883788405e-07,
+              "max_value": 0.9999998807907104,
+              "mean_value": 0.2608907222747803
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.99999883788405e-07,
+              "max_value": 0.9999998807907104,
+              "mean_value": 0.4695575535297394
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.99999883788405e-07,
+              "max_value": 0.9999998807907104,
+              "mean_value": 0.24641196429729462
+            }
+          ],
+          "depth_antialias_strength": 2.0,
+          "display_gamma": 0.4,
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 10,
+            "mean_ms": 3.282160001253942,
+            "median_ms": 3.248350003559608,
+            "p90_ms": 3.6986999984947033,
+            "p95_ms": 3.8761999967391603,
+            "p99_ms": 3.8761999967391603,
+            "min_ms": 2.7258000045549124,
+            "max_ms": 3.8761999967391603,
+            "fps": 304.6774074444732
+          },
+          "measured_seconds": 0.9442130000024918,
+          "peak_vram_mb": 192.0,
+          "vram_measurement": "device_used_delta",
+          "provider": {
+            "provider": "tensorrt.Runtime",
+            "model_name": "DA3-SMALL",
+            "model_id": "depth-anything<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_onnx_native_tensorrt",
+            "depth_backend": "tensorrt_native",
+            "runtime": "tensorrt-native-fp16-async",
+            "onnx_path": "<local-path>",
+            "execution_provider": "TensorRT native",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": [
+              "<local-path>"
+            ],
+            "raw_output_semantics": "relative_z_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        }
+      }
+    },
+    "DA3MONO-LARGE:518": {
+      "model": "DA3MONO-LARGE",
+      "family": "da3",
+      "backend": "tensorrt_native",
+      "long_edge": 518,
+      "implementation_sha256": "090381d452cd30d816bb42d6081c9f65949eca283861c8fae59bb2c53b61bd95",
+      "status": "ok",
+      "supported_precisions": [
+        "fp16"
+      ],
+      "runs": {
+        "fp16": {
+          "model": "DA3MONO-LARGE",
+          "family": "da3",
+          "backend": "tensorrt_native",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 718.8839000009466,
+          "artifact_path": "model_fp16_294x518.trt",
+          "artifact_size_bytes": 681043652,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.99999883788405e-07,
+              "max_value": 0.9999998807907104,
+              "mean_value": 0.30483928322792053
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.99999883788405e-07,
+              "max_value": 0.9999998807907104,
+              "mean_value": 0.3409911096096039
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.99999883788405e-07,
+              "max_value": 0.9999998807907104,
+              "mean_value": 0.1288517713546753
+            }
+          ],
+          "depth_antialias_strength": 2.0,
+          "display_gamma": 0.4,
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 10,
+            "mean_ms": 8.12073999986751,
+            "median_ms": 7.913450001069577,
+            "p90_ms": 8.729000001039822,
+            "p95_ms": 8.740699995541945,
+            "p99_ms": 8.740699995541945,
+            "min_ms": 7.759000000078231,
+            "max_ms": 8.740699995541945,
+            "fps": 123.14148710786394
+          },
+          "measured_seconds": 0.993349099997431,
+          "peak_vram_mb": 728.0,
+          "vram_measurement": "device_used_delta",
+          "provider": {
+            "provider": "tensorrt.Runtime",
+            "model_name": "DA3MONO-LARGE",
+            "model_id": "depth-anything<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_onnx_native_tensorrt",
+            "depth_backend": "tensorrt_native",
+            "runtime": "tensorrt-native-fp16-async",
+            "onnx_path": "<local-path>",
+            "execution_provider": "TensorRT native",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": [
+              "<local-path>"
+            ],
+            "raw_output_semantics": "relative_z_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "full-fidelity",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        }
+      }
+    },
+    "FlashDepth-S:518": {
+      "model": "FlashDepth-S",
+      "family": "flashdepth",
+      "backend": "tensorrt_native",
+      "long_edge": 518,
+      "implementation_sha256": "090381d452cd30d816bb42d6081c9f65949eca283861c8fae59bb2c53b61bd95",
+      "status": "ok",
+      "supported_precisions": [
+        "fp16"
+      ],
+      "runs": {
+        "fp16": {
+          "model": "FlashDepth-S",
+          "family": "flashdepth",
+          "backend": "tensorrt_native",
+          "precision": "fp16",
+          "long_edge": 518,
+          "status": "ok",
+          "error": null,
+          "sample_count": 3,
+          "temporal_frames": 1,
+          "build_load_ms": 411.8557999972836,
+          "artifact_path": "flashdepth_s_model_fp16_294x518.trt",
+          "artifact_size_bytes": 53540700,
+          "depth_shapes": [
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ],
+            [
+              1,
+              1,
+              294,
+              518
+            ]
+          ],
+          "stats": [
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.99999883788405e-07,
+              "max_value": 0.9999998807907104,
+              "mean_value": 0.32044246792793274
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.99999883788405e-07,
+              "max_value": 0.9999998807907104,
+              "mean_value": 0.5000622868537903
+            },
+            {
+              "finite": true,
+              "nonfinite_count": 0,
+              "zero_count": 0,
+              "min_value": 9.99999883788405e-07,
+              "max_value": 0.9999998807907104,
+              "mean_value": 0.12482233345508575
+            }
+          ],
+          "depth_antialias_strength": 2.0,
+          "display_gamma": 0.35,
+          "quality_gate_pass": true,
+          "precision_label_pass": true,
+          "timings": {
+            "count": 10,
+            "mean_ms": 2.768409999407595,
+            "median_ms": 2.7660000014293473,
+            "p90_ms": 2.8620999946724623,
+            "p95_ms": 3.0942999947001226,
+            "p99_ms": 3.0942999947001226,
+            "min_ms": 2.5124000021605752,
+            "max_ms": 3.0942999947001226,
+            "fps": 361.21817224110134
+          },
+          "measured_seconds": 0.9440529999992577,
+          "peak_vram_mb": 108.0,
+          "vram_measurement": "device_used_delta",
+          "provider": {
+            "provider": "tensorrt.Runtime",
+            "model_name": "FlashDepth-S",
+            "model_id": "Eyeline-Labs<local-path>",
+            "depth_resolution": 518,
+            "cache_dir": "<local-path>",
+            "load_mode": "local_onnx_native_tensorrt",
+            "depth_backend": "tensorrt_native",
+            "runtime": "tensorrt-native-fp16-async",
+            "onnx_path": "<local-path>",
+            "execution_provider": "TensorRT native",
+            "fallback_reason": null,
+            "io_binding": false,
+            "dlpack": false,
+            "native_io_binding": false,
+            "native_output_backing": false,
+            "native_io_reason": null,
+            "output_device": "cuda",
+            "trt_lib_dirs": [
+              "<local-path>"
+            ],
+            "raw_output_semantics": "relative_inverse_depth",
+            "dibr_output_semantics": "relative_inverse_depth",
+            "model_profile": "spatial-temporal-off",
+            "zero_copy_output": true,
+            "host_readback_bytes": 0,
+            "coreml_compute_units": null,
+            "coreml_compute_plan": null,
+            "coreml_artifact_path": null,
+            "temporal_history_weight": 0.0,
+            "requested_precision": "fp16",
+            "executed_precision": "fp16",
+            "gpu_only": true,
+            "cpu_fallback_rejected": false
+          }
+        }
+      }
+    }
+  },
+  "environment": {
+    "platform": "nvidia",
+    "python": "python.exe",
+    "torch": "2.11.0+cu128",
+    "torch_cuda": "12.8",
+    "torch_hip": null,
+    "cuda_available": true,
+    "gpu": "NVIDIA GeForce RTX 5070 Ti",
+    "gpu_memory_mb": 16275.75,
+    "gpu_capability": [
+      12,
+      0
+    ],
+    "gcn_arch": "sm_120",
+    "tensorrt": "10.14.1.48.post1"
+  },
+  "benchmark_config": {
+    "implementation_sha256": "090381d452cd30d816bb42d6081c9f65949eca283861c8fae59bb2c53b61bd95",
+    "warmup": 3,
+    "measured_iterations": 10,
+    "temporal_frames": 1,
+    "sample_count_per_model": 3,
+    "quality_gate": {
+      "detail_noise_limits": {
+        "fp8": 0.25,
+        "int8": 0.35,
+        "nvfp4": 0.35,
+        "int4": 0.35
+      },
+      "fidelity_metrics_are_diagnostic": true
+    }
+  },
+  "planned_models": [
+    "DA3-SMALL",
+    "DA3MONO-LARGE",
+    "FlashDepth-S"
+  ],
+  "run_status": "complete"
+}

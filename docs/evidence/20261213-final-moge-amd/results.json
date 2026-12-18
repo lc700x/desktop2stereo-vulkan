@@ -1,0 +1,194 @@
+[
+  {
+    "platform": "amd",
+    "model": "MoGe3-L",
+    "model_id": "Ruicheng/moge-3-vitl",
+    "family": "moge-3",
+    "long_edge": 518,
+    "requested_source_shape": [
+      294,
+      518
+    ],
+    "input_shape": [
+      294,
+      518
+    ],
+    "output_shape": [
+      294,
+      518
+    ],
+    "accelerated": {
+      "status": "ok",
+      "first_call_ms": 721.4962999998988,
+      "timings": {
+        "count": 3,
+        "mean_ms": 270.83303333339853,
+        "median_ms": 247.87420000006932,
+        "p95_ms": 324.6943999999985,
+        "fps": 3.6923117822521623
+      },
+      "provider": {
+        "provider": "MIGraphX",
+        "model_name": "MoGe3-L",
+        "model_id": "Ruicheng/moge-3-vitl",
+        "depth_resolution": 518,
+        "cache_dir": "F:\\d2s-gui-local-cache",
+        "load_mode": "local_files_only",
+        "depth_backend": "migraphx_rocm",
+        "runtime": "migraphx-fp16",
+        "onnx_path": "F:\\d2s-gui-local-cache\\models--Ruicheng--moge-3-vitl\\model_fp16_294x518.onnx",
+        "execution_provider": "MIGraphX ROCm",
+        "fallback_reason": null,
+        "io_binding": false,
+        "dlpack": false,
+        "native_io_binding": false,
+        "native_output_backing": false,
+        "native_io_reason": null,
+        "output_device": "cuda",
+        "trt_lib_dirs": null,
+        "raw_output_semantics": "metric_z_depth",
+        "dibr_output_semantics": "relative_inverse_depth",
+        "model_profile": "spatial-refine-off",
+        "zero_copy_output": true,
+        "host_readback_bytes": 0,
+        "coreml_compute_units": null,
+        "coreml_compute_plan": null,
+        "coreml_artifact_path": null,
+        "temporal_history_weight": 0.0,
+        "requested_precision": "fp16",
+        "executed_precision": "fp16",
+        "gpu_only": true,
+        "cpu_fallback_rejected": false
+      },
+      "depth_shape": [
+        1,
+        1,
+        294,
+        518
+      ],
+      "device": "cuda:0",
+      "gpu_only": true,
+      "stats": {
+        "finite": true,
+        "nonfinite_count": 0,
+        "zero_count": 0,
+        "min_value": 9.999999974752427e-07,
+        "max_value": 1.0,
+        "mean_value": 0.23229865729808807
+      }
+    },
+    "pytorch": {
+      "status": "ok",
+      "provider": {
+        "model_name": "MoGe3-L",
+        "model_id": "Ruicheng/moge-3-vitl",
+        "backend": "pytorch-upstream-eager",
+        "precision": "fp16",
+        "gpu_only": true,
+        "implementation": "stereo_runtime.onnx_export.NativeMoGeOnnxExportWrapper",
+        "input_shape": [
+          294,
+          518
+        ]
+      },
+      "original": {
+        "status": "ok",
+        "first_call_ms": 18769.396799999868,
+        "timings": {
+          "count": 3,
+          "mean_ms": 910.3327333332345,
+          "median_ms": 910.3729999999359,
+          "p95_ms": 914.6978999999646,
+          "fps": 1.098499442438419
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.23278117179870605
+        }
+      },
+      "compiled": {
+        "status": "ok",
+        "first_call_ms": 73952.1517999999,
+        "timings": {
+          "count": 3,
+          "mean_ms": 770.8774999999454,
+          "median_ms": 772.9266999999709,
+          "p95_ms": 774.1937999999209,
+          "fps": 1.2972229699272204
+        },
+        "raw_shape": [
+          1,
+          294,
+          518
+        ],
+        "depth_shape": [
+          1,
+          1,
+          294,
+          518
+        ],
+        "device": "cuda:0",
+        "gpu_only": true,
+        "stats": {
+          "finite": true,
+          "nonfinite_count": 0,
+          "zero_count": 0,
+          "min_value": 9.999999974752427e-07,
+          "max_value": 1.0,
+          "mean_value": 0.2329443246126175
+        },
+        "provider": {
+          "model_name": "MoGe3-L",
+          "model_id": "Ruicheng/moge-3-vitl",
+          "backend": "torch.compile",
+          "precision": "fp16",
+          "gpu_only": true,
+          "implementation": "stereo_runtime.onnx_export.NativeMoGeOnnxExportWrapper",
+          "input_shape": [
+            294,
+            518
+          ]
+        },
+        "compile_wall_ms": 77088.65170000013
+      }
+    },
+    "comparisons": {
+      "accelerated_vs_original": {
+        "shape_match": true,
+        "max_abs_diff": 0.005746409296989441,
+        "mean_abs_diff": 0.0005378961795940995,
+        "cosine": 0.9999945163726807
+      },
+      "accelerated_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.005948506295681,
+        "mean_abs_diff": 0.0006661891820840538,
+        "cosine": 0.9999930262565613
+      },
+      "original_vs_compiled": {
+        "shape_match": true,
+        "max_abs_diff": 0.0012875236570835114,
+        "mean_abs_diff": 0.00017493356426712126,
+        "cosine": 0.9999997615814209
+      }
+    },
+    "shape_consistent": true
+  }
+]

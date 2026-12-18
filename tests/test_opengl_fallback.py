@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from streaming.opengl_stream_backend import OpenGLFallbackBackend, _HipRuntimeAlias
+from streaming.opengl_stream_backend import OpenGLFallbackBackend, _HipOpenGLInterop, _HipRuntimeAlias
 
 
 def test_opengl_backend_requires_two_pbo_slots():
@@ -306,6 +306,77 @@ def test_hip_runtime_alias_maps_graphics_api_symbols():
     alias = _HipRuntimeAlias(FakeHipRuntime())
     assert alias.cudaGraphicsGLRegisterImage is FakeHipRuntime.hipGraphicsGLRegisterImage
     assert alias.cudaGetErrorString is FakeHipRuntime.hipGetErrorString
+
+
+def test_hip_runtime_discovery_covers_rocm_sdk_wheels_and_symbols():
+    import inspect
+
+    source = inspect.getsource(_HipOpenGLInterop._load_cudart)
+    assert "_rocm_sdk_core" in source
+    assert "_rocm_sdk_devel" in source
+    assert "amdhip64*.dll" in source
+    assert "hipGraphicsGLRegisterImage" in source
+    assert "required_symbols" in source
+
+
+def test_amd_hip_opengl_fallback_accepts_audio_capture(monkeypatch):
+    import streaming.direct_sbs as direct_sbs
+
+    class FakeFrame:
+        is_cuda = True
+        ndim = 3
+        shape = (3, 36, 64)
+
+    class FakeBackend:
+        capabilities = SimpleNamespace(
+            context_api="WGL",
+            texture_format="RGBA8",
+            pbo_count=3,
+            fence_supported=True,
+            cuda_gl_interop=False,
+            hip_gl_interop=True,
+            interop_mode="hip",
+            gpu_to_cpu=False,
+            zero_copy=False,
+        )
+
+        def submit_cuda(self, _frame):
+            return "amd-rgba"
+
+        def close(self):
+            pass
+
+    class FakeAmd:
+        def __init__(self):
+            self.started = []
+            self.submitted = []
+
+        def _start_amd_encoder(self, rgba):
+            self.started.append(rgba)
+
+        def _submit_amd_packet(self, rgba):
+            self.submitted.append(rgba)
+
+    fallback = FakeAmd()
+    output = object.__new__(direct_sbs.VulkanDirectSbsOutput)
+    output._opengl_fallback_attempted = False
+    output._opengl_fallback = None
+    output._opengl_pynv_fallback = None
+    output._opengl_nvenc_mode = "none"
+    output._opengl_amd_fallback = None
+    output._opengl_fallback_active = False
+    output._host_fallback = None
+    output.fps = 30
+    output.server_process = None
+    output.stereo_mix_device = "soundcard:"
+    output._new_opengl_amd_fallback = lambda: fallback
+    monkeypatch.setattr(
+        direct_sbs, "OpenGLFallbackBackend", lambda *args, **kwargs: FakeBackend()
+    )
+
+    assert output._fallback_to_opengl(FakeFrame(), RuntimeError("Vulkan unavailable"))
+    assert fallback.started == ["amd-rgba"]
+    assert fallback.submitted == ["amd-rgba"]
 
 
 def test_opengl_fallback_contract_is_documented_and_wired():

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -158,10 +158,11 @@ class NativeDepthPro2OnnxExportWrapper(torch.nn.Module):
 class NativeMoGeOnnxExportWrapper(torch.nn.Module):
     rgb_input = True
 
-    def __init__(self, model, *, target_resolution: int) -> None:
+    def __init__(self, model, *, target_resolution: int, force_fp32: bool = False) -> None:
         super().__init__()
         self.model = model
         self.target_resolution = int(target_resolution)
+        self.force_fp32 = bool(force_fp32)
 
     def forward(self, pixel_values):
         from .model_impl.custom_models import predict_moge_3_depth
@@ -171,20 +172,22 @@ class NativeMoGeOnnxExportWrapper(torch.nn.Module):
             pixel_values,
             target_resolution=self.target_resolution,
             apply_mask=True,
+            force_fp32=self.force_fp32,
         )
 
 
 class NativeFlashDepthOnnxExportWrapper(torch.nn.Module):
     rgb_input = True
 
-    def __init__(self, model) -> None:
+    def __init__(self, model, *, force_fp32: bool = False) -> None:
         super().__init__()
         self.model = model
+        self.force_fp32 = bool(force_fp32)
 
     def forward(self, pixel_values):
         from .model_impl.custom_models import predict_flashdepth
 
-        return predict_flashdepth(self.model, pixel_values)
+        return predict_flashdepth(self.model, pixel_values, force_fp32=self.force_fp32)
 
 
 class VideoDepthAnythingOnnxExportWrapper(torch.nn.Module):
@@ -269,6 +272,67 @@ def _load_da3_checkpoint(model, model_path, torch) -> None:
         for key, value in checkpoint.items()
     }
     model.load_state_dict(checkpoint, strict=True)
+
+
+@contextmanager
+def _deterministic_randperm_for_export():
+    """Replace unsupported random/quantile ops during nested-model export.
+
+    PyTorch's ONNX exporter has no aten::randperm, aten::randint, or
+    aten::quantile lowering. Nested DA3 uses these for deterministic sampling
+    and depth/sky alignment. Export-time replacements use ordered samples and
+    min/mean/max quantile approximations; original torch functions are restored
+    immediately after export.
+    """
+
+    original_randperm = torch.randperm
+    original_randint = torch.randint
+    original_quantile = torch.quantile
+
+    def deterministic_randperm(n, *args, **kwargs):
+        kwargs.pop("generator", None)
+        kwargs.pop("out", None)
+        return torch.arange(n, *args, **kwargs)
+
+    def deterministic_randint(*args, **kwargs):
+        size = kwargs.get("size")
+        if size is None:
+            if len(args) >= 3:
+                size = args[2]
+            elif len(args) >= 2 and isinstance(args[1], (tuple, list, torch.Size)):
+                size = args[1]
+        if size is None:
+            count = 1
+        elif isinstance(size, int):
+            count = size
+        else:
+            count = 1
+            for dim in size:
+                count *= int(dim)
+        dtype = kwargs.get("dtype", torch.long)
+        device = kwargs.get("device")
+        return torch.arange(count, dtype=dtype, device=device)
+
+    def deterministic_quantile(input_tensor, q, *args, **kwargs):
+        kwargs.pop("interpolation", None)
+        dim = kwargs.get("dim")
+        keepdim = bool(kwargs.get("keepdim", False))
+        q_value = float(q.detach().item() if hasattr(q, "detach") else q)
+        if q_value >= 0.9:
+            return torch.amax(input_tensor, dim=dim, keepdim=keepdim)
+        if q_value <= 0.1:
+            return torch.amin(input_tensor, dim=dim, keepdim=keepdim)
+        return torch.mean(input_tensor, dim=dim, keepdim=keepdim)
+
+    torch.randperm = deterministic_randperm
+    torch.randint = deterministic_randint
+    torch.quantile = deterministic_quantile
+    try:
+        yield
+    finally:
+        torch.randperm = original_randperm
+        torch.randint = original_randint
+        torch.quantile = original_quantile
 
 
 @contextmanager
@@ -379,6 +443,7 @@ def load_model_for_dtype(
         return NativeMoGeOnnxExportWrapper(
             model,
             target_resolution=max(int(height), int(width)),
+            force_fp32=dtype == torch.float32,
         ).eval()
 
     if spec is not None and spec.family == "flashdepth":
@@ -391,7 +456,10 @@ def load_model_for_dtype(
             local_files_only=local_files_only,
             force_download=force_download,
         )
-        return NativeFlashDepthOnnxExportWrapper(model).eval()
+        return NativeFlashDepthOnnxExportWrapper(
+            model,
+            force_fp32=dtype == torch.float32,
+        ).eval()
 
     if "zipdepth" in str(model_id).lower():
         from .depth_provider import ZIPDEPTH_PATCH_SIZE, ZipDepthProvider
@@ -437,6 +505,8 @@ def load_model_for_dtype(
         model = DepthAnything3(model_name=_da3_preset(model_id))
         _load_da3_checkpoint(model, model_path, torch)
         model = model.to(device=device, dtype=dtype).eval()
+        if "nested" in str(model_id).casefold():
+            model._d2s_nested_export_simple = True
         return DepthOnnxExportWrapper(model).eval()
 
     if _is_video_depth_anything_model(model_id):
@@ -575,7 +645,17 @@ def export_depth_model_onnx(
         f"Exporting ONNX: {output_path.name}. This may take a while; "
         "see the progress bar above."
     )
-    with activity_progress(f"Exporting ONNX: {output_path.name}"), torch.no_grad(), _quiet_onnx_export_warnings():
+    nested_export_context = (
+        _deterministic_randperm_for_export()
+        if "nested" in model_id.casefold()
+        else nullcontext()
+    )
+    with (
+        activity_progress(f"Exporting ONNX: {output_path.name}"),
+        torch.no_grad(),
+        _quiet_onnx_export_warnings(),
+        nested_export_context,
+    ):
         torch.onnx.export(
             model,
             dummy_input,

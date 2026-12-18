@@ -551,14 +551,17 @@ def test_display_mode_is_to_the_right_of_headset_model() -> None:
     assert content.index("self.xr_headset_row") < content.index("self.row7b")
 
 
-def test_headset_model_remains_visible_in_every_run_mode() -> None:
+def test_headset_model_selector_is_only_visible_in_openxr_mode() -> None:
     source = HANDLERS_SOURCE.read_text(encoding="utf-8")
     start = source.index("def _sync_visibility(self):")
     end = source.index("def ", start + 4)
     visibility = source[start:end]
 
-    assert "self.xr_headset_label.visible = True" in visibility
-    assert "self.xr_headset_dd.visible = True" in visibility
+    assert "is_openxr = mode == \"OpenXR Link\"" in visibility
+    assert "self.xr_headset_label.visible = is_openxr" in visibility
+    assert "self.xr_headset_dd.visible = is_openxr" in visibility
+    assert "headset_row_gap.visible = is_openxr" in visibility
+    assert "display_mode_gap.visible = is_openxr" in visibility
 
 
 def test_refresh_button_follows_the_capture_source_dropdown() -> None:
@@ -608,7 +611,7 @@ def test_media_timeline_has_its_own_row_and_volume_shares_transport_row():
     builders = BUILDERS_SOURCE.read_text(encoding="utf-8")
     handlers = HANDLERS_SOURCE.read_text(encoding="utf-8")
 
-    slider_start = builders.index("self.media_seek_slider = ft.Slider(")
+    slider_start = builders.index("self.media_seek_slider = make_semantic_slider(")
     position_start = builders.index("self.media_position_text = ft.Text(", slider_start)
     seek_slider = builders[slider_start:position_start]
     seek_start = builders.index("self.media_seek_row = ft.Row(")
@@ -626,12 +629,11 @@ def test_media_timeline_has_its_own_row_and_volume_shares_transport_row():
     assert "expand=1" in seek_slider and "width=" not in seek_slider
     assert "width=S(110)" in builders[builders.index("self.media_position_text = ft.Text("):seek_start]
     assert "text_align=ft.TextAlign.LEFT" in builders[builders.index("self.media_position_text = ft.Text("):seek_start]
-    volume_start = builders.index("self.media_volume_slider = ft.Slider(")
+    volume_start = builders.index("self.media_volume_slider = make_semantic_slider(")
     volume_end = builders.index("self.media_status_text = ft.Text(", volume_start)
     volume_slider = builders[volume_start:volume_end]
-    assert 'active_color=color("media_volume_fill")' in volume_slider
-    assert 'inactive_color=color("media_volume_track")' in volume_slider
-    assert 'thumb_color=color("media_volume_fill_hover")' in volume_slider
+    assert '"volume"' in volume_slider
+    assert 'make_semantic_slider(' in volume_slider
     open_group = builders[
         builders.index("self.media_open_file_btn = ft.Button("):
         builders.index("self.media_open_group = ft.Row(")
@@ -649,7 +651,7 @@ def test_media_timeline_has_its_own_row_and_volume_shares_transport_row():
     assert "spacing=ACTION_GAP" in media_source_group
     assert "media_volume_slider" in transport
     assert 'bgcolor=color("surface")' in controls
-    assert "border_radius=S(14)" in controls
+    assert 'border_radius=S(ui_radius("control"))' in controls
     assert controls.index("self.media_seek_row") < controls.index("self.media_transport_row")
     assert "media_volume_row" not in builders
 

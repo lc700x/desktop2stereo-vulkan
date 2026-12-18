@@ -1,3 +1,5 @@
+import os
+
 import yaml
 
 from gui.config import save_gui_yaml, save_yaml
@@ -18,6 +20,36 @@ def test_desktop_switch_events_set_state_even_after_tab_change() -> None:
     assert presenter._screen_edge_softening is True
     assert presenter._settings_menu_values[key] is True
     assert calls == [("persist_openxr_edge_softening", {"enabled": True})]
+
+
+def test_settings_write_override_leaves_saved_settings_untouched(tmp_path, monkeypatch) -> None:
+    saved = tmp_path / "settings.yaml"
+    isolated = tmp_path / "benchmark.settings.yaml"
+    untouched = tmp_path / "other.yaml"
+    saved.write_text("Saved: original\n", encoding="utf-8")
+    monkeypatch.setenv("D2S_SETTINGS_WRITE_PATH", str(isolated))
+
+    assert save_yaml(str(saved), {"Saved": "changed"})[0]
+    assert save_yaml(str(untouched), {"Other": "changed"})[0]
+
+    assert saved.read_text(encoding="utf-8") == "Saved: original\n"
+    assert yaml.safe_load(isolated.read_text(encoding="utf-8")) == {"Saved": "changed"}
+    assert yaml.safe_load(untouched.read_text(encoding="utf-8")) == {"Other": "changed"}
+
+
+def test_save_yaml_does_not_rewrite_identical_content(tmp_path) -> None:
+    path = tmp_path / "settings.yaml"
+    payload = {"Language": "EN", "OpenXR Soft Screen Edges": False}
+    assert save_yaml(str(path), payload)[0]
+    fixed_mtime_ns = 1_000_000_000_000_000_000
+    os.utime(path, ns=(fixed_mtime_ns, fixed_mtime_ns))
+    before = path.stat()
+
+    assert save_yaml(str(path), payload)[0]
+
+    after = path.stat()
+    assert after.st_mtime_ns == before.st_mtime_ns
+    assert not (tmp_path / "settings.yaml.tmp").exists()
 
 
 def test_gui_save_preserves_newer_headset_settings_for_next_launch(tmp_path) -> None:

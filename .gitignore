@@ -14,6 +14,11 @@ dist/
 *.egg-info/
 downloads/
 models/
+# Bundled MoGe DINOv2 source package (not a downloaded model directory).
+!src/desktop2stereo/stereo_runtime/model_impl/moge/model/modules/dinov2/models/
+!src/desktop2stereo/stereo_runtime/model_impl/moge/model/modules/dinov2/models/**
+src/desktop2stereo/stereo_runtime/model_impl/moge/model/modules/dinov2/models/__pycache__/
+src/desktop2stereo/stereo_runtime/model_impl/moge/model/modules/dinov2/models/*.py[cod]
 outputs/
 logs/
 src/python3/

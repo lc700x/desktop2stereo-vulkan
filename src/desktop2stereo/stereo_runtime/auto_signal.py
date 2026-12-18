@@ -6,6 +6,8 @@ import subprocess
 import threading
 import time
 
+from utils.win32_handles import detach_win32_handle
+
 
 DEFAULT_SIGNAL_STATE = {
     "gpu_3d_util": 0.0,
@@ -103,7 +105,12 @@ def sample_window_input_context(*, os_name: str) -> dict:
                 result["maximized"] = bool(win32gui.IsZoomed(hwnd))
                 rect = win32gui.GetWindowRect(hwnd)
                 monitor = win32api.MonitorFromWindow(hwnd, 2)
-                monitor_info = win32api.GetMonitorInfo(monitor)
+                try:
+                    monitor_info = win32api.GetMonitorInfo(monitor)
+                finally:
+                    # MonitorFromWindow returns a non-owning HMONITOR, not a
+                    # closeable kernel handle.
+                    detach_win32_handle(monitor)
                 mx1, my1, mx2, my2 = monitor_info.get("Monitor", monitor_info.get("Work"))
                 result["fullscreen"] = (
                     rect[0] <= mx1 + 2

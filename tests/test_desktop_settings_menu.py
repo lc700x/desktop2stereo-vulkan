@@ -222,6 +222,24 @@ def test_screen_curveness_and_rotation_use_separate_flet_rows():
     assert _button_row_group("section:reset_defaults") == "screen_placement"
 
 
+def test_flet_shape_group_keeps_custom_curvature_slider():
+    from xr_viewer.desktop_settings_menu import _shape_group_items
+
+    items = [
+        _control("screen:type:flat"),
+        _control("screen:type:custom"),
+        _control("screen:curve_half_angle_deg", kind="slider"),
+    ]
+    presets, details = _shape_group_items(items)
+
+    assert [item.key for item in presets] == [
+        "screen:type:flat",
+        "screen:type:custom",
+    ]
+    assert [item.key for item in details] == ["screen:curve_half_angle_deg"]
+    assert details[0].kind == "slider"
+
+
 def test_flet_controls_use_one_compact_dimension_step():
     from xr_viewer.desktop_settings_menu import (
         _FLET_BUTTON_HEIGHT,
