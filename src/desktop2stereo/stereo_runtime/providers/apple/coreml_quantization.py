@@ -41,7 +41,11 @@ _VALID_QUANTIZATION_PROFILES = {
 # ``int8-weights`` selects weight-only INT8.
 _COREML_QUANT_MODE_PROFILES = {
     "w8a8": ("int8-w8a8", "int8-w8a8-full"),
-    "int8": ("int8-w8a8", "int8-w8a8-full"),
+    # "int8" prefers W8A8 and falls back to weight-only INT8: the coremltools
+    # W8A8 op-fusion pass currently raises fp16/fp32 dtype errors for the
+    # DepthPro2 family, and weight-only INT8 is the variant that can actually
+    # build and pass the quality gates on those models.
+    "int8": ("int8-w8a8", "int8-w8a8-full", "int8-linear-per-channel"),
     "int8-weights": ("int8-linear-per-channel",),
 }
 
@@ -1018,6 +1022,19 @@ def select_quantized_coreml_model(
                 )
             )
             fps = 1000.0 / max(candidate_ms, 1e-9)
+            # The absolute FPS floor only applies when the float reference
+            # itself meets it. A slower reference (e.g. DepthPro2-B/L at 512
+            # on entry Apple Silicon) must not disqualify a candidate that
+            # stays within the production latency budget: quality_pass above
+            # already caps the candidate at max_latency_ratio of the float
+            # reference, so the effective floor is the reference divided by
+            # the same budget — "no FPS degradation" is the enabling
+            # criterion, matching the GPU precision policy.
+            effective_target_fps = (
+                min(target_fps, 1000.0 / max(reference_ms, 1e-9) / max_latency_ratio)
+                if reference_ms > 0
+                else target_fps
+            )
             metrics = CoreMLQuantizationMetrics(
                 profile=profile,
                 package_path=str(package_path),
@@ -1034,7 +1051,7 @@ def select_quantized_coreml_model(
                 nonzero_ratio=nonzero_ratio,
                 dynamic_range=dynamic_range,
                 quality_pass=quality_pass,
-                target_pass=quality_pass and fps >= target_fps,
+                target_pass=quality_pass and fps >= effective_target_fps,
                 temporal_history_weight=temporal_history_weight,
                 temporal_change_threshold=temporal_change_threshold,
                 activation_quantize_ops=activation_quantize_ops,

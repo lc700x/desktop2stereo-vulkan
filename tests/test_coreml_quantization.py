@@ -40,9 +40,20 @@ def test_precision_mode_w8a8_tries_both_w8a8_variants() -> None:
     assert quantization_profiles_for_mode("w8a8") == ("int8-w8a8", "int8-w8a8-full")
 
 
-def test_precision_mode_int8_selects_calibrated_w8a8() -> None:
-    assert quantization_profiles_for_mode("INT8") == ("int8-w8a8", "int8-w8a8-full")
-    assert quantization_profiles_for_mode("int8") == ("int8-w8a8", "int8-w8a8-full")
+def test_precision_mode_int8_prefers_w8a8_with_weight_only_fallback() -> None:
+    # W8A8 is tried first; weight-only INT8 is the fallback because the
+    # coremltools W8A8 op-fusion pass currently fails to build for the
+    # DepthPro2 family (fp16/fp32 dtype errors).
+    assert quantization_profiles_for_mode("INT8") == (
+        "int8-w8a8",
+        "int8-w8a8-full",
+        "int8-linear-per-channel",
+    )
+    assert quantization_profiles_for_mode("int8") == (
+        "int8-w8a8",
+        "int8-w8a8-full",
+        "int8-linear-per-channel",
+    )
 
 
 def test_precision_mode_int8_weights_is_weight_only() -> None:
