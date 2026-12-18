@@ -611,6 +611,10 @@ class GUIHandlerMixin:
         if hasattr(self, "precision_label_cell"):
             self.precision_label_cell.visible = precision_visible
         self.precision_dd.visible = precision_visible
+        if hasattr(self, "precision_status_dot"):
+            # The GPU Precision selector is CUDA/XPU-only; on MPS the dot must
+            # hide with its dropdown instead of lingering as an orphan.
+            self.precision_status_dot.visible = precision_visible
         self.acceleration_label.visible = not (dml or other)
         is_windows_or_mac = OS_NAME in ("Windows", "Darwin")
         capture_tool_visible = (
@@ -3464,8 +3468,19 @@ class GUIHandlerMixin:
 
     def _sync_advanced_stereo_visibility(self):
         visible = bool(getattr(self, "advanced_stereo_cb", None) and self.advanced_stereo_cb.value)
+        # On Darwin the Core ML checkbox and Core ML Precision rows remain
+        # visible in the default GUI regardless of Advanced Stereo (their
+        # widgets still gate on the CoreML state); Windows/Linux unchanged.
+        coreml_rows = {
+            row
+            for row in (
+                getattr(self, "row4b", None),
+                getattr(self, "row4c", None),
+            )
+            if row is not None
+        } if OS_NAME == "Darwin" else set()
         for row in getattr(self, "_advanced_stereo_rows", []):
-            row.visible = visible
+            row.visible = True if row in coreml_rows else visible
 
     def on_depth_quick_change(self, value):
         quick = value if isinstance(value, str) else getattr(getattr(value, "control", None), "value", self.depth_quick_dd.value)

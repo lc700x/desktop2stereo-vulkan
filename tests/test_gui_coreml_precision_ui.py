@@ -49,6 +49,13 @@ def test_coreml_builder_mirrors_precision_dropdown_anatomy():
     assert "green = available, yellow = testing/experimental, red = disabled" in (
         precision_source
     )
+    # Regression guard: row4c must actually be mounted in the depth group
+    # column — a visible widget that is absent from the layout never renders
+    # (this exact omission hid the Core ML Precision row on macOS).
+    assert re.search(
+        r"self\.row4a, self\.row4b, self\.row4c, self\.row4d\], spacing=ROW_GAP",
+        build_source,
+    )
 
 
 def test_coreml_precision_change_persists_and_updates_status_dot():

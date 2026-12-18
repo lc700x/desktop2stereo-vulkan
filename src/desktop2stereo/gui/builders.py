@@ -742,8 +742,17 @@ class GUIBuilderMixin:
         ], spacing=1)
         self.row4d = ft.Row([self._accel_spacer, accel_row4], spacing=1)
         self._advanced_stereo_rows.extend([self.row4a, self.row4b, self.row4c, self.row4d])
+        # On Darwin the Core ML controls are the primary accelerator options:
+        # the CoreML checkbox row and the Core ML Precision row stay visible in
+        # the default GUI (their widgets still gate on the CoreML state), while
+        # the remaining acceleration rows keep the Advanced Stereo gating.
+        # Windows/Linux keep the previous behavior unchanged.
+        coreml_rows_always_visible = OS_NAME == "Darwin"
         for row in self._advanced_stereo_rows:
-            row.visible = self.advanced_stereo_cb.value
+            if coreml_rows_always_visible and row in (self.row4b, self.row4c):
+                row.visible = True
+            else:
+                row.visible = self.advanced_stereo_cb.value
 
         # Row 6: Computing device
         self.computing_device_label = ft.Text("Computing Device:", size=FONT_SIZE, width=S(130))
@@ -1329,7 +1338,7 @@ class GUIBuilderMixin:
         depth_group = ft.Container(
             ft.Column([self._depth_stereo_group_heading, row0, row1, stereo_row0, hole_fill_row, advanced_stereo_row,
                        convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3,
-                       stereo_row3b, stereo_row3c, stereo_row4, precision_row, self.row4a, self.row4b, self.row4d], spacing=ROW_GAP),
+                       stereo_row3b, stereo_row3c, stereo_row4, precision_row, self.row4a, self.row4b, self.row4c, self.row4d], spacing=ROW_GAP),
             border=ft.Border(ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE),
                              ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE)),
             border_radius=6, padding=ft.Padding(PANEL_PADDING_X, PANEL_PADDING_Y, PANEL_PADDING_X, PANEL_PADDING_Y))
