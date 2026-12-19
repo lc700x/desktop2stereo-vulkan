@@ -1,0 +1,65 @@
+{
+  "phase": "edits",
+  "backend": "rocm",
+  "gpu": "AMD Radeon RX 9060 XT",
+  "model": "DepthPro2-L",
+  "resolution": 352,
+  "rc": 0,
+  "error": null,
+  "edits_applied": true,
+  "stream_online": true,
+  "stream_online_at_s": 53.89,
+  "hot_reload_applied_count": 1,
+  "last_hot_reload_values": [
+    "0.550",
+    "0.700"
+  ],
+  "consecutive_edit_newer_receipt_won": true,
+  "rebuild_backend": "pytorch_rocm",
+  "final_backend_status": "pytorch_rocm",
+  "live_depth_backend": "pytorch_rocm",
+  "inplace_rebuild_applied": true,
+  "uncaught_traceback_count": 0,
+  "controlled_restart_observed": false,
+  "sbs_fps_logged": true,
+  "fallback_true_lines": 0,
+  "elapsed_s": 129.36,
+  "events": [
+    {
+      "t": 18.708,
+      "label": "edit_during_startup",
+      "convergence": 0.62
+    },
+    {
+      "t": 23.712,
+      "label": "edit_consecutive",
+      "convergence": 0.7,
+      "depth_strength": 0.55
+    },
+    {
+      "t": 28.716,
+      "label": "edit_rebuild_backend",
+      "depth_backend": "pytorch_rocm"
+    },
+    {
+      "t": 53.886,
+      "label": "stream_online",
+      "detail": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "h264",
+            "width": 3840,
+            "height": 2160,
+            "avg_frame_rate": "1000/33"
+          },
+          {
+            "codec_name": "aac",
+            "avg_frame_rate": "0/0"
+          }
+        ]
+      }
+    }
+  ]
+}

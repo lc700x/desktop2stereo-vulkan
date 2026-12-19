@@ -1,0 +1,159 @@
+Capture Mode: File
+Monitor Index: 1
+Monitor Identity: null
+Window Title: ''
+Show FPS: false
+Model List:
+- Distill-Any-Depth-Small
+- Distill-Any-Depth-Base
+- Distill-Any-Depth-Large
+- InfiniDepth-Small
+- InfiniDepth-SmallPlus
+- InfiniDepth-Base
+- InfiniDepth-Large
+- ZipDepth-Base
+- ZipDepth-Small
+- Depth-Anything-V2-Small
+- Depth-Anything-V2-Base
+- Depth-Anything-V2-Large
+- Video-Depth-Anything-Small
+- Video-Depth-Anything-Base
+- Video-Depth-Anything-Large
+- DA3-SMALL
+- DA3-BASE
+- DA3-LARGE
+- DA3-GIANT
+- DA3NESTED-GIANT-LARGE
+- DA3MONO-LARGE
+- DA3METRIC-LARGE
+- Depth-Anything-V2-Metric-Outdoor-Small
+- Depth-Anything-V2-Metric-Outdoor-Base
+- Depth-Anything-V2-Metric-Outdoor-Large
+- Depth-Anything-V2-Metric-Indoor-Small
+- Depth-Anything-V2-Metric-Indoor-Base
+- Depth-Anything-V2-Metric-Indoor-Large
+- Metric-Video-Depth-Anything-Small
+- Metric-Video-Depth-Anything-Base
+- Metric-Video-Depth-Anything-Large
+- depth-anything-small
+- depth-anything-base
+- depth-anything-large
+- depth-anything-indoor-large
+- depth-anything-outdoor-large
+- DepthPro-Large
+- DepthPro2-S
+- DepthPro2-B
+- DepthPro2-L
+- DepthPro2-H
+- MoGe3-L
+- MoGe3-G
+- FlashDepth-S
+- FlashDepth-L
+- FlashDepth-Full
+Depth Model: DepthPro2-L
+Depth Strength: 0.55
+Depth Quick: Standard
+Depth Resolution: 352
+Anti-aliasing: 2
+Depth Antialias Strength: 2.0
+Depth Pop: 0.0
+Foreground Pop: 1.0
+Midground Pop: 1.0
+Background Pop: 1.0
+Depth Separation Preset: default
+Convergence: 0.7
+Dynamic Convergence: false
+Dynamic Convergence Strength: 0.0
+Stereo Preset: cinema
+Stereo Quality: quality_4k
+Stereo Compute Backend: auto
+Parallax Budget Preset: standard
+Temporal: false
+Temporal Strength: 0.0
+Auto Scene Reset: false
+Scene Reset Threshold: 0.22
+Edge Dilation: 1
+Mask Feather Radius: 1
+Hole Fill Mode: none
+Hole Fill Radius: 0
+Hole Fill Strength: 0.0
+Edge Threshold: 0.04
+Cross Eyed: false
+Anaglyph Method: red_cyan
+Color Brightness: 1.0
+Color Contrast: 1.0
+Color Saturation: 1.0
+Color Gamma: 1.0
+Color Temperature: 0.0
+Color Tint: 0.0
+Vulkan Projection Min LOD: 0.0
+Vulkan Projection Max LOD: 0.35
+Vulkan Projection MIP LOD Bias: -0.35
+Vulkan Projection RCAS Sharpness: 0.5
+Vulkan Projection Screen Oversample: 1.5
+Display Mode: Half-SBS
+Precision: Auto
+FP16: true
+torch.compile: false
+TensorRT: false
+Parallel Inference: false
+Parallel Inference Workers: 1
+Recompile TensorRT: false
+CoreML: false
+Recompile CoreML: false
+Core ML Precision: Auto
+MIGraphX: false
+Recompile MIGraphX: false
+Recompile OpenVINO: false
+Computing Device: 0
+Language: EN
+Run Mode: RTMP Streamer
+XR Headset Model: PICO 4 / 4 Ultra
+OpenXR Floating Widget: false
+XR Preview Window: true
+XR Display Refresh: auto
+VSync: false
+Window Preview: false
+Target FPS: 0
+Processing Resolution: Auto
+Render Size Policy: scaled
+Render Scale: 100%
+XR Render: 1.0
+XR Render Mode: auto
+Render Fixed Width: 1920
+Render Fixed Height: 1080
+Render Max Pixels: 8294400
+Render Min Dimension: 480
+Render Align: 1
+Upscaler: 'Off'
+Upscaler Sharpness: 0.0
+Stream Protocol: RTMP
+Streamer Port: 1122
+Stream Quality: 100
+Use Stream Calibration: false
+Stream Target Bitrate Mbps: 0
+Stream Peak Bitrate Mbps: 0
+Stream Calibration Port: 1123
+Stream Key: live
+Stereo Mix: null
+Audio Capture Backend: auto
+Video Encoder Backend: auto
+CRF: 23
+Audio Delay: 0.0
+Controller Model: PICO
+Environment Model: Default
+NVIDIA Frame Generation: false
+Lossless Scaling Support: false
+LSFG Support: false
+Capture Tool: none
+Display Fit Mode: contain
+Stream Display Fit Mode: contain
+Fill 16:9: true
+Fix Viewer Aspect: false
+Stereo Output: null
+Stereo Output Identity: null
+Show Log Panel: true
+Media Path: D:\123pan\Downloads\beach.5x5.mp4
+OpenVINO: false
+Depth Backend: pytorch_cuda
+ONNX: false
