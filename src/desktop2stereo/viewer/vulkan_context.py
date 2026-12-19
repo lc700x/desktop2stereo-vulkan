@@ -88,6 +88,8 @@ class VulkanContextConfig:
     required_device_extensions: tuple[str, ...] = ()
     # Keep in-flight command resources bounded and configurable for validation.
     frame_context_count: int = 3
+    # External CUDA/HIP memory must be imported on the producer's adapter.
+    preferred_device_name: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,7 +370,12 @@ class VulkanContext:
         device = None
         try:
             instance = vk.vkCreateInstance(create_info, None)
-            physical_device, queue_families = _select_physical_device(vk, instance)
+            if cfg.preferred_device_name:
+                physical_device, queue_families = _select_physical_device(
+                    vk, instance, preferred_device_name=cfg.preferred_device_name
+                )
+            else:
+                physical_device, queue_families = _select_physical_device(vk, instance)
             available_device_extensions = _enumerate_names(
                 vk.vkEnumerateDeviceExtensionProperties(physical_device, None),
                 "extensionName",
@@ -2601,7 +2608,9 @@ def _require_names(
     return requested
 
 
-def _select_physical_device(vk: Any, instance: Any) -> tuple[Any, QueueFamilySelection]:
+def _select_physical_device(
+    vk: Any, instance: Any, *, preferred_device_name: str = ""
+) -> tuple[Any, QueueFamilySelection]:
     devices = vk.vkEnumeratePhysicalDevices(instance)
     if not devices:
         raise VulkanCapabilityError("No Vulkan physical device is available")
@@ -2611,6 +2620,12 @@ def _select_physical_device(vk: Any, instance: Any) -> tuple[Any, QueueFamilySel
         if queue_families is None:
             continue
         properties = vk.vkGetPhysicalDeviceProperties(physical_device)
+        if preferred_device_name:
+            name = properties.deviceName
+            if isinstance(name, bytes):
+                name = name.split(b"\0", 1)[0].decode("utf-8")
+            if str(name).casefold().strip() != preferred_device_name.casefold().strip():
+                continue
         score = {
             vk.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: 300,
             vk.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: 200,
@@ -2619,7 +2634,10 @@ def _select_physical_device(vk: Any, instance: Any) -> tuple[Any, QueueFamilySel
         }.get(int(properties.deviceType), 0)
         candidates.append((score, physical_device, queue_families))
     if not candidates:
-        raise VulkanCapabilityError("No Vulkan device exposes a graphics queue")
+        raise VulkanCapabilityError(
+            f"No matching Vulkan graphics device: {preferred_device_name}"
+            if preferred_device_name else "No Vulkan device exposes a graphics queue"
+        )
     _, physical_device, queue_families = max(candidates, key=lambda item: item[0])
     return physical_device, queue_families
 
