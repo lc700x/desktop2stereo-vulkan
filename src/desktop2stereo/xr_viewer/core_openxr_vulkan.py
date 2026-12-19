@@ -212,7 +212,7 @@ _HANDLE_QUAD_KEYS = (
 # fixed horizontal orbit radius. The current view heading selects the point on
 # that circle when the menu is revealed.
 _NAVIGATION_DISTANCE_METERS = 1.50
-_NAVIGATION_DOWN_ANGLE_DEGREES = 30.0
+_NAVIGATION_DOWN_ANGLE_DEGREES = 35.0
 _NAVIGATION_DROP_METERS = (
     math.sin(math.radians(_NAVIGATION_DOWN_ANGLE_DEGREES))
     * _NAVIGATION_DISTANCE_METERS

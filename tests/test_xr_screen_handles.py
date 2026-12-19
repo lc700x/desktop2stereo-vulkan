@@ -386,7 +386,7 @@ def test_navigation_reveal_angle_is_in_the_lower_fov():
     pose = presenter._navigation_panel_pose(NAVIGATION_WORLD_SIZE)
     local = np.linalg.inv(presenter._head_model_matrix) @ pose
     elevation = np.degrees(np.arctan2(-float(local[1, 3]), -float(local[2, 3])))
-    assert elevation == pytest.approx(30.0, abs=0.2)
+    assert elevation == pytest.approx(35.0, abs=0.2)
 
 
 def test_navigation_spawns_on_fixed_horizontal_orbit_and_faces_head_once():
@@ -402,8 +402,8 @@ def test_navigation_spawns_on_fixed_horizontal_orbit_and_faces_head_once():
     presenter._head_forward_w = -presenter._head_model_matrix[:3, 2]
     pose = presenter._navigation_panel_pose(NAVIGATION_WORLD_SIZE)
     relative = pose[:3, 3] - head
-    expected_drop = np.sin(np.deg2rad(30.0)) * 1.50
-    expected_radius = np.cos(np.deg2rad(30.0)) * 1.50
+    expected_drop = np.sin(np.deg2rad(35.0)) * 1.50
+    expected_radius = np.cos(np.deg2rad(35.0)) * 1.50
     assert relative[1] == pytest.approx(-expected_drop)
     assert np.linalg.norm(relative[[0, 2]]) == pytest.approx(expected_radius)
     assert np.linalg.norm(relative) == pytest.approx(1.50)
