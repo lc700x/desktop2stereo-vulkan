@@ -1434,6 +1434,7 @@ class VulkanLocalViewer:
             eye_rects,
             self._cursor_snapshot,
             cursor_screen_position(),
+            self.config.display_mode,
         )
 
     def _init_media_overlays(self) -> None:

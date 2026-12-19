@@ -389,6 +389,7 @@ if OS_NAME == "Windows":
         eye_rects,
         snapshot: CursorSnapshot,
         position: tuple[int, int] | None,
+        display_mode: str = "",
     ) -> tuple[tuple[int, int, int, int], ...]:
         if position is None:
             return ()
@@ -409,8 +410,20 @@ if OS_NAME == "Windows":
             or not (0 <= local_x < client_width and 0 <= local_y < client_height)
         ):
             return ()
-        u = local_x / client_width
-        v = local_y / client_height
+        normalized_mode = str(display_mode or "").strip().casefold().replace("_", "-")
+        is_half_sbs = normalized_mode == "half-sbs"
+        # For SBS, compute UV relative to the eye containing the cursor,
+        # then apply the same relative UV to all eyes so the cursor appears
+        # at the same position within each eye.
+        if is_half_sbs and len(eye_rects) >= 2:
+            eye_width = client_width // 2
+            eye_index = 0 if local_x < eye_width else 1
+            eye_left = eye_index * eye_width
+            u = (local_x - eye_left) / max(1, eye_width)
+            v = local_y / client_height
+        else:
+            u = local_x / client_width
+            v = local_y / client_height
         result = []
         for left, top, right, bottom in eye_rects:
             region_width = int(right - left)
@@ -985,7 +998,7 @@ elif OS_NAME == "Darwin":
                 )
             return None
 
-    def cursor_overlay_rects(owner_window, eye_rects, snapshot, position):
+    def cursor_overlay_rects(owner_window, eye_rects, snapshot, position, display_mode: str = ""):
         if position is None or not eye_rects:
             return ()
         try:
@@ -999,8 +1012,17 @@ elif OS_NAME == "Darwin":
                 return ()
             if not (0.0 <= local.x < width and 0.0 <= local.y < height):
                 return ()
-            u = local.x / width
-            v = 1.0 - local.y / height
+            normalized_mode = str(display_mode or "").strip().casefold().replace("_", "-")
+            is_half_sbs = normalized_mode == "half-sbs"
+            if is_half_sbs and len(eye_rects) >= 2:
+                eye_width = width / 2
+                eye_index = 0 if local.x < eye_width else 1
+                eye_left = eye_index * eye_width
+                u = (local.x - eye_left) / max(1.0, eye_width)
+                v = 1.0 - local.y / height
+            else:
+                u = local.x / width
+                v = 1.0 - local.y / height
             result = []
             for left, top, right, bottom in eye_rects:
                 region_width = int(right) - int(left)

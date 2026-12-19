@@ -590,8 +590,8 @@ def test_cursor_texture_overlay_uploads_snapshot_and_maps_both_eyes(monkeypatch)
     monkeypatch.setattr(
         local_viewer_module,
         "cursor_overlay_rects",
-        lambda owner, rects, snap, position: mapped.append(
-            (owner, rects, snap, position)
+        lambda owner, rects, snap, position, display_mode: mapped.append(
+            (owner, rects, snap, position, display_mode)
         )
         or ((1, 2, 24, 48), (100, 2, 24, 48)),
     )
@@ -604,7 +604,7 @@ def test_cursor_texture_overlay_uploads_snapshot_and_maps_both_eyes(monkeypatch)
     assert len(rects) == 2
     assert uploaded == [(b"rgba", (24, 48))]
     assert mapped == [
-        (123, ((0, 0, 100, 200), (200, 0, 300, 200)), snapshot, (20, 30))
+        (123, ((0, 0, 100, 200), (200, 0, 300, 200)), snapshot, (20, 30), "Half-SBS")
     ]
 
     viewer._update_cursor_texture_overlay(
