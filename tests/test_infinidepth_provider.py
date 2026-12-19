@@ -1,4 +1,5 @@
 import pytest
+import torch
 
 from stereo_runtime.adapter import runtime_config_from_d2s_settings
 from stereo_runtime.depth_provider import DepthProviderConfig, InfiniDepthProvider, create_depth_provider
@@ -95,9 +96,11 @@ def test_sequential_video_depth_models_keep_native_temporal_state():
     assert config.depth_ema_history_weight == 0.0
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_available(),
+    reason="ONNX CUDA depth provider requires a CUDA/ROCm device",
+)
 def test_infinidepth_onnx_provider_prepares_exported_artifact_for_first_frame_shape(monkeypatch, tmp_path):
-    import torch
-
     calls = {}
     selected = tmp_path / "models--lc700x--InfiniDepth-Base" / "model_fp32_384x512.onnx"
 
@@ -121,7 +124,7 @@ def test_infinidepth_onnx_provider_prepares_exported_artifact_for_first_frame_sh
             backend="onnx_cuda",
             model_id="lc700x/InfiniDepth-Base",
             model_name="InfiniDepth-Base",
-            device="cpu",
+            device="cuda",
             cache_dir=tmp_path,
             local_files_only=False,
             prefer_onnx=True,
