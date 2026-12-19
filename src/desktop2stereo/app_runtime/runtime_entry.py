@@ -760,6 +760,23 @@ def _resolve_local_viewer_render_size_config(settings, run_mode, device):
     )
 
 
+def _use_native_video_toolbox_output(
+    os_name: str, run_mode: str, protocol: str
+) -> bool:
+    """Return whether the macOS native VideoToolbox RTMP sink should be used.
+
+    The native sink is an RTMP-only optimization. Other protocols selectable in
+    the same "RTMP Streamer" run mode (HLS / HLS M3U8 / RTSP / WebRTC) must keep
+    the proven FFmpeg path: routing them through the RTMP-oriented native sink
+    regressed HLS playback (MediaMTX HLS on the stream port stopped working).
+    """
+    return (
+        os_name == "Darwin"
+        and run_mode == "RTMP Streamer"
+        and str(protocol or "").strip().upper() == "RTMP"
+    )
+
+
 def run_processing_runtime(*, max_seconds: float | None = None) -> int:
     """Run capture, inference, and pipeline threads until shutdown is requested."""
 
@@ -1667,7 +1684,16 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                     f"encoder={video_backend} ({backend_decision.reason})",
                     flush=True,
                 )
-                network_output = FfmpegDirectSbsOutput(**output_kwargs)
+                if _use_native_video_toolbox_output(
+                    OS_NAME, configured_run_mode, stream_config.protocol
+                ):
+                    from streaming.videotoolbox_output import (
+                        VideoToolboxDirectSbsOutput,
+                    )
+
+                    network_output = VideoToolboxDirectSbsOutput(**output_kwargs)
+                else:
+                    network_output = FfmpegDirectSbsOutput(**output_kwargs)
                 if video_backend == "auto":
                     network_output.close()
                     if has_intel_gpu:

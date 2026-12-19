@@ -283,14 +283,15 @@ class PyNvVideoCodecEncoder:
 
 
 class H264MpegTsTimestampMuxer:
-    """Wrap timestamped H.264 access units in MPEG-TS for FFmpeg input."""
+    """Wrap timestamped H.264 or HEVC access units in MPEG-TS."""
 
     VIDEO_PID = 0x101
     PMT_PID = 0x100
     PROGRAM = 1
 
-    def __init__(self, *, fps: int) -> None:
+    def __init__(self, *, fps: int, codec: str = "h264") -> None:
         self.fps = max(1, int(fps))
+        self._codec = "hevc" if str(codec).strip().casefold() in {"hevc", "h265"} else "h264"
         self._continuity = {0: 0, self.PMT_PID: 0, self.VIDEO_PID: 0}
         self._started = False
 
@@ -339,11 +340,12 @@ class H264MpegTsTimestampMuxer:
         return self._section_packet(0, section + self._crc32(section).to_bytes(4, "big"))
 
     def _pmt(self) -> bytes:
+        stream_type = 0x24 if self._codec == "hevc" else 0x1B
         body = bytes([
             0x00, 0x01, 0xC1, 0x00, 0x00,
             0xE0 | (self.VIDEO_PID >> 8), self.VIDEO_PID & 0xFF,
             0xF0, 0x00,
-            0x1B, 0xE0 | (self.VIDEO_PID >> 8), self.VIDEO_PID & 0xFF, 0xF0, 0x00,
+            stream_type, 0xE0 | (self.VIDEO_PID >> 8), self.VIDEO_PID & 0xFF, 0xF0, 0x00,
         ])
         section = bytes([0x02, 0xB0, len(body) + 4]) + body
         return self._section_packet(self.PMT_PID, section + self._crc32(section).to_bytes(4, "big"))
@@ -354,16 +356,30 @@ class H264MpegTsTimestampMuxer:
         pts_dts = self._pts_bytes(0x30 if pts90 != dts90 else 0x20, pts90)
         if pts90 != dts90:
             pts_dts += self._pts_bytes(0x10, dts90)
-        header = b"\x00\x00\x01\xE0\x00\x00\x80\x00" + bytes([len(pts_dts)]) + pts_dts
+        # PES flags: byte 1 marks '10' (MPEG-2 PES); byte 2's top two bits are
+        # PTS_DTS_flags ('10' = PTS only, '11' = PTS+DTS). A 0x00 here tells
+        # FFmpeg no timestamps are present, so the PTS bytes below are ignored
+        # and every packet arrives with unset timestamps.
+        pts_dts_flags = 0xC0 if pts90 != dts90 else 0x80
+        header = (
+            b"\x00\x00\x01\xE0\x00\x00\x80"
+            + bytes([pts_dts_flags, len(pts_dts)])
+            + pts_dts
+        )
         return header + data
 
     def _packetize(self, payload: bytes, pid: int, *, pcr90: int | None = None) -> bytes:
         output = bytearray()
         offset = 0
         first = True
-        while offset < len(payload):
-            remaining = len(payload) - offset
+        total = len(payload)
+        while offset < total:
+            remaining = total - offset
             include_pcr = first and pcr90 is not None
+            # Max payload bytes when an adaptation field is present at all.
+            # A PCR-bearing packet reserves 1 length byte + 1 flags byte + 6
+            # PCR bytes = 8 bytes, leaving 176. Otherwise an adaptation field
+            # can be as small as the single length byte.
             max_payload = 176 if include_pcr else 184
             chunk = min(remaining, max_payload)
             needs_adaptation = include_pcr or chunk < 184
@@ -379,11 +395,25 @@ class H264MpegTsTimestampMuxer:
                         ((pcr & 1) << 7) | 0x7E, 0x00,
                     ])
                     flags = 0x10
+                # adaptation_field_length is the count of bytes following the
+                # length byte; it may legitimately be 0 (payload exactly 183
+                # bytes uses just the length byte, no flags/stuffing).
                 adaptation_length = 183 - chunk
-                if adaptation_length < 1 or (include_pcr and adaptation_length < 7):
+                if include_pcr and adaptation_length < 7:
                     raise RuntimeError("invalid MPEG-TS adaptation field size")
-                stuffing = adaptation_length - 1 - len(pcr_bytes)
-                adaptation = bytes([adaptation_length, flags]) + pcr_bytes + bytes([0xFF]) * stuffing
+                if adaptation_length < 0:
+                    raise RuntimeError("invalid MPEG-TS adaptation field size")
+                if adaptation_length == 0:
+                    adaptation = bytes([0])
+                else:
+                    stuffing = adaptation_length - 1 - len(pcr_bytes)
+                    if stuffing < 0:
+                        raise RuntimeError("invalid MPEG-TS adaptation field size")
+                    adaptation = (
+                        bytes([adaptation_length, flags])
+                        + pcr_bytes
+                        + bytes([0xFF]) * stuffing
+                    )
             output.extend(self._ts_header(pid, payload_start=first, adaptation=adaptation))
             if adaptation is not None:
                 output.extend(adaptation)
