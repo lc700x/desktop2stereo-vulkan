@@ -10,9 +10,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import os
 import platform
 import subprocess
 from typing import Sequence
+
+
+def _vulkan_device_selection() -> str:
+    """Physical-device selector for the bundled FFmpeg Vulkan backend.
+
+    FFmpeg's default is ``"0"``, the first adapter in driver enumeration
+    order, which on multi-GPU systems is not necessarily the inference GPU.
+    ``D2S_VULKAN_DEVICE`` overrides it; the auto-streaming chain sets it to the
+    inference GPU name so the encoder stays on the producing card.
+    """
+    value = os.environ.get("D2S_VULKAN_DEVICE", "").strip()
+    return value or "0"
 
 
 @dataclass(frozen=True)
@@ -86,7 +99,7 @@ def probe_vulkan_video(
         "-loglevel",
         "error",
         "-init_hw_device",
-        "vulkan=d2s_vk:0",
+        f"vulkan=d2s_vk:{_vulkan_device_selection()}",
         "-filter_hw_device",
         "d2s_vk",
         "-f",

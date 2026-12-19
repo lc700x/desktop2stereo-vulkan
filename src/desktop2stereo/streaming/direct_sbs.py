@@ -31,6 +31,7 @@ from streaming.stream_calibration import (
 )
 from streaming.wasapi_audio import SoundcardLoopbackSender
 from streaming.vulkan_capabilities import probe_vulkan_video
+from streaming.vulkan_capabilities import _vulkan_device_selection
 from streaming.vulkan_bridge import VulkanNativeBridge
 from streaming.opengl_stream_backend import OpenGLFallbackBackend
 from streaming.aspect import (
@@ -1268,8 +1269,6 @@ class MjpegDirectSbsOutput:
         on_stream_fps_selected: Callable[[int], Any] | None = None,
         gpu_required: bool = False,
     ) -> None:
-        if gpu_required:
-            raise RuntimeError("MJPEG output requires CPU JPEG encoding and is unavailable in GPU-only mode")
         self.port = max(1, int(port))
         self.requested_fps = max(1, int(fps))
         self.fps = self.requested_fps
@@ -1294,6 +1293,7 @@ class MjpegDirectSbsOutput:
             display_mode=self.display_mode,
             fit_mode=self.fit_mode,
             input_size=self.input_size,
+            gpu_required=self.gpu_required,
         )
 
     def start(self) -> None:
@@ -1310,11 +1310,13 @@ class MjpegDirectSbsOutput:
 
     def submit_cuda_frame(self, frame: Any) -> None:
         """
-        Submit CUDA frame for zerocopy processing (aspect/resize on GPU, JPEG on CPU).
+        Submit CUDA/HIP frame for GPU aspect processing and GPU JPEG encoding.
         frame: torch.Tensor on CUDA
         """
         import torch
         if not (hasattr(frame, "is_cuda") and frame.is_cuda):
+            if self.gpu_required:
+                raise RuntimeError("GPU MJPEG requires a CUDA/HIP image tensor")
             # Fallback to CPU path
             self.submit_frame(runtime_sbs_to_rgb(frame))
             return
@@ -3259,6 +3261,7 @@ class VulkanDirectSbsOutput(FfmpegDirectSbsOutput):
     def __init__(self, *args, **kwargs) -> None:
         self._vendor_gpu_first = bool(kwargs.pop("vendor_gpu_first", False))
         super().__init__(*args, **kwargs)
+        self._pin_vulkan_device_env()
         self._native_vulkan_bridge = None
         self._native_vulkan_dll_dir = None
         self._native_vulkan_encoder = None
@@ -3275,6 +3278,31 @@ class VulkanDirectSbsOutput(FfmpegDirectSbsOutput):
         self._native_vulkan_load_attempted = False
         if not self._vendor_gpu_first:
             self._load_native_vulkan_bridge()
+
+    def _pin_vulkan_device_env(self) -> None:
+        """Pin the FFmpeg Vulkan encoder to the inference GPU.
+
+        The FFmpeg device string ``"0"`` is the first adapter in *system-wide*
+        ICD enumeration order, which on multi-GPU machines is not necessarily
+        the producing (inference) card. The bridge C++ and the FFmpeg subprocess
+        both honor ``D2S_VULKAN_DEVICE``; pin it to the active inference GPU by
+        name (FFmpeg's device selector matches by physical-device name). The
+        name is the robust key because torch's own device index (0) does not
+        map onto the system-wide ICD order. An explicit user setting wins.
+        """
+        if os.environ.get("D2S_VULKAN_DEVICE", "").strip():
+            return
+        try:
+            import torch
+
+            if not torch.cuda.is_available():
+                return
+            name = torch.cuda.get_device_name(0)
+            if not name or " " not in name:
+                return
+            os.environ["D2S_VULKAN_DEVICE"] = name
+        except Exception:
+            return
 
     def _load_native_vulkan_bridge(self) -> None:
         if self._native_vulkan_load_attempted:
@@ -3344,7 +3372,7 @@ class VulkanDirectSbsOutput(FfmpegDirectSbsOutput):
         encoder = getattr(self, "video_encoder", "h264_vulkan")
         command[1:1] = [
             "-init_hw_device",
-            "vulkan=d2s_vk:0",
+            f"vulkan=d2s_vk:{_vulkan_device_selection()}",
             "-filter_hw_device",
             "d2s_vk",
         ]

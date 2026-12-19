@@ -89,6 +89,16 @@ struct Encoder {
 constexpr unsigned int D2S_EXTERNAL_HANDLE_WIN32 = 1;
 constexpr unsigned int D2S_EXTERNAL_HANDLE_FD = 2;
 
+// Select the physical device for FFmpeg's Vulkan device. The bundled ffmpeg
+// default is "0", the first adapter in driver enumeration order, which on
+// multi-GPU systems is not necessarily the inference GPU. The host sets
+// D2S_VULKAN_DEVICE to the inference GPU name (FFmpeg matches its device
+// string against physical-device names) or leaves it unset to keep the default.
+const char* d2s_vulkan_device_override() {
+    const char* value = std::getenv("D2S_VULKAN_DEVICE");
+    return (value && *value) ? value : nullptr;
+}
+
 void write_message(char* output, int capacity, const char* message) {
     if (!output || capacity <= 0) return;
     std::snprintf(output, static_cast<std::size_t>(capacity), "%s", message);
@@ -632,7 +642,7 @@ extern "C" int d2s_vulkan_ffmpeg_bridge_probe(char* output, int capacity) {
     }
     AVBufferRef* device = nullptr;
     const int result = av_hwdevice_ctx_create(
-        &device, AV_HWDEVICE_TYPE_VULKAN, nullptr, nullptr, 0);
+        &device, AV_HWDEVICE_TYPE_VULKAN, d2s_vulkan_device_override(), nullptr, 0);
     if (result < 0) {
         char error[AV_ERROR_MAX_STRING_SIZE] = {};
         av_strerror(result, error, sizeof(error));
@@ -730,12 +740,17 @@ extern "C" void* d2s_vulkan_ffmpeg_encoder_create(
             destroy_encoder(result);
             return nullptr;
         }
-    } else if (av_hwdevice_ctx_create(
-                   &result->device, AV_HWDEVICE_TYPE_VULKAN, nullptr, nullptr, 0) < 0) {
-        // FFmpeg creates a device with the extensions its Vulkan backend needs.
-        // This is the safe default for a standalone encoder bridge.
-        destroy_encoder(result);
-        return nullptr;
+    } else {
+        const int device_rc = av_hwdevice_ctx_create(
+            &result->device, AV_HWDEVICE_TYPE_VULKAN,
+            d2s_vulkan_device_override(), nullptr, 0);
+        if (device_rc < 0) {
+            char err[AV_ERROR_MAX_STRING_SIZE] = {};
+            av_strerror(device_rc, err, sizeof(err));
+            trace("create fail: FFmpeg-owned vulkan device create: %s", err);
+            destroy_encoder(result);
+            return nullptr;
+        }
     }
     {
         auto* device_context = reinterpret_cast<AVHWDeviceContext*>(result->device->data);
@@ -765,6 +780,10 @@ extern "C" void* d2s_vulkan_ffmpeg_encoder_create(
         }
         if (result->prepare_queue_family == VK_QUEUE_FAMILY_IGNORED ||
             result->compute_queue_family == VK_QUEUE_FAMILY_IGNORED) {
+            trace("create fail: no usable video-encode/compute queue family "
+                  "(prepare=%u compute=%u nb_qf=%d)",
+                  result->prepare_queue_family, result->compute_queue_family,
+                  vulkan->nb_qf);
             destroy_encoder(result);
             return nullptr;
         }
@@ -808,9 +827,15 @@ extern "C" void* d2s_vulkan_ffmpeg_encoder_create(
     rgba_vulkan->usage = static_cast<VkImageUsageFlagBits>(
         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
         VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    if (av_hwframe_ctx_init(result->rgba_frames) < 0) {
-        destroy_encoder(result);
-        return nullptr;
+    {
+        const int rgba_rc = av_hwframe_ctx_init(result->rgba_frames);
+        if (rgba_rc < 0) {
+            char err[AV_ERROR_MAX_STRING_SIZE] = {};
+            av_strerror(rgba_rc, err, sizeof(err));
+            trace("create fail: rgba producer pool init: %s", err);
+            destroy_encoder(result);
+            return nullptr;
+        }
     }
 
     VkVideoEncodeH264ProfileInfoKHR h264_profile{VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR};
@@ -855,10 +880,20 @@ extern "C" void* d2s_vulkan_ffmpeg_encoder_create(
         (result->direct_nv12_storage ? VK_IMAGE_USAGE_STORAGE_BIT : 0));
     vulkan_frames->flags = static_cast<AVVkFrameFlags>(0);
     vulkan_frames->create_pnext = &video_profiles;
-    if (av_hwframe_ctx_init(result->frames) < 0 ||
-        !initialize_convert_pipeline(result)) {
-        destroy_encoder(result);
-        return nullptr;
+    {
+        const int nv12_rc = av_hwframe_ctx_init(result->frames);
+        if (nv12_rc < 0) {
+            char err[AV_ERROR_MAX_STRING_SIZE] = {};
+            av_strerror(nv12_rc, err, sizeof(err));
+            trace("create fail: nv12 encode pool init: %s", err);
+            destroy_encoder(result);
+            return nullptr;
+        }
+        if (!initialize_convert_pipeline(result)) {
+            trace("create fail: rgba->nv12 compute pipeline init");
+            destroy_encoder(result);
+            return nullptr;
+        }
     }
 
     result->codec = avcodec_alloc_context3(codec);
@@ -877,9 +912,20 @@ extern "C" void* d2s_vulkan_ffmpeg_encoder_create(
     result->codec->gop_size = fps;
     result->codec->max_b_frames = 0;
     result->codec->hw_frames_ctx = av_buffer_ref(result->frames);
-    if (!result->codec->hw_frames_ctx || avcodec_open2(result->codec, codec, nullptr) < 0) {
+    if (!result->codec->hw_frames_ctx) {
+        trace("create fail: hw_frames_ctx ref");
         destroy_encoder(result);
         return nullptr;
+    }
+    {
+        const int open_rc = avcodec_open2(result->codec, codec, nullptr);
+        if (open_rc < 0) {
+            char err[AV_ERROR_MAX_STRING_SIZE] = {};
+            av_strerror(open_rc, err, sizeof(err));
+            trace("create fail: avcodec_open2(%s): %s", encoder_name, err);
+            destroy_encoder(result);
+            return nullptr;
+        }
     }
     {
         auto* device_context = reinterpret_cast<AVHWDeviceContext*>(result->device->data);
@@ -1311,10 +1357,12 @@ bool submit_rgba_conversion(Encoder* encoder, AVVkFrame* rgba, AVVkFrame* nv12,
         VkImageCopy copies[2]{};
         copies[0].srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copies[0].dstSubresource = {VK_IMAGE_ASPECT_PLANE_0_BIT, 0, 0, 1};
-        copies[0].extent = {encoder->width, encoder->height, 1};
+        copies[0].extent = {static_cast<uint32_t>(encoder->width),
+                            static_cast<uint32_t>(encoder->height), 1};
         copies[1].srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copies[1].dstSubresource = {VK_IMAGE_ASPECT_PLANE_1_BIT, 0, 0, 1};
-        copies[1].extent = {encoder->width / 2, encoder->height / 2, 1};
+        copies[1].extent = {static_cast<uint32_t>(encoder->width / 2),
+                            static_cast<uint32_t>(encoder->height / 2), 1};
         vkCmdCopyImage(command, slot.y_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        nv12->img[0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copies[0]);
         vkCmdCopyImage(command, slot.uv_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,

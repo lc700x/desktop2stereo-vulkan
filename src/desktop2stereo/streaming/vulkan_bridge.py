@@ -362,6 +362,13 @@ class VulkanNativeBridge:
                 streaming_dir / "rtmp",
             )
         ) / "ffmpeg"
+        # The C++ RGBA->NV12 convert-shader lookup is CWD-relative, so it
+        # silently misses when the app launches from a different directory.
+        # Anchor it to the repo shaders directory; an explicit user override
+        # still wins.
+        shader = streaming_dir.parent / "shaders" / "d2s_rgb_to_nv12.spv"
+        if shader.is_file():
+            os.environ.setdefault("D2S_RGB_TO_NV12_SPV", str(shader))
         if platform.system() == "Windows" and hasattr(os, "add_dll_directory"):
             for directory in (candidate.parent, ffmpeg_root / "bin"):
                 if directory.is_dir():
