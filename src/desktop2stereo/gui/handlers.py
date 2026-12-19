@@ -66,6 +66,27 @@ _MEDIA_IMAGE_EXTENSIONS = (
     ".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp",
 )
 
+
+def _control_has_visible_content(ctrl):
+    if ctrl is None or getattr(ctrl, "visible", True) is False:
+        return False
+    if hasattr(ctrl, "content"):
+        content = getattr(ctrl, "content", None)
+        if content is None:
+            return False
+        return _control_has_visible_content(content)
+    controls = getattr(ctrl, "controls", None)
+    if controls is not None:
+        return any(_control_has_visible_content(child) for child in controls)
+    return True
+
+
+def _row_has_visible_content(row):
+    controls = getattr(row, "controls", None)
+    if controls is None:
+        return True
+    return any(_control_has_visible_content(child) for child in controls)
+
 # A hidden PowerShell process does not naturally own the foreground window.
 # Give common dialogs a tiny transparent top-most owner so Windows activates
 # Explorer in front of the Flet GUI instead of behind it.
@@ -659,6 +680,7 @@ class GUIHandlerMixin:
             self.update_coreml_visibility_based_on_model(current_model)
         if xpu:
             self.update_openvino_visibility_based_on_model(current_model)
+        self._sync_advanced_stereo_visibility()
 
     def on_precision_change(self, e):
         raw = str(self.precision_dd.value or "").strip()
@@ -982,6 +1004,7 @@ class GUIHandlerMixin:
         if e is not None:
             self._config["TensorRT"] = bool(self.tensorrt_cb.value)
         self.recompile_trt_cb.visible = self.tensorrt_cb.value
+        self._sync_advanced_stereo_visibility()
         self._fit_window_to_content()
 
     def on_coreml_precision_change(self, e):
@@ -1038,18 +1061,21 @@ class GUIHandlerMixin:
             str(self.coreml_precision_dd.value or "Auto"), "auto"
         )
         self._update_coreml_precision_status_indicator(setting)
+        self._sync_advanced_stereo_visibility()
         self._fit_window_to_content()
 
     def _on_openvino_toggle(self, e):
         if e is not None:
             self._config["OpenVINO"] = bool(self.openvino_cb.value)
         self.recompile_openvino_cb.visible = self.openvino_cb.value
+        self._sync_advanced_stereo_visibility()
         self._fit_window_to_content()
 
     def _on_migraphx_toggle(self, e):
         if e is not None:
             self._config["MIGraphX"] = bool(self.migraphx_cb.value)
         self.recompile_migraphx_cb.visible = self.migraphx_cb.value
+        self._sync_advanced_stereo_visibility()
         self._fit_window_to_content()
 
     def _platform_accelerator_values(self, device_label=None, use_control_values=True):
@@ -3584,27 +3610,22 @@ class GUIHandlerMixin:
 
     def _sync_advanced_stereo_visibility(self):
         visible = bool(getattr(self, "advanced_stereo_cb", None) and self.advanced_stereo_cb.value)
-        popup_clearance = getattr(self, "precision_popup_clearance", None)
-        if popup_clearance is not None:
-            popup_clearance.visible = visible
         # On Darwin the CoreML toggle stays visible, while its Precision row
         # follows the same Advanced Stereo visibility as the GPU Precision row.
         coreml_toggle_row = getattr(self, "row4b", None) if OS_NAME == "Darwin" else None
-        coreml_precision_row = getattr(self, "row4c", None) if OS_NAME == "Darwin" else None
         precision_row = getattr(self, "precision_row", None)
+        precision_label = getattr(self, "precision_label", None)
         precision_visible = bool(
-            getattr(self, "precision_label", None) is not None
-            and getattr(self.precision_label, "visible", False)
+            precision_label is not None and getattr(precision_label, "visible", False)
         )
         for row in getattr(self, "_advanced_stereo_rows", []):
+            has_content = _row_has_visible_content(row)
             if row is coreml_toggle_row:
-                row.visible = True
+                row.visible = has_content
             elif precision_row is not None and row is precision_row:
-                row.visible = visible and precision_visible
-            elif row is coreml_precision_row:
-                row.visible = visible
+                row.visible = visible and precision_visible and has_content
             else:
-                row.visible = visible
+                row.visible = visible and has_content
 
     def on_depth_quick_change(self, value):
         quick = value if isinstance(value, str) else getattr(getattr(value, "control", None), "value", self.depth_quick_dd.value)

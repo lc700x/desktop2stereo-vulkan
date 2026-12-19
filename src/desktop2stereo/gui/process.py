@@ -42,7 +42,6 @@ from .paths import (
     STREAM_CALIBRATION_STATE_FILE,
 )
 from .capture_sources import get_primary_monitor_index, list_windows
-from .controls import S
 from .localization import UI_MESSAGES, translate_status
 from .log_handler import GuiLogHandler
 from utils.logging_setup import _NoisyThirdPartyDebugFilter
@@ -2847,56 +2846,6 @@ class GUIProcessMixin:
             style=ft.TextStyle(**style_kwargs),
         )
 
-    def _sync_log_scroll_extent(self):
-        """Size the native log scrollers to the current log lines."""
-        body = getattr(self, "log_scroll_body", None)
-        horizontal = getattr(self, "log_horizontal_scrollbar", None)
-        track = getattr(self, "log_horizontal_track", None)
-        log_lines = getattr(self, "log_lines", None)
-        if body is None or horizontal is None or track is None or log_lines is None:
-            return
-        lines = list(log_lines.spans or [])
-        viewport_width = float(getattr(self, "_log_viewport_width", 0.0) or 0.0)
-        max_chars = 0
-        for span in lines:
-            line = str(getattr(span, "text", "") or "")
-            line = line.rstrip("\n")
-            max_chars = max(max_chars, sum(30 if ord(ch) > 127 else 20 for ch in line))
-        target_height = 20 * max(len(lines), 1)
-        target_width = max(240, max_chars + 32)
-        wants_horizontal = viewport_width <= 0 or target_width > viewport_width + 1
-        if horizontal.visible != wants_horizontal:
-            horizontal.visible = wants_horizontal
-        offset = max(0.0, float(getattr(self, "_log_horizontal_offset", 0.0) or 0.0))
-        offset = min(offset, max(0.0, target_width - S(24)))
-        self._log_horizontal_offset = offset
-        if abs(float(body.height or 0) - target_height) > 0.5:
-            body.height = target_height
-        if abs(float(body.width or 0) - target_width) > 0.5:
-            body.width = target_width
-            log_lines.width = target_width
-        if abs(float(track.width or 0) - target_width) > 0.5:
-            track.width = target_width
-        body.offset = ft.Offset(-offset / max(target_width, 1), 0)
-
-    def on_log_scroll_size_change(self, e):
-        width = max(0.0, float(getattr(e, "width", 0.0) or 0.0))
-        if abs(width - float(getattr(self, "_log_viewport_width", 0.0) or 0.0)) <= 0.5:
-            return
-        self._log_viewport_width = width
-        self._sync_log_scroll_extent()
-        self._safe_update(getattr(self, "log_horizontal_scrollbar", None), getattr(self, "log_scroll_body", None))
-
-    def on_log_horizontal_scrollbar(self, e):
-        """Translate the native horizontal scrollbar movement to the log body."""
-        body = getattr(self, "log_scroll_body", None)
-        if body is None:
-            return
-        pixels = max(0.0, float(getattr(e, "pixels", 0.0) or 0.0))
-        self._log_horizontal_offset = pixels
-        body.offset = ft.Offset(-pixels / max(float(body.width or 1), 1), 0)
-        self._safe_update(body)
-
     def _append_log_span(self, span):
         log_text = getattr(self, "log_lines", None)
         if log_text is None:
@@ -3038,13 +2987,8 @@ class GUIProcessMixin:
             except queue.Empty:
                 pass
             if changed:
-                self._sync_log_scroll_extent()
                 self._safe_update(
-                    getattr(self, "log_viewport", None),
                     getattr(self, "log_scroll_row", None),
-                    getattr(self, "log_scroll_body", None),
-                    getattr(self, "log_horizontal_scrollbar", None),
-                    getattr(self, "log_horizontal_track", None),
                     log_lines,
                     getattr(self, "download_progress_panel", None),
                     getattr(self, "log_title", None),
@@ -3080,13 +3024,8 @@ class GUIProcessMixin:
                 items.extend(getattr(handler, "status_cache", []))
         for item in items:
             self._append_log_item(item)
-        self._sync_log_scroll_extent()
         self._safe_update(
-            getattr(self, "log_viewport", None),
             getattr(self, "log_scroll_row", None),
-            getattr(self, "log_scroll_body", None),
-            getattr(self, "log_horizontal_scrollbar", None),
-            getattr(self, "log_horizontal_track", None),
             self.log_lines,
         )
 
@@ -3106,13 +3045,8 @@ class GUIProcessMixin:
         if getattr(self, "log_title", None) is not None:
             self.log_title.value = UI_MESSAGES[self.locale].get("Log panel title", "Run Log")
             self.log_title.color = None
-        self._sync_log_scroll_extent()
         self._safe_update(
-            getattr(self, "log_viewport", None),
             getattr(self, "log_scroll_row", None),
-            getattr(self, "log_scroll_body", None),
-            getattr(self, "log_horizontal_scrollbar", None),
-            getattr(self, "log_horizontal_track", None),
             self.log_lines,
             getattr(self, "download_progress_panel", None),
             getattr(self, "log_title", None),

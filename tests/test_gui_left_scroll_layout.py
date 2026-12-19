@@ -5,8 +5,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import flet as ft
+import gui.handlers as gui_handlers
 from gui import controls
-from gui.builders import ACTION_GAP, COMPONENT_GAP, DROPDOWN_POPUP_CLEARANCE, GUIBuilderMixin
+from gui.builders import ACTION_GAP, COMPONENT_GAP, GUIBuilderMixin
 from gui.config import DEFAULTS
 from gui.controls import CompactDisplayField, CompactDropdown, S
 from gui.handlers import GUIHandlerMixin
@@ -400,52 +401,110 @@ def test_group_height_counts_dynamic_calibration_result_row() -> None:
     assert height_with_result - height_without_result == S(34) + S(8)
 
 
-def test_depth_panel_reserves_clearance_for_precision_dropdown_popup() -> None:
+def test_precision_row_is_above_the_inference_acceleration_rows() -> None:
     source = BUILDERS_SOURCE.read_text(encoding="utf-8")
-    group_start = source.index("precision_popup_clearance = ft.Container(")
+    group_start = source.index("ft.Column([self._depth_stereo_group_heading, row0")
     group_end = source.index("self._build_streamer_rows()", group_start)
     group_source = source[group_start:group_end]
 
-    # The clearance spacer sits after the advanced stereo rows so the precision
-    # row (the last visible row by default) has room for its UNDER-anchored
-    # popup inside the scrollable panel instead of being clipped below it.
-    assert "DROPDOWN_POPUP_CLEARANCE" in group_source
-    assert "precision_popup_clearance" in group_source
-    assert group_source.index("self.row4d") < group_source.rindex("precision_popup_clearance")
-    assert "visible=self.advanced_stereo_cb.value" in group_source
+    assert "stereo_row4, precision_row, self.row4a" in group_source
+    assert group_source.index("advanced_stereo_row") < group_source.index("precision_row")
 
 
-def test_precision_popup_clearance_tracks_advanced_stereo_visibility() -> None:
+def test_depth_group_has_no_reserved_popup_clearance_spacer() -> None:
+    source = BUILDERS_SOURCE.read_text(encoding="utf-8")
+    assert "precision_popup_clearance" not in source
+    assert "DROPDOWN_POPUP_CLEARANCE" not in source
+
+
+def test_sync_advanced_stereo_hides_empty_acceleration_rows(monkeypatch) -> None:
+    monkeypatch.setattr(gui_handlers, "OS_NAME", "Windows")
+    precision_label = ft.Text("Precision", visible=True)
+    precision_row = ft.Row([precision_label, ft.Text("Auto", visible=True)])
+    torch_compile = ft.Checkbox(label="torch.compile", visible=True)
+    row4a = ft.Row([
+        ft.Text("Acceleration:", visible=True),
+        ft.Row([torch_compile, ft.Checkbox(label="TensorRT", visible=False)]),
+    ])
+    row4b = ft.Row([
+        ft.Container(width=0),
+        ft.Row([
+            ft.Checkbox(label="CoreML", visible=False),
+            ft.Checkbox(label="OpenVINO", visible=False),
+        ]),
+    ])
+    row4c = ft.Row([
+        ft.Text("Core ML Precision", visible=False),
+        ft.Text("Auto", visible=False),
+    ])
+    migraphx = ft.Checkbox(label="MIGraphX", visible=True)
+    row4d = ft.Row([
+        ft.Container(width=0),
+        ft.Row([migraphx, ft.Checkbox(label="Recompile MIGraphX", visible=False)]),
+    ])
     gui = SimpleNamespace(
-        advanced_stereo_cb=SimpleNamespace(value=False),
-        precision_popup_clearance=SimpleNamespace(visible=True),
-        precision_row=SimpleNamespace(visible=True),
-        precision_label=SimpleNamespace(visible=True),
-        _advanced_stereo_rows=[],
+        advanced_stereo_cb=SimpleNamespace(value=True),
+        precision_row=precision_row,
+        precision_label=precision_label,
+        row4a=row4a,
+        row4b=row4b,
+        row4c=row4c,
+        row4d=row4d,
+        _advanced_stereo_rows=[precision_row, row4a, row4b, row4c, row4d],
     )
 
     GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
-    assert gui.precision_popup_clearance.visible is False
 
-    gui.advanced_stereo_cb.value = True
+    assert precision_row.visible is True
+    assert row4a.visible is True
+    assert row4b.visible is False
+    assert row4c.visible is False
+    assert row4d.visible is True
+
+    gui.advanced_stereo_cb.value = False
     GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
-    assert gui.precision_popup_clearance.visible is True
+    assert not any(row.visible for row in gui._advanced_stereo_rows)
 
 
-def test_group_height_counts_popup_clearance_spacer_real_height() -> None:
-    estimator = object.__new__(GUIBuilderMixin)
-    precision_row = ft.Row([ft.Text("Precision")])
-    group_without = ft.Container(ft.Column([precision_row], spacing=S(8)), visible=True)
+def test_coreml_rows_follow_advanced_stereo_on_darwin(monkeypatch) -> None:
+    monkeypatch.setattr(gui_handlers, "OS_NAME", "Darwin")
+    coreml_label = ft.Text("Precision", visible=True)
+    coreml_dd = ft.Text("Auto", visible=True)
+    coreml_row = ft.Row([coreml_label, coreml_dd])
+    toggle_row = ft.Row([ft.Checkbox(label="CoreML", visible=True)])
+    hidden_migraphx_row = ft.Row([ft.Checkbox(label="MIGraphX", visible=False)])
+    gpu_precision_row = ft.Row([ft.Text("GPU Precision", visible=False)])
+    gpu_precision_label = ft.Text("GPU Precision", visible=False)
+    gui = SimpleNamespace(
+        advanced_stereo_cb=SimpleNamespace(value=True),
+        precision_row=gpu_precision_row,
+        precision_label=gpu_precision_label,
+        row4a=ft.Row([ft.Checkbox(label="torch.compile", visible=False)]),
+        row4b=toggle_row,
+        row4c=coreml_row,
+        row4d=hidden_migraphx_row,
+        _advanced_stereo_rows=[gpu_precision_row, toggle_row, coreml_row, hidden_migraphx_row],
+    )
 
-    clearance = ft.Container(height=DROPDOWN_POPUP_CLEARANCE)
-    clearance._popup_clearance = True
-    group_with = ft.Container(ft.Column([precision_row, clearance], spacing=S(8)), visible=True)
+    GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
 
-    height_without = estimator._estimate_group_height(group_without, include_margin=False)
-    height_with = estimator._estimate_group_height(group_with, include_margin=False)
+    assert coreml_row.visible is True
+    assert hidden_migraphx_row.visible is False
 
-    # The spacer contributes its real height plus one row gap, not a uniform row.
-    assert height_with - height_without == S(8) + DROPDOWN_POPUP_CLEARANCE
+    coreml_label.visible = False
+    coreml_dd.visible = False
+    GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
+
+    assert coreml_row.visible is False
+
+    coreml_label.visible = True
+    coreml_dd.visible = True
+    gui.advanced_stereo_cb.value = False
+    GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
+
+    assert toggle_row.visible is True
+    assert coreml_row.visible is False
+    assert gpu_precision_row.visible is False
 
 
 def test_calibration_messages_are_kept_on_one_line() -> None:

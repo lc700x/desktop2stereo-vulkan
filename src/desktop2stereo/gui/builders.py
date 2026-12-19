@@ -60,11 +60,6 @@ COMPONENT_GAP = S(8)
 ACTION_GAP = S(12)
 PANEL_PADDING_X = S(14)
 PANEL_PADDING_Y = S(8)
-# Vertical clearance kept below the precision row inside the depth panel. The
-# precision dropdown is the last visible row when advanced stereo is off, so
-# its UNDER-anchored popup would otherwise open into the device panel below the
-# scroll area and get clipped (items unclickable) at the fitted window size.
-DROPDOWN_POPUP_CLEARANCE = S(120)
 
 
 def _main_menu_action_style(variant: str) -> ft.ButtonStyle:
@@ -299,13 +294,7 @@ class GUIBuilderMixin:
                 continue
             if visible_rows:
                 total += row_spacing
-            # Popup-clearance spacers contribute their real height rather than
-            # the uniform row height so the fitted window keeps the room the
-            # dropdown menu needs to open.
-            if getattr(ctrl, "_popup_clearance", False):
-                total += getattr(ctrl, "height", 0) or 0
-            else:
-                total += row_height
+            total += row_height
             visible_rows += 1
         if visible_rows <= 0:
             return 0
@@ -1359,20 +1348,11 @@ class GUIBuilderMixin:
             weight=ft.FontWeight.BOLD,
             color=ft.Colors.ON_SURFACE,
         )
-        # Bottom clearance so the precision dropdown popup can open inside the
-        # scrollable panel instead of being clipped by the device panel below.
-        # The sentinel lets the height estimator count its real height.
-        precision_popup_clearance = ft.Container(
-            height=DROPDOWN_POPUP_CLEARANCE,
-            visible=self.advanced_stereo_cb.value,
-        )
-        self.precision_popup_clearance = precision_popup_clearance
-        precision_popup_clearance._popup_clearance = True
         depth_group = ft.Container(
             ft.Column([self._depth_stereo_group_heading, row0, row1, stereo_row0, hole_fill_row, advanced_stereo_row,
-                       precision_row, convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3,
-                       stereo_row3b, stereo_row3c, stereo_row4, self.row4a, self.row4b, self.row4c,
-                       self.row4d, precision_popup_clearance], spacing=ROW_GAP),
+                       convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3,
+                       stereo_row3b, stereo_row3c, stereo_row4, precision_row, self.row4a, self.row4b,
+                       self.row4c, self.row4d], spacing=ROW_GAP),
             border=ft.Border(ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE),
                              ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE)),
             border_radius=6, padding=ft.Padding(PANEL_PADDING_X, PANEL_PADDING_Y, PANEL_PADDING_X, PANEL_PADDING_Y))
@@ -1468,38 +1448,16 @@ class GUIBuilderMixin:
         self.log_lines = ft.Text(
             spans=[],
             selectable=True,
-            no_wrap=True,
             overflow=ft.TextOverflow.VISIBLE,
-            width=S(1),
-        )
-        self.log_scroll_body = ft.Container(
-            content=self.log_lines,
-            width=S(1),
-            height=20,
         )
         self.log_scroll_row = ft.ListView(
-            [self.log_scroll_body],
+            [self.log_lines],
             spacing=0,
             expand=True,
-            scroll=ft.ScrollMode.ALWAYS,
-            on_size_change=self.on_log_scroll_size_change,
-        )
-        self.log_horizontal_track = ft.Container(width=S(1), height=1)
-        self.log_horizontal_scrollbar = ft.ListView(
-            [self.log_horizontal_track],
-            spacing=0,
-            height=S(12),
-            horizontal=True,
-            on_scroll=self.on_log_horizontal_scrollbar,
-            scroll=ft.ScrollMode.ALWAYS,
-        )
-        self.log_viewport = ft.Column(
-            [self.log_scroll_row, self.log_horizontal_scrollbar],
-            spacing=0,
-            expand=True,
+            scroll=ft.ScrollMode.AUTO,
         )
         self.log_body = ft.Container(
-            content=self.log_viewport,
+            content=self.log_scroll_row,
             expand=True,
             visible=True,
         )

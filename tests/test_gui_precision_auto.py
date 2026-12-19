@@ -281,6 +281,7 @@ def test_precision_change_persists_auto_and_enables_recommended_accelerator():
         on_precision_change = GUIHandlerMixin.on_precision_change
         _on_trt_toggle = GUIHandlerMixin._on_trt_toggle
         _on_migraphx_toggle = GUIHandlerMixin._on_migraphx_toggle
+        _sync_advanced_stereo_visibility = GUIHandlerMixin._sync_advanced_stereo_visibility
 
         def __init__(self, recommended, *, device_label="CUDA 0: NVIDIA GeForce RTX 5070 Ti"):
             self.precision_dd = SimpleNamespace(value="Auto")

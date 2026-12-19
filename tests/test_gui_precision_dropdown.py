@@ -26,7 +26,7 @@ def test_gui_builder_uses_precision_dropdown_instead_of_fp16_checkbox():
     assert "self.precision_label, self.precision_dd" in source
     assert "self.precision_status_dot" in source
     assert source.index("advanced_stereo_row,") < source.index(
-        "precision_row, convergence_depth_row"
+        "stereo_row4, precision_row, self.row4a"
     )
 
 
