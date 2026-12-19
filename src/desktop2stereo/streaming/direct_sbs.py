@@ -1277,7 +1277,7 @@ class MjpegDirectSbsOutput:
         self.fit_mode = str(fit_mode or "contain").strip()
         self.input_size = input_size
         self._on_stream_fps_selected = on_stream_fps_selected
-        self.gpu_required = bool(gpu_required)
+        self._gpu_required = bool(gpu_required)
 
         profile = EncoderProfile(
             codec="mjpeg",
@@ -1293,8 +1293,20 @@ class MjpegDirectSbsOutput:
             display_mode=self.display_mode,
             fit_mode=self.fit_mode,
             input_size=self.input_size,
-            gpu_required=self.gpu_required,
+            gpu_required=self._gpu_required,
         )
+
+    @property
+    def gpu_required(self) -> bool:
+        return self._gpu_required
+
+    @gpu_required.setter
+    def gpu_required(self, value: bool) -> None:
+        """Keep the wrapper and inner streamer in the same GPU/host mode."""
+        self._gpu_required = bool(value)
+        streamer = getattr(self, "streamer", None)
+        if streamer is not None:
+            streamer.gpu_required = self._gpu_required
 
     def start(self) -> None:
         # Kill orphan MediaMTX / streaming ports from previous run (esp. when switching modes)

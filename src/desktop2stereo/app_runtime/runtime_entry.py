@@ -1768,19 +1768,19 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                     on_stream_fps_selected=adaptive_capture_rate.finish_stream_probe,
                     gpu_required=bool(context.capture_config.gpu_required),
                 )
-            callbacks.set_stream_output(network_output)
-            network_output.start()
-            # On Darwin the FFmpeg/MJPEG sinks encode host RGB through
-            # VideoToolbox/libx264; they have no native GPU-frame submission
-            # path, so gpu_required must not gate the host pack + submit path
-            # for them (it made the consumer abort with "this stream sink
-            # cannot encode the native GPU frame" on the first frame).
+            # On Darwin the FFmpeg/MJPEG sinks consume host RGB through
+            # VideoToolbox/libx264 or OpenCV; they have no native GPU-frame
+            # submission path. Relax gpu_required before start so the
+            # consumer and nested sink state (MjpegDirectSbsOutput.streamer)
+            # agree before the first frame is submitted.
             consumer_gpu_required = bool(context.capture_config.gpu_required)
             if platform.system() == "Darwin" and not callable(
                 getattr(network_output, "submit_runtime_result", None)
             ):
                 consumer_gpu_required = False
                 network_output.gpu_required = False
+            callbacks.set_stream_output(network_output)
+            network_output.start()
             output_consumer = DirectSbsOutputConsumer(
                 runtime_q=presentation_q,
                 shutdown_event=shutdown_event,
