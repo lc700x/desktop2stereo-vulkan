@@ -122,6 +122,11 @@ port. The synthetic Moonlight client negotiated H.264 and received 61,654,282
 encoded bytes across 1,042 submissions; real headset-side discovery and playback
 still need device confirmation.
 
+The beta3 RDNA1–3 full archive was also extracted to a temporary validation copy;
+after applying the beta4 update, its bundled Python imported `windows-capture`
+2.0.0 and `wc-rocm` 0.1.4, and `main.py --probe` exited 0. The patch was rolled
+back afterward and the old package metadata was restored.
+
 Small incremental cursor-capture hotfix patches also exist: `Desktop2Stereo-v3.0beta3-cursor-hotfix-<variant>.7z` replaces only the capture backend and the matching native WGC module; `apply-hotfix-<variant>.bat` verifies SHA256 and backs up overwritten files before applying them.
 
 No-Python overlay patches are built from the same staging tree by `scripts/tools/build_windows_portable_overlay.py`. Each variant gets a `.7z` containing every staged file except `src/python3`, runtime caches, logs, and Python bytecode, plus `apply-overlay-<variant>.bat`, `apply-overlay.ps1`, `update-dependencies-<variant>.bat`, `overlay-files-<variant>.txt`, bundled 7-Zip tools, an `OVERLAY_MANIFEST-*.json`, and SHA256 files. The script verifies the archive hash, snapshots `pip freeze`, backs up overwritten files into `rollback/`, extracts in place, and installs changed dependencies with the portable Python from official indexes.

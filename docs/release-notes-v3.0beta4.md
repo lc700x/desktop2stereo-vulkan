@@ -36,6 +36,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 - **GUI Local Viewer 屏幕捕获**：使用默认 `ZipDepth-Small`、分辨率 512、RX 9060 XT 与 `WindowsCaptureROCm`，输入主屏幕并在 VITURE 输出屏看到 SBS 桌面画面。状态显示 MIGraphX ROCm、ROCm Triton、无 CPU 回读、无 GPU 拷贝和无运行时回退。
 - **GUI 本地视频播放**：H.264 测试视频在 SBS 查看器中显示，帧号和视频时间持续推进。D3D11VA 解码未返回预期纹理格式，播放器自动回退到 FFmpeg 后继续播放；默认的视频解码回退路径正常工作。
 - **Moonlight**：GUI 成功启动 Sunshine；合成客户端测试完成 H.264、1920×1080、30 Mbps 握手，捕获约 30 FPS，提交 1,042 帧并读取 61,654,282 字节编码数据，持续主机测试通过。
-- 三个 beta4 归档均通过 `7z t`；三个变体都完成了基于 beta3 文件的补丁应用、文件哈希检查和回滚演练。
+- 三个 beta4 归档均通过 `7z t`；三个变体都完成了基于 beta3 文件的补丁应用、文件哈希检查和回滚演练。另对 beta3 RDNA1–3 完整包做了解压更新实测：包内 `python.exe` 导入 `windows-capture==2.0.0` 与 `wc-rocm==0.1.4`，`main.py --probe` 返回 0，随后回滚恢复了 beta3 元数据。
 
 本机已有另一个 Sunshine 服务占用默认端口，D2S 自动选择 `48089`。合成客户端验证了主机侧编码桥，真实 Moonlight 头显客户端的发现、配对和播放仍需目标设备复核。
