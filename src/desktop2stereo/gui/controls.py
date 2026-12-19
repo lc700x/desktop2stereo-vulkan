@@ -249,6 +249,11 @@ class CompactDropdown(ft.Container):
     def reapply_width(self):
         self._apply_width()
 
+    def refresh(self):
+        """Rebuild and push popup items to the attached client."""
+        self._build_menu()
+        _refresh_if_attached(self)
+
     def _calc_auto_width(self):
         txt = self._label.value or ""
         if not txt:

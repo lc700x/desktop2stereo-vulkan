@@ -60,6 +60,11 @@ COMPONENT_GAP = S(8)
 ACTION_GAP = S(12)
 PANEL_PADDING_X = S(14)
 PANEL_PADDING_Y = S(8)
+# Vertical clearance kept below the precision row inside the depth panel. The
+# precision dropdown is the last visible row when advanced stereo is off, so
+# its UNDER-anchored popup would otherwise open into the device panel below the
+# scroll area and get clipped (items unclickable) at the fitted window size.
+DROPDOWN_POPUP_CLEARANCE = S(120)
 
 
 def _main_menu_action_style(variant: str) -> ft.ButtonStyle:
@@ -283,14 +288,28 @@ class GUIBuilderMixin:
         controls = getattr(content, "controls", None)
         if not controls:
             return 0
-        visible_rows = sum(1 for ctrl in controls if self._control_has_effective_content(ctrl))
-        if visible_rows <= 0:
-            return 0
         row_height = S(34)
         row_spacing = getattr(content, "spacing", ROW_GAP) or 0
         padding_v = PANEL_PADDING_Y * 2
         border_v = 2
-        return padding_v + visible_rows * row_height + max(0, visible_rows - 1) * row_spacing + border_v
+        total = padding_v + border_v
+        visible_rows = 0
+        for ctrl in controls:
+            if not self._control_has_effective_content(ctrl):
+                continue
+            if visible_rows:
+                total += row_spacing
+            # Popup-clearance spacers contribute their real height rather than
+            # the uniform row height so the fitted window keeps the room the
+            # dropdown menu needs to open.
+            if getattr(ctrl, "_popup_clearance", False):
+                total += getattr(ctrl, "height", 0) or 0
+            else:
+                total += row_height
+            visible_rows += 1
+        if visible_rows <= 0:
+            return 0
+        return total
 
     def _estimate_window_height(self):
         if not getattr(self, "depth_group", None):
@@ -1343,10 +1362,16 @@ class GUIBuilderMixin:
             weight=ft.FontWeight.BOLD,
             color=ft.Colors.ON_SURFACE,
         )
+        # Bottom clearance so the precision dropdown popup can open inside the
+        # scrollable panel instead of being clipped by the device panel below.
+        # The sentinel lets the height estimator count its real height.
+        precision_popup_clearance = ft.Container(height=DROPDOWN_POPUP_CLEARANCE)
+        precision_popup_clearance._popup_clearance = True
         depth_group = ft.Container(
             ft.Column([self._depth_stereo_group_heading, row0, row1, stereo_row0, hole_fill_row, advanced_stereo_row,
                        convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3,
-                       stereo_row3b, stereo_row3c, stereo_row4, precision_row, self.row4a, self.row4b, self.row4c, self.row4d], spacing=ROW_GAP),
+                       stereo_row3b, stereo_row3c, stereo_row4, precision_row, self.row4a, self.row4b, self.row4c,
+                       self.row4d, precision_popup_clearance], spacing=ROW_GAP),
             border=ft.Border(ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE),
                              ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE)),
             border_radius=6, padding=ft.Padding(PANEL_PADDING_X, PANEL_PADDING_Y, PANEL_PADDING_X, PANEL_PADDING_Y))

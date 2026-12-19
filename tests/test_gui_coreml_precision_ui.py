@@ -53,8 +53,10 @@ def test_coreml_builder_mirrors_precision_dropdown_anatomy():
     # column — a visible widget that is absent from the layout never renders
     # (this exact omission hid the Core ML Precision row on macOS).
     assert re.search(
-        r"self\.row4a, self\.row4b, self\.row4c, self\.row4d\], spacing=ROW_GAP",
+        r"self\.row4a, self\.row4b, self\.row4c,.*?"
+        r"self\.row4d,.*?\], spacing=ROW_GAP",
         build_source,
+        re.DOTALL,
     )
 
 

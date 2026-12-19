@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import flet as ft
 from gui import controls
-from gui.builders import ACTION_GAP, COMPONENT_GAP, GUIBuilderMixin
+from gui.builders import ACTION_GAP, COMPONENT_GAP, DROPDOWN_POPUP_CLEARANCE, GUIBuilderMixin
 from gui.config import DEFAULTS
 from gui.controls import CompactDisplayField, CompactDropdown, S
 from gui.theme import color
@@ -397,6 +397,36 @@ def test_group_height_counts_dynamic_calibration_result_row() -> None:
     height_with_result = estimator._estimate_group_height(group, include_margin=False)
 
     assert height_with_result - height_without_result == S(34) + S(8)
+
+
+def test_depth_panel_reserves_clearance_for_precision_dropdown_popup() -> None:
+    source = BUILDERS_SOURCE.read_text(encoding="utf-8")
+    group_start = source.index("precision_popup_clearance = ft.Container(")
+    group_end = source.index("self._build_streamer_rows()", group_start)
+    group_source = source[group_start:group_end]
+
+    # The clearance spacer sits after the advanced stereo rows so the precision
+    # row (the last visible row by default) has room for its UNDER-anchored
+    # popup inside the scrollable panel instead of being clipped below it.
+    assert "DROPDOWN_POPUP_CLEARANCE" in group_source
+    assert "precision_popup_clearance" in group_source
+    assert group_source.index("self.row4d") < group_source.rindex("precision_popup_clearance")
+
+
+def test_group_height_counts_popup_clearance_spacer_real_height() -> None:
+    estimator = object.__new__(GUIBuilderMixin)
+    precision_row = ft.Row([ft.Text("Precision")])
+    group_without = ft.Container(ft.Column([precision_row], spacing=S(8)), visible=True)
+
+    clearance = ft.Container(height=DROPDOWN_POPUP_CLEARANCE)
+    clearance._popup_clearance = True
+    group_with = ft.Container(ft.Column([precision_row, clearance], spacing=S(8)), visible=True)
+
+    height_without = estimator._estimate_group_height(group_without, include_margin=False)
+    height_with = estimator._estimate_group_height(group_with, include_margin=False)
+
+    # The spacer contributes its real height plus one row gap, not a uniform row.
+    assert height_with - height_without == S(8) + DROPDOWN_POPUP_CLEARANCE
 
 
 def test_calibration_messages_are_kept_on_one_line() -> None:

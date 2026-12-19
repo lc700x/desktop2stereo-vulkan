@@ -77,12 +77,16 @@ def test_quantized_precision_prefers_platform_accelerator():
 
 
 def test_precision_menu_is_capability_driven():
+    from gui.precision_probe import main as probe_main
+
     compute_source = inspect.getsource(GUIHandlerMixin._compute_precision_options)
+    probe_source = inspect.getsource(probe_main)
     apply_source = inspect.getsource(GUIHandlerMixin._apply_precision_options)
 
-    assert "detect_gpu_profile" in compute_source
-    assert "precision_capabilities" in compute_source
-    assert "long_edge=long_edge" in compute_source
+    assert "subprocess.run" in compute_source
+    assert "detect_gpu_profile" in probe_source
+    assert "precision_capabilities" in probe_source
+    assert 'long_edge=request["long_edge"]' in probe_source
     assert "allow_experimental" not in compute_source
     assert "cap.available" in apply_source
     assert "cap.classification" in apply_source

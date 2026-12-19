@@ -204,8 +204,6 @@ class Desktop2StereoGUI(
         self._fit_window_to_content(update=False, resize_window=True)
         self.page.window.visible = True
         self.page.update()
-        self._startup_defer_precision = False
-        self._refresh_precision_options()
         self._device_startup_task = asyncio.create_task(
             self.populate_devices_after_startup()
         )
@@ -218,7 +216,25 @@ class Desktop2StereoGUI(
         await asyncio.sleep(0)
         self._fit_window_to_content(update=True, resize_window=True)
         self._signal_gui_ready()
+        # Run after setup returns so Flet can dispatch control events before
+        # the startup capability probe touches the precision menu.
+        asyncio.create_task(self._activate_startup_dropdowns())
         asyncio.create_task(self._prepare_startup_after_window_visible())
+
+    async def _activate_startup_dropdowns(self):
+        """Register the startup menus after Flet has returned from app setup."""
+        await asyncio.sleep(0)
+        if self._closed:
+            return
+        for dropdown in (
+            getattr(self, "depth_model_dd", None),
+            getattr(self, "model_size_dd", None),
+            getattr(self, "precision_dd", None),
+        ):
+            if dropdown is not None:
+                dropdown.refresh()
+        self._startup_defer_precision = False
+        self._refresh_precision_options()
 
     def _signal_gui_ready(self):
         _write_gui_ready_flag()

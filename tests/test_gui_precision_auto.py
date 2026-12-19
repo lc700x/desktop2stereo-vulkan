@@ -260,7 +260,10 @@ def test_apply_precision_options_prepends_auto_and_shows_recommendation():
     assert gui.precision_dd.value == "Auto"
     assert gui.precision_status_dot.value == "🟢 Recommended · Auto → FP8 · 1.21x · 99.80%"
     assert "FP8" in gui.precision_status_dot.tooltip
-    assert "Auto" in gui.precision_dd.tooltip
+    # The capability tooltip is not attached to the dropdown trigger itself
+    # (its hover overlay would cover the open menu options); it lives on the
+    # label and status dot instead.
+    assert "Auto" in gui.precision_label.tooltip
     assert gui.updates == 1
 
 

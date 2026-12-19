@@ -6,7 +6,9 @@ import logging
 import re
 import shutil
 import subprocess
+import sys
 import webbrowser
+from pathlib import Path
 import flet as ft
 from utils import (
     OS_NAME, DEFAULT_PORT, STEREO_MIX_NAMES,
@@ -23,8 +25,8 @@ from stereo_runtime.render_size import _normalize_render_scale_tier
 from stereo_runtime.gpu_capabilities import (
     BACKEND_MIGRAPHX,
     BACKEND_TENSORRT,
-    detect_gpu_profile,
-    precision_capabilities,
+    GpuComputeProfile,
+    PrecisionCapability,
     recommended_precision_capability,
 )
 from stereo_runtime.precision import (
@@ -715,6 +717,8 @@ class GUIHandlerMixin:
             return
         if getattr(self, "_startup_defer_precision", False):
             return
+        if getattr(self, "_startup_defer_devices", False):
+            return
         loop = getattr(self, "_loop", None)
         if loop is None or loop.is_closed():
             return
@@ -758,13 +762,31 @@ class GUIHandlerMixin:
     def _compute_precision_options(self, request):
         _device_label, device_index, device, backend, model_name, long_edge = request
         try:
-            profile = detect_gpu_profile(device, device_index=device_index)
-            capabilities = precision_capabilities(
-                profile,
-                backend=backend,
-                model_name=model_name,
-                long_edge=long_edge,
+            # Native accelerator imports may hold the GIL even on a worker
+            # thread. Keep them out of the process handling Flet events.
+            payload = json.dumps({
+                "device": str(device) if device is not None else None,
+                "device_index": device_index,
+                "backend": backend,
+                "model_name": model_name,
+                "long_edge": long_edge,
+            })
+            completed = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("precision_probe.py")), payload],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+                check=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if OS_NAME == "Windows" else 0,
             )
+            result = json.loads(completed.stdout)
+            profile_data = result["profile"]
+            profile_data["hardware_precisions"] = tuple(profile_data["hardware_precisions"])
+            profile_data["notes"] = tuple(profile_data["notes"])
+            profile = GpuComputeProfile(**profile_data)
+            capabilities = tuple(PrecisionCapability(**cap) for cap in result["capabilities"])
             return profile, capabilities, None
         except Exception as exc:  # noqa: BLE001 - probe failures are reported to the UI
             return None, None, f"{type(exc).__name__}: {exc}"
@@ -844,7 +866,10 @@ class GUIHandlerMixin:
         tooltip = "; ".join(tooltip_parts)
         self.precision_dd.options = options
         self.precision_dd.value = current
-        self.precision_dd.tooltip = tooltip
+        # Do not attach the multi-line capability tooltip to the dropdown
+        # control itself: on the desktop client it renders as an overlay that
+        # covers the just-opened Auto/FP16/FP32 options, so clicking an option
+        # hits the tooltip instead. The label and status dot keep the same text.
         self.precision_label.tooltip = tooltip
         self._update_precision_status_indicator(current)
         self._safe_update(self.precision_dd, self.precision_label, self.precision_status_dot)
