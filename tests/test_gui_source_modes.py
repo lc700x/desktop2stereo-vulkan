@@ -2,11 +2,35 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import gui.handlers as handlers
+import pytest
+from gui import handlers
 
 
 def _control():
     return SimpleNamespace(visible=True, disabled=False, value="")
+
+
+@pytest.mark.parametrize("run_mode", ["MJPEG Streamer", "RTMP Streamer", "Moonlight Streamer"])
+def test_streaming_file_source_exposes_playback_controls(run_mode):
+    gui = handlers.GUIHandlerMixin()
+    gui.capture_mode_key = "File"
+    gui.run_mode_key = run_mode
+    gui.media_path = "movie.mp4"
+    for name in ("monitor_dd", "window_dd", "capture_tool_label", "capture_tool_dd",
+                 "media_controls_row", "media_transport_row", "media_seek_row", "media_play_btn",
+                 "media_seek_slider", "media_open_group"):
+        setattr(gui, name, _control())
+    gui._safe_update = lambda *_controls: None
+    gui._fit_window_to_content = lambda **_kwargs: None
+    gui._sync_capture_mode_visibility()
+    assert gui.media_controls_row.visible
+    assert gui.media_transport_row.visible
+    assert gui.media_seek_slider.visible
+    assert gui.media_play_btn.visible
+    assert not gui.media_open_group.visible
+    gui.capture_mode_key = "Monitor"
+    gui._sync_capture_mode_visibility()
+    assert not gui.media_controls_row.visible
 
 
 def test_file_source_hides_capture_tool_and_all_main_gui_media_controls(monkeypatch):

@@ -59,6 +59,14 @@ from streaming.stream_calibration import (
 )
 from streaming.stream_session import supports_network_calibration
 
+
+def _configure_settings_read_path(child_env):
+    """Make the runtime child read the same settings file the GUI just saved."""
+    settings_path = str(child_env.get("D2S_SETTINGS_WRITE_PATH", "") or "").strip()
+    if settings_path:
+        child_env["D2S_SETTINGS_READ_PATH"] = settings_path
+
+
 # ── module-level console helpers ──
 
 _NOISY_CONSOLE_PREFIXES = (
@@ -120,7 +128,25 @@ child_logger = logging.getLogger("child")
 
 def _save_run_completion_flags(settings_path: str) -> tuple[bool, str]:
     """Clear one-shot compile flags without clobbering child-runtime changes."""
-    settings = read_yaml(settings_path) or {}
+    import yaml
+
+    from .config import _settings_write_path
+
+    # Resolve the GUI write destination before either reading or merging. The
+    # child read override belongs to its environment and may differ here.
+    settings_path = os.fspath(_settings_write_path(settings_path))
+    try:
+        with open(settings_path, "rb") as stream:
+            payload = stream.read()
+        try:
+            text = payload.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = payload.decode("gbk")
+        settings = yaml.safe_load(text) or {}
+    except FileNotFoundError:
+        settings = {}
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        return False, str(exc)
     if not isinstance(settings, dict):
         settings = {}
     for key in (
@@ -1916,6 +1942,7 @@ class GUIProcessMixin:
             child_env = os.environ.copy()
             child_env["DESKTOP2STEREO_LOCALE"] = self.locale
             child_env["PYTHONIOENCODING"] = "utf-8"
+            _configure_settings_read_path(child_env)
             self._configure_media_runtime(child_env)
             runtime_override = _set_alvr_openxr_runtime_override(
                 child_env, self.run_mode_key
@@ -2802,7 +2829,7 @@ class GUIProcessMixin:
             return levelno == logging.CRITICAL
         return True
 
-    def _make_log_line(self, item, line=None):
+    def _make_log_span(self, item, line=None):
         levelno, name, _, _ = item
         line = self._format_gui_log_line(item) if line is None else line
         color = self._log_color(levelno, line)
@@ -2813,13 +2840,10 @@ class GUIProcessMixin:
         }
         if color is not None:
             style_kwargs["color"] = color
-        return ft.Text(
-            value=line,
-            max_lines=1,
-            no_wrap=True,
-            overflow=ft.TextOverflow.VISIBLE,
-            selectable=False,
-            width=S(1),
+        # A trailing newline joins this line into the single selectable log
+        # control; without it lines would render inline with the next one.
+        return ft.TextSpan(
+            text=line + "\n",
             style=ft.TextStyle(**style_kwargs),
         )
 
@@ -2831,11 +2855,12 @@ class GUIProcessMixin:
         log_lines = getattr(self, "log_lines", None)
         if body is None or horizontal is None or track is None or log_lines is None:
             return
-        lines = list(log_lines.controls or [])
+        lines = list(log_lines.spans or [])
         viewport_width = float(getattr(self, "_log_viewport_width", 0.0) or 0.0)
         max_chars = 0
-        for line_control in lines:
-            line = str(getattr(line_control, "value", "") or "")
+        for span in lines:
+            line = str(getattr(span, "text", "") or "")
+            line = line.rstrip("\n")
             max_chars = max(max_chars, sum(30 if ord(ch) > 127 else 20 for ch in line))
         target_height = 20 * max(len(lines), 1)
         target_width = max(240, max_chars + 32)
@@ -2850,9 +2875,6 @@ class GUIProcessMixin:
         if abs(float(body.width or 0) - target_width) > 0.5:
             body.width = target_width
             log_lines.width = target_width
-        for line_control in lines:
-            if abs(float(line_control.width or 0) - target_width) > 0.5:
-                line_control.width = target_width
         if abs(float(track.width or 0) - target_width) > 0.5:
             track.width = target_width
         body.offset = ft.Offset(-offset / max(target_width, 1), 0)
@@ -2875,20 +2897,20 @@ class GUIProcessMixin:
         body.offset = ft.Offset(-pixels / max(float(body.width or 1), 1), 0)
         self._safe_update(body)
 
-    def _append_log_line(self, line_control):
-        log_lines = getattr(self, "log_lines", None)
-        if log_lines is None:
+    def _append_log_span(self, span):
+        log_text = getattr(self, "log_lines", None)
+        if log_text is None:
             return
-        if log_lines.controls is None:
-            log_lines.controls = []
-        log_lines.controls.append(line_control)
-        if len(log_lines.controls) > 1000:
-            kept_lines = log_lines.controls[-500:]
-            kept_ids = {id(item) for item in kept_lines}
-            log_lines.controls = kept_lines
-            progress_lines = getattr(self, "_progress_log_spans", {})
+        if log_text.spans is None:
+            log_text.spans = []
+        log_text.spans.append(span)
+        if len(log_text.spans) > 1000:
+            kept_spans = log_text.spans[-500:]
+            log_text.spans = kept_spans
+            progress_spans = getattr(self, "_progress_log_spans", {})
+            kept_ids = {id(item) for item in kept_spans}
             self._progress_log_spans = {
-                key: value for key, value in progress_lines.items() if id(value) in kept_ids
+                key: value for key, value in progress_spans.items() if id(value) in kept_ids
             }
 
     def _progress_event(self, item):
@@ -2986,14 +3008,14 @@ class GUIProcessMixin:
             progress_spans = getattr(self, "_progress_log_spans", {})
             existing = progress_spans.get(key)
             if existing is not None:
-                existing.value = line
+                existing.text = line + "\n"
                 return
-            line_control = self._make_log_line(item, line)
-            progress_spans[key] = line_control
+            span = self._make_log_span(item, line)
+            progress_spans[key] = span
             self._progress_log_spans = progress_spans
-            self._append_log_line(line_control)
+            self._append_log_span(span)
             return
-        self._append_log_line(self._make_log_line(item))
+        self._append_log_span(self._make_log_span(item))
 
     async def _poll_log_queue(self):
         while not self._closed:
@@ -3045,7 +3067,7 @@ class GUIProcessMixin:
         self._safe_update(self.log_toggle_btn, self.log_body)
 
     def on_log_level_filter(self, e=None):
-        self.log_lines.controls = []
+        self.log_lines.spans = []
         self._progress_log_spans.clear()
         if getattr(self, "download_progress_panel", None) is not None:
             self.download_progress_panel.visible = False
@@ -3069,7 +3091,7 @@ class GUIProcessMixin:
         )
 
     def on_log_clear(self, e=None):
-        self.log_lines.controls = []
+        self.log_lines.spans = []
         self._progress_log_spans.clear()
         handler = getattr(self, "gui_log_handler", None)
         if handler is not None:

@@ -765,19 +765,16 @@ class GUIBuilderMixin:
         ], spacing=1)
         self.row4d = ft.Row([self._accel_spacer, accel_row4], spacing=1)
         self._advanced_stereo_rows.extend([self.row4a, self.row4b, self.row4c, self.row4d])
-        # On Darwin the Core ML controls are the primary accelerator options:
-        # the CoreML checkbox row and the Core ML Precision row stay visible in
-        # the default GUI (their widgets still gate on the CoreML state). The
-        # GPU Precision row (TensorRT/MIGraphX Auto + measured modes) stays
-        # visible whenever a CUDA/ROCm/XPU precision selector is available;
-        # its controls still hide on MPS/CPU/DirectML. Remaining acceleration
-        # rows keep the Advanced Stereo gating.
-        coreml_rows_always_visible = OS_NAME == "Darwin"
+        # On Darwin the CoreML toggle row remains visible. Both precision rows
+        # are advanced controls and stay hidden until Advanced Stereo is enabled.
+        coreml_toggle_row_always_visible = OS_NAME == "Darwin"
         for row in self._advanced_stereo_rows:
-            if coreml_rows_always_visible and row in (self.row4b, self.row4c):
+            if coreml_toggle_row_always_visible and row is self.row4b:
                 row.visible = True
             elif row is precision_row:
-                row.visible = True
+                row.visible = False
+            elif row is self.row4c:
+                row.visible = self.advanced_stereo_cb.value
             else:
                 row.visible = self.advanced_stereo_cb.value
 
@@ -1365,12 +1362,16 @@ class GUIBuilderMixin:
         # Bottom clearance so the precision dropdown popup can open inside the
         # scrollable panel instead of being clipped by the device panel below.
         # The sentinel lets the height estimator count its real height.
-        precision_popup_clearance = ft.Container(height=DROPDOWN_POPUP_CLEARANCE)
+        precision_popup_clearance = ft.Container(
+            height=DROPDOWN_POPUP_CLEARANCE,
+            visible=self.advanced_stereo_cb.value,
+        )
+        self.precision_popup_clearance = precision_popup_clearance
         precision_popup_clearance._popup_clearance = True
         depth_group = ft.Container(
             ft.Column([self._depth_stereo_group_heading, row0, row1, stereo_row0, hole_fill_row, advanced_stereo_row,
-                       convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3,
-                       stereo_row3b, stereo_row3c, stereo_row4, precision_row, self.row4a, self.row4b, self.row4c,
+                       precision_row, convergence_depth_row, depth_strength_row, row2b, stereo_row1, stereo_row3,
+                       stereo_row3b, stereo_row3c, stereo_row4, self.row4a, self.row4b, self.row4c,
                        self.row4d, precision_popup_clearance], spacing=ROW_GAP),
             border=ft.Border(ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE),
                              ft.BorderSide(1, ft.Colors.OUTLINE), ft.BorderSide(1, ft.Colors.OUTLINE)),
@@ -1464,10 +1465,11 @@ class GUIBuilderMixin:
             border_radius=6,
             visible=False,
         )
-        self.log_lines = ft.Column(
-            [],
-            spacing=0,
-            tight=True,
+        self.log_lines = ft.Text(
+            spans=[],
+            selectable=True,
+            no_wrap=True,
+            overflow=ft.TextOverflow.VISIBLE,
             width=S(1),
         )
         self.log_scroll_body = ft.Container(

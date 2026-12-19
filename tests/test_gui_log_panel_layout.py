@@ -27,11 +27,13 @@ def test_log_panel_matches_left_control_group_insets() -> None:
 
 def test_log_uses_native_flet_vertical_and_horizontal_scrollbars() -> None:
     source = BUILDERS_SOURCE.read_text(encoding="utf-8")
-    scroll_start = source.index("self.log_lines = ft.Column(")
+    scroll_start = source.index("self.log_lines = ft.Text(")
     scroll_end = source.index("self.log_panel = ft.Container(", scroll_start)
     scroll_source = source[scroll_start:scroll_end]
 
-    assert "self.log_lines = ft.Column(" in scroll_source
+    assert "self.log_lines = ft.Text(" in scroll_source
+    assert "spans=[]" in scroll_source
+    assert "selectable=True" in scroll_source
     assert "content=self.log_lines" in scroll_source
     assert "self.log_scroll_body = ft.Container(" in scroll_source
     assert "self.log_scroll_row = ft.ListView(" in scroll_source
@@ -58,9 +60,9 @@ def test_log_scroll_extent_adapts_to_content_and_translates_horizontal_scroll() 
     body = SimpleNamespace(width=S(1), height=S(18), offset=None)
     track = SimpleNamespace(width=S(1))
     log_lines = SimpleNamespace(
-        controls=[
-            ft.Text(value="x" * 40, no_wrap=True, width=S(1)),
-            ft.Text(value="中文日志行", no_wrap=True, width=S(1)),
+        spans=[
+            ft.TextSpan(text="x" * 40 + "\n"),
+            ft.TextSpan(text="中文日志行\n"),
         ],
         width=S(1),
     )

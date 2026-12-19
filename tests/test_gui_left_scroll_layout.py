@@ -9,6 +9,7 @@ from gui import controls
 from gui.builders import ACTION_GAP, COMPONENT_GAP, DROPDOWN_POPUP_CLEARANCE, GUIBuilderMixin
 from gui.config import DEFAULTS
 from gui.controls import CompactDisplayField, CompactDropdown, S
+from gui.handlers import GUIHandlerMixin
 from gui.theme import color
 from path_config import APP_ROOT
 
@@ -411,6 +412,24 @@ def test_depth_panel_reserves_clearance_for_precision_dropdown_popup() -> None:
     assert "DROPDOWN_POPUP_CLEARANCE" in group_source
     assert "precision_popup_clearance" in group_source
     assert group_source.index("self.row4d") < group_source.rindex("precision_popup_clearance")
+    assert "visible=self.advanced_stereo_cb.value" in group_source
+
+
+def test_precision_popup_clearance_tracks_advanced_stereo_visibility() -> None:
+    gui = SimpleNamespace(
+        advanced_stereo_cb=SimpleNamespace(value=False),
+        precision_popup_clearance=SimpleNamespace(visible=True),
+        precision_row=SimpleNamespace(visible=True),
+        precision_label=SimpleNamespace(visible=True),
+        _advanced_stereo_rows=[],
+    )
+
+    GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
+    assert gui.precision_popup_clearance.visible is False
+
+    gui.advanced_stereo_cb.value = True
+    GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
+    assert gui.precision_popup_clearance.visible is True
 
 
 def test_group_height_counts_popup_clearance_spacer_real_height() -> None:

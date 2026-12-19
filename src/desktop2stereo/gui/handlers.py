@@ -624,14 +624,13 @@ class GUIHandlerMixin:
             # hide with its dropdown instead of lingering as an orphan.
             self.precision_status_dot.visible = precision_visible
         if hasattr(self, "precision_row"):
-            # The GPU Precision row (Auto + measured modes) stays visible in
-            # the default GUI for CUDA/ROCm/XPU devices, mirroring the macOS
-            # Core ML Precision row; it hides when no GPU selector applies.
+            # The GPU Precision row is available only with Advanced Stereo
+            # enabled and a device that supports the GPU precision selector.
             advanced = bool(
                 getattr(self, "advanced_stereo_cb", None)
                 and self.advanced_stereo_cb.value
             )
-            self.precision_row.visible = precision_visible or advanced
+            self.precision_row.visible = precision_visible and advanced
         self.acceleration_label.visible = not (dml or other)
         is_windows_or_mac = OS_NAME in ("Windows", "Darwin")
         capture_tool_visible = (
@@ -1301,10 +1300,11 @@ class GUIHandlerMixin:
     def _sync_capture_mode_visibility(self):
         mode = getattr(self, "capture_mode_key", "Monitor")
         is_media_player = mode == "File"
-        # Media-player controls live in the output overlay (Local Viewer and
-        # OpenXR) so the input-file selector stays a compact source selector.
-        gui_media_controls_visible = False
-        video_controls_visible = False
+        # Streamers have no local output overlay for playback controls.
+        gui_media_controls_visible = is_media_player and getattr(self, "run_mode_key", "") in {
+            "MJPEG Streamer", "RTMP Streamer", "Moonlight Streamer",
+        }
+        video_controls_visible = gui_media_controls_visible
         self.monitor_dd.visible = mode == "Monitor"
         self.window_dd.visible = mode == "Window"
         capture_tool_visible = OS_NAME in {"Windows", "Darwin"} and not is_media_player
@@ -1332,11 +1332,11 @@ class GUIHandlerMixin:
             ("media_controls_row", gui_media_controls_visible),
             ("media_transport_row", gui_media_controls_visible),
             ("media_seek_row", video_controls_visible),
-            ("media_open_group", gui_media_controls_visible),
-            ("media_open_file_label", gui_media_controls_visible),
-            ("media_open_file_btn", gui_media_controls_visible),
-            ("media_open_disc_label", gui_media_controls_visible),
-            ("media_open_folder_btn", gui_media_controls_visible),
+            ("media_open_group", False),
+            ("media_open_file_label", False),
+            ("media_open_file_btn", False),
+            ("media_open_disc_label", False),
+            ("media_open_folder_btn", False),
             ("refresh_btn", not is_media_player),
             ("media_rewind_btn", video_controls_visible),
             ("media_play_btn", video_controls_visible),
@@ -3584,27 +3584,25 @@ class GUIHandlerMixin:
 
     def _sync_advanced_stereo_visibility(self):
         visible = bool(getattr(self, "advanced_stereo_cb", None) and self.advanced_stereo_cb.value)
-        # On Darwin the Core ML checkbox and Core ML Precision rows remain
-        # visible in the default GUI regardless of Advanced Stereo (their
-        # widgets still gate on the CoreML state); Windows/Linux unchanged.
-        coreml_rows = {
-            row
-            for row in (
-                getattr(self, "row4b", None),
-                getattr(self, "row4c", None),
-            )
-            if row is not None
-        } if OS_NAME == "Darwin" else set()
+        popup_clearance = getattr(self, "precision_popup_clearance", None)
+        if popup_clearance is not None:
+            popup_clearance.visible = visible
+        # On Darwin the CoreML toggle stays visible, while its Precision row
+        # follows the same Advanced Stereo visibility as the GPU Precision row.
+        coreml_toggle_row = getattr(self, "row4b", None) if OS_NAME == "Darwin" else None
+        coreml_precision_row = getattr(self, "row4c", None) if OS_NAME == "Darwin" else None
         precision_row = getattr(self, "precision_row", None)
         precision_visible = bool(
             getattr(self, "precision_label", None) is not None
             and getattr(self.precision_label, "visible", False)
         )
         for row in getattr(self, "_advanced_stereo_rows", []):
-            if any(row is coreml_row for coreml_row in coreml_rows):
+            if row is coreml_toggle_row:
                 row.visible = True
             elif precision_row is not None and row is precision_row:
-                row.visible = visible or precision_visible
+                row.visible = visible and precision_visible
+            elif row is coreml_precision_row:
+                row.visible = visible
             else:
                 row.visible = visible
 

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import inspect
 import re
+from types import SimpleNamespace
 
+import gui.handlers as handlers
 from gui.builders import GUIBuilderMixin
 from gui.config import (
     COREML_PRECISION_OPTIONS,
@@ -21,6 +23,7 @@ from gui.config import (
 )
 from gui.config_mgr import GUIConfigMixin
 from gui.handlers import GUIHandlerMixin
+from gui.localization import UI_MESSAGES
 
 
 def test_coreml_precision_defaults_and_shared_vocabulary():
@@ -89,3 +92,31 @@ def test_coreml_precision_restore_uses_shared_vocabulary():
     collect_source = inspect.getsource(GUIConfigMixin._collect_config)
 
     assert "COREML_PRECISION_TO_SETTING.get" in collect_source
+
+
+def test_mac_precision_rows_are_hidden_by_default(monkeypatch):
+    monkeypatch.setattr(handlers, "OS_NAME", "Darwin")
+    precision_row = SimpleNamespace(visible=True)
+    coreml_toggle_row = SimpleNamespace(visible=False)
+    coreml_precision_row = SimpleNamespace(visible=True)
+    gui = SimpleNamespace(
+        advanced_stereo_cb=SimpleNamespace(value=False),
+        precision_row=precision_row,
+        precision_label=SimpleNamespace(visible=False),
+        row4b=coreml_toggle_row,
+        row4c=coreml_precision_row,
+        _advanced_stereo_rows=[precision_row, coreml_toggle_row, coreml_precision_row],
+    )
+
+    GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
+    assert coreml_toggle_row.visible is True
+    assert coreml_precision_row.visible is False
+    assert precision_row.visible is False
+
+    gui.advanced_stereo_cb.value = True
+    gui.precision_label.visible = True
+    GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
+    assert coreml_precision_row.visible is True
+    assert precision_row.visible is True
+    assert UI_MESSAGES["EN"]["Core ML Precision:"] == "Precision:"
+    assert UI_MESSAGES["CN"]["Core ML Precision:"] == "精度:"

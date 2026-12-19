@@ -9,6 +9,14 @@ import gui.process as gui_process
 from gui.config import DEFAULTS
 
 
+def test_child_reads_settings_from_the_gui_write_override() -> None:
+    env = {"D2S_SETTINGS_WRITE_PATH": r"C:\temp\gui-settings.yaml"}
+
+    gui_process._configure_settings_read_path(env)
+
+    assert env["D2S_SETTINGS_READ_PATH"] == env["D2S_SETTINGS_WRITE_PATH"]
+
+
 def test_metrics_cpu_fields_are_not_promoted_to_critical() -> None:
     message_filter = gui_process._CpuOperationAsCriticalFilter()
     record = logging.LogRecord(
@@ -239,6 +247,41 @@ def test_run_completion_flags_preserve_runtime_glow_selection(tmp_path):
     assert settings["OpenXR Glow Modes"] == {"Default": False}
     assert settings["OpenXR Glow Transparency"] == {"Default": 0.35}
     assert settings["Recompile TensorRT"] is False
+
+
+@pytest.mark.parametrize("profile_name", ["amd-mjpeg-profile.yaml", "settings.yaml"])
+def test_run_completion_flags_read_write_override_without_copying_source_profile(tmp_path, monkeypatch, profile_name):
+    import yaml
+
+    source = tmp_path / "settings.yaml"
+    source_text = yaml.safe_dump({
+        "Depth Model": "Metric-Video-Depth-Anything-Small", "Depth Resolution": 196,
+        "Run Mode": "OpenXR Link", "Capture Mode": "Monitor",
+        "OpenXR Glow Transparency": {"Default": 0.8},
+    })
+    source.write_text(source_text, encoding="utf-8")
+    profile = tmp_path / "isolated" / profile_name
+    profile.parent.mkdir()
+    settings = {
+        "Depth Model": "DepthPro2-L", "Depth Resolution": 352,
+        "Run Mode": "MJPEG Streamer", "Capture Mode": "Media",
+        "Media Path": "sample.mp4", "Media Playback Position": 8.0,
+        "OpenXR Glow Transparency": {"Default": 0.35},
+        "Recompile TensorRT": True, "Recompile MIGraphX": True,
+        "Recompile CoreML": True, "Recompile OpenVINO": True,
+    }
+    profile.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    monkeypatch.setenv("D2S_SETTINGS_WRITE_PATH", str(profile))
+    # The GUI's read override must not override its actual save destination.
+    monkeypatch.setenv("D2S_SETTINGS_READ_PATH", str(source))
+
+    assert gui_process._save_run_completion_flags(str(source)) == (True, "")
+
+    expected = dict(settings)
+    for key in ("Recompile TensorRT", "Recompile MIGraphX", "Recompile CoreML", "Recompile OpenVINO"):
+        expected[key] = False
+    assert yaml.safe_load(profile.read_text(encoding="utf-8")) == expected
+    assert source.read_text(encoding="utf-8") == source_text
 
 
 def test_firewall_probe_parses_single_and_multiple_rules():

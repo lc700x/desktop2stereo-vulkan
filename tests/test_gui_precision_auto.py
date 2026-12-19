@@ -325,7 +325,7 @@ def test_precision_change_persists_auto_and_enables_recommended_accelerator():
     assert fp16.tensorrt_cb.value is False
 
 
-def test_precision_row_stays_visible_without_advanced_stereo_on_gpu():
+def test_precision_row_is_hidden_until_advanced_stereo_is_enabled():
     row = SimpleNamespace(visible=False)
     gui = SimpleNamespace(
         advanced_stereo_cb=SimpleNamespace(value=False),
@@ -335,13 +335,14 @@ def test_precision_row_stays_visible_without_advanced_stereo_on_gpu():
     )
 
     GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
-    assert row.visible is True
+    assert row.visible is False
 
     gui.precision_label.visible = False
     GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
     assert row.visible is False
 
     gui.advanced_stereo_cb.value = True
+    gui.precision_label.visible = True
     GUIHandlerMixin._sync_advanced_stereo_visibility(gui)
     assert row.visible is True
 
