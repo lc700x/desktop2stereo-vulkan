@@ -204,6 +204,7 @@ class VulkanFpsOverlay:
         self._image = None
         self._image_memory = None
         self._image_view = None
+        self._image_format = None
         self._image_layout = None
         self._sampler = None
         self._descriptor_pool = None
@@ -574,6 +575,26 @@ class VulkanFpsOverlay:
         self._pending_panel = (bytes(rgba), (width, height))
         self._panel_dirty = True
 
+    def _desired_image_format(self) -> int:
+        """Match the overlay texture color space to the swapchain attachment.
+
+        The panel bytes are authored in display-referred sRGB. Rendering them
+        into an sRGB attachment encodes linear fragment output, so the texture
+        must be sRGB as well; otherwise the values are encoded twice and the
+        overlay looks washed out next to the main GUI.
+        """
+        vk = self.vk
+        swap_format = self._swap_format
+        if swap_format is None:
+            swap_format = getattr(self.viewer, "swapchain_format", None)
+        srgb_formats = {
+            int(getattr(vk, name, -1))
+            for name in ("VK_FORMAT_R8G8B8A8_SRGB", "VK_FORMAT_B8G8R8A8_SRGB")
+        }
+        if swap_format is not None and int(swap_format) in srgb_formats:
+            return int(vk.VK_FORMAT_R8G8B8A8_SRGB)
+        return int(vk.VK_FORMAT_R8G8B8A8_UNORM)
+
     def _upload_panel(self, cmd: Any) -> bool:
         self.last_upload_ms = 0.0
         pending_panel = self._pending_panel
@@ -620,14 +641,20 @@ class VulkanFpsOverlay:
             if payload.format != "B":
                 payload = payload.cast("B")
             self._staging_mapped[0 : payload.nbytes] = payload
-            if self._image is None or self._panel_size != (width, height):
+            image_format = self._desired_image_format()
+            if (
+                self._image is None
+                or self._panel_size != (width, height)
+                or self._image_format != image_format
+            ):
                 self._destroy_image()
+                self._image_format = image_format
                 self._image = vk.vkCreateImage(
                     self.device,
                     vk.VkImageCreateInfo(
                         sType=vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                         imageType=vk.VK_IMAGE_TYPE_2D,
-                        format=vk.VK_FORMAT_R8G8B8A8_UNORM,
+                        format=image_format,
                         extent=vk.VkExtent3D(width=width, height=height, depth=1),
                         mipLevels=1,
                         arrayLayers=1,
@@ -660,7 +687,7 @@ class VulkanFpsOverlay:
                         sType=vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                         image=self._image,
                         viewType=vk.VK_IMAGE_VIEW_TYPE_2D,
-                        format=vk.VK_FORMAT_R8G8B8A8_UNORM,
+                        format=image_format,
                         subresourceRange=vk.VkImageSubresourceRange(
                             aspectMask=vk.VK_IMAGE_ASPECT_COLOR_BIT,
                             baseMipLevel=0,
@@ -974,6 +1001,7 @@ class VulkanFpsOverlay:
             vk.vkFreeMemory(self.device, self._image_memory, None)
             self._image_memory = None
         self._image_layout = None
+        self._image_format = None
         self._panel_size = (0, 0)
 
     def _destroy_render_pass(self) -> None:

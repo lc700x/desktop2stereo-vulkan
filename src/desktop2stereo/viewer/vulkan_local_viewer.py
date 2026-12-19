@@ -1482,7 +1482,7 @@ class VulkanLocalViewer:
         path = str(getattr(self.config, "media_state_path", "") or "").strip()
         session = str(getattr(self.config, "media_session_id", "") or "")
         now = time.monotonic()
-        if not path or (not force and now - self._media_state_read_at < 0.25):
+        if not path or (not force and now - self._media_state_read_at < 0.1):
             return self._media_state
         self._media_state_read_at = now
         try:
@@ -1933,12 +1933,11 @@ class VulkanLocalViewer:
                     self._map_pointer_move(u, v)
                 return
             p_left, p_top, p_right, p_bottom = panel
-            hit_x, hit_y = x, y
-            if shared_u is not None and shared_v is not None and self.config.pointer_mapping_enabled:
-                hit_x = left + u * (right - left)
-                hit_y = top + v * (bottom - top)
-            hit_u = (hit_x - p_left) / max(1, p_right - p_left)
-            hit_v = (hit_y - p_top) / max(1, p_bottom - p_top)
+            # Overlay panels are laid out inside each eye of the local display.
+            # Hit testing must use the physical cursor position; packed SBS/TAB
+            # coordinates are only for mapping input back to the capture source.
+            hit_u = (x - p_left) / max(1, p_right - p_left)
+            hit_v = (y - p_top) / max(1, p_bottom - p_top)
             self._media_hit_uv = (hit_u, hit_v)
             hit = self._media_hit(hit_u, hit_v)
             if (
@@ -5112,6 +5111,7 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
     preview_disabled = not bool(config.window_preview)
     cached_result = None
     cached_frame = None
+    cached_generation = None
     cached_path = "host"
     next_present_at = 0.0
     ready_wait_seconds = 0.0
@@ -5437,6 +5437,7 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
                     _release_item(result)  # Seek/open invalidates only the old media generation.
                     continue
                 if (cached_frame is not None and clock.get("generation") == generation
+                        and cached_generation == generation
                         and clock.get("playing") is False):
                     # Pause keeps the last displayed GPU image. Hold the next
                     # selected output without releasing or draining FIFO frames.
@@ -5524,7 +5525,11 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
                             metadata = {}
                             submit_at = time.perf_counter() + 0.01
                             continue
-                        if clock.get("playing") is False and clock_generation == current_generation:
+                        if (
+                            clock.get("playing") is False
+                            and clock_generation == current_generation
+                            and cached_generation == current_generation
+                        ):
                             pending_media_item = (result, _started) if result is not None else None
                             result = None
                             break
@@ -5739,6 +5744,7 @@ def run_vulkan_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Vulk
                     _release_item(cached_result)
                 cached_result = result
                 cached_frame = frame
+                cached_generation = (getattr(result, "debug_info", None) or {}).get("media_generation")
                 cached_path = frame_path
             elif presented is False and not reused:
                 _release_item(result)

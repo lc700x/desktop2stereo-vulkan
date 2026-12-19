@@ -628,12 +628,23 @@ class RuntimeCallbacks:
         }:
             command["value"] = value
         control_path = os.path.abspath(os.path.expanduser(control_path))
-        temporary_path = f"{control_path}.{os.getpid()}.tmp"
+        temporary_path = f"{control_path}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
             os.makedirs(os.path.dirname(control_path), exist_ok=True)
             with open(temporary_path, "w", encoding="utf-8") as stream:
                 json.dump(command, stream, ensure_ascii=False)
-            os.replace(temporary_path, control_path)
+            for attempt in range(5):
+                try:
+                    os.replace(temporary_path, control_path)
+                    break
+                except OSError as exc:
+                    if (
+                        not isinstance(exc, PermissionError)
+                        or getattr(exc, "winerror", 0) not in {0, 5}
+                        or attempt == 4
+                    ):
+                        raise
+                    time.sleep(0.005 * (attempt + 1))
         except OSError as exc:
             try:
                 os.unlink(temporary_path)

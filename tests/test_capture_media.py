@@ -48,6 +48,9 @@ def _source_for_decode_start():
     source._codec_name = "h264"
     source._amf_decoder = None
     source._amf_disabled = False
+    source._cuvid_decoder = "h264_cuvid"
+    source._cuvid_disabled = False
+    source._prefer_cuvid = False
     source._nvdec_first_frame_pending = False
     source._nvdec_next_frame_at = None
     source._decode_backend = "ffmpeg-software"
@@ -734,7 +737,7 @@ def test_rocm_torch_is_rejected_before_nvdec_decoder_import(monkeypatch):
 def test_probe_media_retains_video_codec_name(monkeypatch):
     payload = {
         "streams": [{"codec_type": "video", "codec_name": "H264", "width": 2, "height": 1}],
-        "format": {"duration": "3.0"},
+        "format": {"duration": "3.0", "format_name": "matroska,webm"},
     }
     monkeypatch.setattr(
         "capture.media.subprocess.run",
@@ -744,6 +747,7 @@ def test_probe_media_retains_video_codec_name(monkeypatch):
     info = _probe_media("ffprobe", ["-i", "sample.mp4"])
 
     assert info["codec_name"] == "h264"
+    assert info["format_name"] == "matroska,webm"
 
 
 def test_4k_420_hdr_preserves_p010_for_gpu_preprocessing():
@@ -1093,6 +1097,84 @@ def test_amf_vpp_format_negotiation_failure_falls_back_to_software():
     assert "impossible to convert" in source.decode_fallback_reason.casefold()
 
 
+def test_nvidia_matroska_starts_ffmpeg_cuvid_decoder():
+    source = _source_for_decode_start()
+    source._prefer_cuvid = True
+    source._cuvid_decoder = "h264_cuvid"
+    starts = []
+    nvdec_starts = []
+    source._start_ffmpeg_video = (
+        lambda position, *, realtime, decoder=None: starts.append(
+            (position, realtime, decoder)
+        )
+    )
+    source._start_nvdec = lambda *args, **kwargs: nvdec_starts.append(
+        (args, kwargs)
+    )
+
+    source._start_video(2.0, realtime=True)
+
+    assert starts == [(2.0, True, "h264_cuvid")]
+    assert nvdec_starts == []
+    assert source._decode_backend == "ffmpeg-cuvid"
+
+
+def test_cuvid_decoder_failure_falls_back_to_software_decode():
+    source = _source_for_ffmpeg_failure("Unknown decoder 'h264_cuvid'")
+    source._decode_backend = "ffmpeg-cuvid"
+    source._cuvid_decoder = "h264_cuvid"
+    source._cuvid_disabled = False
+    source._prefer_cuvid = True
+    source._has_audio = False
+    restart_positions = []
+
+    def start_software(position, *, realtime):
+        restart_positions.append((position, realtime))
+        source._decode_backend = "ffmpeg-software"
+        source._video_process = SimpleNamespace(
+            stdout=io.BytesIO(bytes([1, 2, 3])),
+            poll=lambda: None,
+        )
+
+    source._start_video = start_software
+
+    frame = source._read_video_frame()
+
+    assert frame.tolist() == [[[1, 2, 3]]]
+    assert restart_positions == [(2.0, True)]
+    assert source._cuvid_disabled is True
+    assert source._decode_backend == "ffmpeg-software"
+
+
+def test_cuvid_process_crash_falls_back_to_software_decode():
+    source = _source_for_ffmpeg_failure("")
+    source._decode_backend = "ffmpeg-cuvid"
+    source._cuvid_decoder = "h264_cuvid"
+    source._cuvid_disabled = False
+    source._prefer_cuvid = True
+    source._has_audio = False
+    restart_positions = []
+
+    def start_software(position, *, realtime):
+        restart_positions.append((position, realtime))
+        source._decode_backend = "ffmpeg-software"
+        source._video_process = SimpleNamespace(
+            stdout=io.BytesIO(bytes([1, 2, 3])),
+            poll=lambda: None,
+        )
+
+    source._start_video = start_software
+
+    frame = source._read_video_frame()
+
+    assert frame.tolist() == [[[1, 2, 3]]]
+    assert restart_positions == [(2.0, True)]
+    assert source._cuvid_disabled is True
+    assert source.decode_fallback_reason == (
+        "FFmpeg CUVID decoder exited with status 1"
+    )
+
+
 class _ExitedProcess:
     def __init__(self, stderr_text):
         self.stdout = io.BytesIO()
@@ -1196,6 +1278,85 @@ def test_media_controls_track_revision_per_channel_and_matching_session(tmp_path
     send(gui_control_path, "session-123", 1, "play")
 
     assert actions == [(4.0, True), (4.0, False)]
+
+
+def test_d3d11_decode_failure_disables_retry_for_session(monkeypatch):
+    source = object.__new__(MediaCaptureSource)
+    source._native_decoder = SimpleNamespace(
+        next_frame=lambda _position: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    source._native_frame_importer = object()
+    source._source_fps = 0.0
+    source._playback_fps = 0.0
+    source._frame_pump_thread = None
+    source._current_position = lambda: 12.0
+    source._amf_decoder = None
+    source._amf_disabled = False
+    source._decode_backend = "ffmpeg-d3d11va-gpu"
+    source._video_process = None
+    source._nvdec_source_path = None
+    source._close_native_decoder = lambda: None
+    fallback_calls = []
+    source._start_ffmpeg_video = lambda *args, **kwargs: fallback_calls.append((args, kwargs))
+    source._read_video_frame = lambda: "fallback"
+
+    assert source._read_d3d11_frame() == "fallback"
+
+    assert source._d3d11_disabled is True
+    assert fallback_calls == [((12.0,), {"realtime": False})]
+    assert source._start_d3d11_video(0.0) is False
+
+
+def test_paused_seek_stores_decoded_frame_for_immediate_presentation():
+    source = object.__new__(MediaCaptureSource)
+    frame = object()
+    source.duration = 120.0
+    source._eof = False
+    source._media_generation = 3
+    source._source_frame_index = 20
+    source._current_source_frame_identity = ("old", 20, 10.0)
+    source._frame = None
+    source._displayed_frame = None
+    source._position_anchor = 10.0
+    source._position_anchor_time = None
+    source._video_process = None
+    source._ready = True
+    source._image = False
+    source._browser_mode = False
+    source.width = 4
+    source.height = 2
+    source._stop_frame_pump = lambda: None
+    source._reset_frame_buffer = lambda _position: None
+    source._close_audio = lambda: None
+    source._terminate = lambda _process: None
+    source._close_opencv = lambda: None
+    source._close_nvdec = lambda: None
+    source._read_control = lambda: None
+    source._publish_state = lambda **_kwargs: None
+
+    def start_video(position, *, realtime):
+        assert position == 42.5
+        assert realtime is False
+        source._decode_backend = "ffmpeg-software"
+        source._video_process = object()
+
+    def read_video_frame():
+        source._frame = frame
+        return frame
+
+    source._start_video = start_video
+    source._read_video_frame = read_video_frame
+
+    source._restart(42.5, playing=False)
+    grabbed, _size = source.grab()
+
+    assert source._media_generation == 4
+    assert grabbed is frame
+    assert source._displayed_frame is frame
+    assert source._frame is frame
+    assert source._current_source_frame_identity == (4, 0, 42.5)
+    assert source._current_source_metadata == {"media_pts": 42.5}
+    assert source._video_process is None
 
 
 def test_browse_select_keeps_media_and_browse_close_restores_last_frame(tmp_path):

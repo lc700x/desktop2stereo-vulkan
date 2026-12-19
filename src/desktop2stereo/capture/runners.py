@@ -91,7 +91,7 @@ class PollingCaptureRunner:
                 def poll_media_controls():
                     # Media FIFO can block on_frame while paused. Commands
                     # must still be serviced without discarding queued pixels.
-                    while not control_stop.wait(0.02) and not shutdown_event.is_set():
+                    while not control_stop.wait(0.005) and not shutdown_event.is_set():
                         try:
                             poll_control()
                         except Exception as exc:

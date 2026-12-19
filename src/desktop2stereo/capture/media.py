@@ -35,6 +35,17 @@ _AMF_DECODERS = {
     "av1": "av1_amf",
     "vp9": "vp9_amf",
 }
+_CUVID_DECODERS = {
+    "h264": "h264_cuvid",
+    "hevc": "hevc_cuvid",
+    "av1": "av1_cuvid",
+    "vp8": "vp8_cuvid",
+    "vp9": "vp9_cuvid",
+    "mpeg2video": "mpeg2_cuvid",
+    "mpeg4": "mpeg4_cuvid",
+    "vc1": "vc1_cuvid",
+    "mjpeg": "mjpeg_cuvid",
+}
 
 
 class _HardwareDecodeUnavailable(RuntimeError):
@@ -490,7 +501,7 @@ def _probe_media(ffprobe: str, input_args: list[str]) -> dict:
             "-v", "error",
             "-show_entries",
             "stream=codec_type,codec_name,width,height,avg_frame_rate,duration,color_transfer,color_primaries,color_space,color_range,chroma_location,pix_fmt",
-            "-show_entries", "format=duration",
+            "-show_entries", "format=duration,format_name",
             "-of", "json",
             *input_args,
         ],
@@ -527,6 +538,7 @@ def _probe_media(ffprobe: str, input_args: list[str]) -> dict:
         "color_range": str(video.get("color_range") or "").casefold(),
         "chroma_location": str(video.get("chroma_location") or "left").casefold(),
         "pix_fmt": str(video.get("pix_fmt") or "").casefold(),
+        "format_name": str((data.get("format") or {}).get("format_name") or "").casefold(),
         "audio": any(stream.get("codec_type") == "audio" for stream in streams),
     }
 
@@ -799,6 +811,10 @@ class MediaCaptureSource:
         self._codec_name = ""
         self._amf_decoder = None
         self._amf_disabled = False
+        self._d3d11_disabled = False
+        self._cuvid_decoder = None
+        self._cuvid_disabled = False
+        self._prefer_cuvid = False
         self._nvdec_first_frame_pending = False
         self._nvdec_next_frame_at = None
         self._nvdec_skip_fraction = 0.0
@@ -1017,6 +1033,12 @@ class MediaCaptureSource:
         info = _probe_media(ffprobe, self._input_args)
         self._codec_name = info["codec_name"]
         self._amf_decoder = _AMF_DECODERS.get(self._codec_name)
+        self._cuvid_decoder = _CUVID_DECODERS.get(self._codec_name)
+        self._prefer_cuvid = any(
+            name in str(info.get("format_name") or "")
+            for name in ("matroska", "webm")
+        )
+        self._cuvid_disabled = False
         self._frame_pixel_format = _video_pixel_format(info)
         self._ffmpeg_frame_format = _media_frame_format(info, self._frame_pixel_format)
         self._frame_format = self._ffmpeg_frame_format
@@ -1113,6 +1135,19 @@ class MediaCaptureSource:
         vendor = getattr(self, "_gpu_vendor", None) or _media_gpu_vendor()
         is_10_bit = getattr(self, "_frame_pixel_format", "") == "p010le"
         if (
+            vendor == "nvidia"
+            and self._nvdec_source_path
+            and getattr(self, "_prefer_cuvid", False)
+        ):
+            # PyNvVideoCodec's demuxer starts Matroska playback at the file's
+            # final keyframe, so decode Matroska through FFmpeg's CUVID bridge.
+            if not getattr(self, "_cuvid_disabled", False) and self._cuvid_decoder:
+                self._decode_backend = "ffmpeg-cuvid"
+                self._start_ffmpeg_video(
+                    position, realtime=realtime, decoder=self._cuvid_decoder
+                )
+                return
+        elif (
             vendor == "nvidia"
             and self._nvdec_source_path
             and not self._nvdec_disabled
@@ -1894,6 +1929,8 @@ class MediaCaptureSource:
         self._native_frame_duration = 0.0
 
     def _start_d3d11_video(self, position: float) -> bool:
+        if getattr(self, "_d3d11_disabled", False):
+            return False
         if os.name != "nt" or not getattr(self, "_nvdec_source_path", None):
             return False
         source_path = Path(self._nvdec_source_path)
@@ -2062,7 +2099,12 @@ class MediaCaptureSource:
                 controller.reset_window()
             self._frame_buffer_condition.notify_all()
         if restart_pipe:
-            decoder = self._amf_decoder if self._decode_backend == "ffmpeg-amf" else None
+            if self._decode_backend == "ffmpeg-amf":
+                decoder = self._amf_decoder
+            elif self._decode_backend == "ffmpeg-cuvid":
+                decoder = self._cuvid_decoder
+            else:
+                decoder = None
             self._start_ffmpeg_video(self._frame_pump_position, realtime=True, decoder=decoder)
         print(
             "[media] playback cadence retargeted: "
@@ -2504,9 +2546,15 @@ class MediaCaptureSource:
             self._reset_frame_buffer(position)
         self._source_frame_index = 0
         self._current_source_frame_identity = None
+        audio_closer = threading.Thread(
+            target=self._close_audio,
+            name="MediaAudioTeardown",
+            daemon=True,
+        )
+        audio_closer.start()
         self._terminate(self._video_process)
         self._video_process = None
-        self._close_audio()
+        audio_closer.join()
         self._eof = False
         self.position = _safe_media_position(
             position,
@@ -2520,10 +2568,10 @@ class MediaCaptureSource:
         self._displayed_frame = None
         if self.playing:
             self._start_video(self.position, realtime=True)
-            if getattr(self, "_has_audio", False):
-                self._start_audio(self.position)
             if has_frame_buffer:
                 self._start_frame_pump()
+            if getattr(self, "_has_audio", False):
+                self._start_audio(self.position)
         else:
             self._start_video(self.position, realtime=False)
             if self._decode_backend.startswith("nvdec"):
@@ -2533,6 +2581,16 @@ class MediaCaptureSource:
                 self._terminate(self._video_process)
                 self._video_process = None
                 self._close_opencv()
+            frame = self._frame
+            if frame is not None:
+                self._displayed_frame = frame
+                self._current_source_frame_identity = (
+                    self.media_generation,
+                    0,
+                    float(self.position),
+                )
+                self._current_source_metadata = {"media_pts": float(self.position)}
+            self._publish_state(force=True)
 
     def _reset_media_for_open(self, path: str, mode: str, position: float) -> None:
         self._loop_seek_pending = False
@@ -2579,6 +2637,10 @@ class MediaCaptureSource:
         self._codec_name = ""
         self._amf_decoder = None
         self._amf_disabled = False
+        self._d3d11_disabled = False
+        self._cuvid_decoder = None
+        self._cuvid_disabled = False
+        self._prefer_cuvid = False
         self._nvdec_skip_fraction = 0.0
         self._decode_backend = "ffmpeg-software"
         self.decode_fallback_reason = ""
@@ -2894,14 +2956,19 @@ class MediaCaptureSource:
                 flush=True,
             )
             self._close_native_decoder()
+            self._d3d11_disabled = True
             if self._amf_decoder and not self._amf_disabled:
                 self._decode_backend = "ffmpeg-amf"
                 self._start_ffmpeg_video(
-                    position, realtime=True, decoder=self._amf_decoder
+                    position,
+                    realtime=bool(getattr(self, "playing", False)),
+                    decoder=self._amf_decoder,
                 )
             else:
                 self._decode_backend = "ffmpeg-software"
-                self._start_ffmpeg_video(position, realtime=True)
+                self._start_ffmpeg_video(
+                    position, realtime=bool(getattr(self, "playing", False))
+                )
             self._frame_format = (
                 getattr(self, "_ffmpeg_frame_format", "bgr24")
                 if getattr(self, "_frame_pixel_format", "bgr24")
@@ -2957,11 +3024,16 @@ class MediaCaptureSource:
                 and return_code not in (None, 0)
                 and not error
             )
+            cuvid_crashed = bool(
+                self._decode_backend == "ffmpeg-cuvid"
+                and (error or return_code not in (None, 0))
+            )
             decoder_unavailable = (
                 hardware_unavailable
                 or software_decoder_unavailable
                 or amf_vpp_unavailable
                 or amf_process_crash
+                or cuvid_crashed
             )
             if decoder_unavailable or error or return_code not in (None, 0):
                 self._terminate(process)
@@ -2971,12 +3043,23 @@ class MediaCaptureSource:
                         self.decode_fallback_reason = (
                             f"FFmpeg AMF decoder exited with status {return_code}"
                         )
+                    elif (
+                        self._decode_backend == "ffmpeg-cuvid"
+                        and not error
+                        and return_code not in (None, 0)
+                    ):
+                        self.decode_fallback_reason = (
+                            f"FFmpeg CUVID decoder exited with status {return_code}"
+                        )
                     else:
                         self.decode_fallback_reason = (
                             f"FFmpeg decoder unavailable: {error[-1000:]}"
                         )
-                    if self._decode_backend == "ffmpeg-amf":
-                        self._amf_disabled = True
+                    if self._decode_backend in {"ffmpeg-amf", "ffmpeg-cuvid"}:
+                        if self._decode_backend == "ffmpeg-amf":
+                            self._amf_disabled = True
+                        else:
+                            self._cuvid_disabled = True
                         fallback_position = self._current_position()
                         restart_audio = self.playing and bool(
                             getattr(self, "_has_audio", False)
@@ -3202,7 +3285,7 @@ class MediaCaptureSource:
     def _publish_state(self, *, force: bool = False) -> None:
         path = str(self.config.media_state_path or "").strip()
         now = time.monotonic()
-        if not path or (not force and now - self._last_publish_at < 1.0):
+        if not path or (not force and now - self._last_publish_at < 0.25):
             return
         self._last_publish_at = now
         frame = (

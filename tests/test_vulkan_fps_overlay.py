@@ -55,6 +55,30 @@ def test_set_panel_converts_before_command_recording():
     assert overlay._panel_dirty is True
 
 
+def test_overlay_texture_format_tracks_swapchain_color_space():
+    vk = type(
+        "FakeVk",
+        (),
+        {
+            "VK_FORMAT_R8G8B8A8_UNORM": 37,
+            "VK_FORMAT_R8G8B8A8_SRGB": 43,
+            "VK_FORMAT_B8G8R8A8_SRGB": 50,
+        },
+    )()
+    viewer = type("Viewer", (), {"swapchain_format": 43})()
+    overlay = object.__new__(VulkanFpsOverlay)
+    overlay.vk = vk
+    overlay.viewer = viewer
+    overlay._swap_format = None
+
+    assert overlay._desired_image_format() == 43
+    overlay._swap_format = 50
+    assert overlay._desired_image_format() == 43
+    overlay._swap_format = 44  # B8G8R8A8_UNORM
+    viewer.swapchain_format = 44
+    assert overlay._desired_image_format() == 37
+
+
 def test_set_rgba_accepts_exact_buffer_without_pillow():
     overlay = object.__new__(VulkanFpsOverlay)
     overlay._pending_panel = None

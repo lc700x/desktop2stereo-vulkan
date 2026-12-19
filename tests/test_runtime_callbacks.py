@@ -1,3 +1,5 @@
+import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -41,6 +43,76 @@ def _callbacks(depth_strength: float = 0.75) -> RuntimeCallbacks:
         ),
     )
     return RuntimeCallbacks(context)
+
+
+def test_media_command_writer_retries_windows_replace_contention(tmp_path, monkeypatch):
+    control_path = tmp_path / "viewer-control.json"
+    writer = object.__new__(RuntimeCallbacks)
+    writer.context = SimpleNamespace(capture_config=SimpleNamespace(
+        media_viewer_control_path=str(control_path),
+        media_session_id="session-123",
+    ))
+    writer._media_command_revision = -1
+    real_replace = os.replace
+    attempts = []
+    sleeps = []
+
+    def flaky_replace(source, destination):
+        attempts.append((source, destination))
+        if len(attempts) < 3:
+            error = PermissionError("sharing violation")
+            error.winerror = 5
+            raise error
+        return real_replace(source, destination)
+
+    monkeypatch.setattr("app_runtime.runtime_callbacks.os.replace", flaky_replace)
+    monkeypatch.setattr(
+        "app_runtime.runtime_callbacks.time",
+        SimpleNamespace(sleep=sleeps.append),
+    )
+
+    assert writer._write_media_command(
+        str(control_path), "seek", 12.5, label="VulkanLocalViewer"
+    ) is True
+
+    assert len(attempts) == 3
+    assert sleeps == pytest.approx([0.005, 0.01])
+    assert json.loads(control_path.read_text(encoding="utf-8")) == {
+        "session": "session-123",
+        "revision": 0,
+        "action": "seek",
+        "value": 12.5,
+    }
+    assert not Path(attempts[0][0]).exists()
+
+
+def test_media_command_writer_reports_persistent_replace_failure(tmp_path, monkeypatch):
+    control_path = tmp_path / "viewer-control.json"
+    writer = object.__new__(RuntimeCallbacks)
+    writer.context = SimpleNamespace(capture_config=SimpleNamespace(
+        media_viewer_control_path=str(control_path),
+        media_session_id="session-123",
+    ))
+    writer._media_command_revision = -1
+    attempts = []
+
+    def locked_replace(_source, _destination):
+        attempts.append(1)
+        error = PermissionError("sharing violation")
+        error.winerror = 5
+        raise error
+
+    monkeypatch.setattr("app_runtime.runtime_callbacks.os.replace", locked_replace)
+    monkeypatch.setattr(
+        "app_runtime.runtime_callbacks.time",
+        SimpleNamespace(sleep=lambda _seconds: None),
+    )
+
+    assert writer._write_media_command(
+        str(control_path), "seek", 12.5, label="VulkanLocalViewer"
+    ) is False
+    assert len(attempts) == 5
+    assert writer._media_command_revision == -1
 
 
 def test_publish_media_metrics_forwards_bounded_reader_health() -> None:

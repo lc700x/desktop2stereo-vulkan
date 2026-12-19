@@ -971,6 +971,42 @@ def test_local_cursor_hover_updates_state_without_synchronous_texture_rebuild():
     assert viewer._media_bar_hover == "seek:0.500000"
 
 
+def test_local_cursor_hover_maps_sbs_eye_hits_with_physical_cursor():
+    seen = []
+    viewer = object.__new__(VulkanLocalViewer)
+    viewer.window = object()
+    viewer.config = SimpleNamespace(display_mode="Half-SBS", pointer_mapping_enabled=True)
+    viewer.glfw = SimpleNamespace(get_window_size=lambda _window: (1920, 1080))
+    viewer.extent = (1920, 1080)
+    viewer._media_last_cursor_position = None
+    viewer._media_last_activity = 0.0
+    eye_rects = ((0, 0, 960, 1080), (960, 0, 1920, 1080))
+    viewer._media_eye_rects = eye_rects
+    viewer._media_bar_rects = tuple(
+        viewer._media_rect_for_eye(rect) for rect in eye_rects
+    )
+    viewer._media_browser_rects = ()
+    viewer._media_browser_visible = lambda: False
+    viewer._media_bar_expanded = lambda: True
+    viewer._media_hit = lambda u, v: seen.append((u, v)) or "seek:0.500000"
+    viewer._media_browser_scroll_drag = False
+    viewer._media_drag_action = None
+    viewer._media_hit_uv = None
+    viewer._media_pointer_uv = None
+    viewer._media_panel_hovered = False
+    viewer._media_bar_hover = None
+
+    for panel in viewer._media_bar_rects:
+        center_x = (panel[0] + panel[2]) / 2.0
+        center_y = (panel[1] + panel[3]) / 2.0
+        viewer._on_cursor_pos(None, center_x, center_y)
+        hit_u, hit_v = seen[-1]
+        assert hit_u == pytest.approx(0.5, abs=0.01)
+        assert hit_v == pytest.approx(0.5, abs=0.01)
+        assert viewer._media_panel_hovered is True
+        assert viewer._media_bar_hover == "seek:0.500000"
+
+
 def test_local_media_bar_coalesces_hover_only_redraws(monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(vulkan_local_viewer.time, "perf_counter", lambda: clock[0])

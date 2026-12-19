@@ -2305,6 +2305,82 @@ def test_latest_frame_is_selected_after_previous_gpu_submission_completes(monkey
         assert (stages["presented_at"] - started) * 1000.0 == pytest.approx(1.0)
 
 
+def test_local_media_paused_seek_presents_new_generation_frame(monkeypatch):
+    clock = [100.0]
+    presents, cached = [], []
+    shutdown = threading.Event()
+    frames = queue.Queue()
+    frames._d2s_ordered = True
+
+    class Owner:
+        generation = 1
+        playing = True
+        anchor_at = None
+        anchor_pts = 0.0
+
+        def media_presentation_clock(self):
+            return {"generation": self.generation, "playing": self.playing,
+                    "anchor_at": self.anchor_at, "anchor_pts": self.anchor_pts}
+
+        def on_media_presented(self, metadata, at):
+            if self.anchor_at is None:
+                self.anchor_at, self.anchor_pts = at, metadata["source_pts"]
+            if metadata["media_generation"] == 1:
+                self.playing = False
+                self.generation = 2
+                frames.put((SimpleNamespace(sbs=2, debug_info={
+                    "media_generation": 2, "source_frame_index": 0, "source_pts": 0.55}), 100.0))
+            elif metadata["media_generation"] == 2:
+                shutdown.set()
+
+    owner = Owner()
+    frames.put((SimpleNamespace(sbs=1, debug_info={
+        "media_generation": 1, "source_frame_index": 0, "source_pts": 0.0,
+        "media_presentation_deadline": 100.0}), 100.0))
+
+    class FakeViewer:
+        _output_refresh_hz = 60.0
+
+        def __init__(self, _config):
+            pass
+
+        def initialize(self):
+            pass
+
+        def present(self, image):
+            presents.append(image)
+            clock[0] += 0.001
+            return True
+
+        def _present_cached(self):
+            cached.append(clock[0])
+            clock[0] += 0.002
+            if len(cached) >= 5:
+                shutdown.set()
+            return True
+
+        def poll_events(self):
+            pass
+
+        def close(self):
+            pass
+
+    def advance(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(local_viewer_module, "time", SimpleNamespace(perf_counter=lambda: clock[0], sleep=advance))
+    original_wait = shutdown.wait
+    shutdown.wait = lambda seconds: advance(seconds) or shutdown.is_set()
+    monkeypatch.setattr(local_viewer_module, "VulkanLocalViewer", FakeViewer)
+    try:
+        run_vulkan_local_viewer(runtime_q=frames, shutdown_event=shutdown,
+                                config=VulkanLocalViewerConfig(capture_mode="Video", on_media_presented=owner.on_media_presented))
+    finally:
+        shutdown.wait = original_wait
+    assert presents == [1, 2]
+    assert cached == []
+
+
 def test_windows_viewer_event_poll_hides_system_cursor_without_passthrough(monkeypatch):
     if sys.platform != "win32":
         pytest.skip("Windows system cursor hiding")
