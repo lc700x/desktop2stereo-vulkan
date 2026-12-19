@@ -1338,6 +1338,233 @@ def test_video_eof_returns_last_decoded_frame_to_presenter():
     assert source._eof is True
 
 
+def test_video_eof_loops_from_zero_when_loop_media_enabled():
+    source = object.__new__(MediaCaptureSource)
+    source._ready = True
+    source._browser_mode = False
+    source._image = False
+    source.playing = True
+    source._loop_media = True
+    source._frame = None
+    source._displayed_frame = None
+    source._eof = False
+    source.duration = 12.0
+    source.position = 12.0
+    source.width = 4
+    source.height = 2
+    source._decode_backend = "ffmpeg-software"
+    source._video_process = None
+    source._browser = SimpleNamespace(playlist_step=lambda _direction: None)
+    source._read_control = lambda: None
+    source._read_video_frame = lambda: None
+    source._terminate = lambda _process: None
+    source._close_nvdec = lambda: None
+    source._close_opencv = lambda: None
+    source._close_native_decoder = lambda: None
+    source._close_audio = lambda: None
+    source._current_position = lambda: 12.0
+    source._publish_state = lambda **_kwargs: None
+    restarted = []
+
+    source._restart = lambda position, *, playing: restarted.append(
+        (position, playing)
+    )
+
+    frame, _size = source.grab()
+
+    assert frame is None
+    assert restarted == [(0.0, True)]
+    assert source.playing is True
+    assert source._eof is False
+
+
+def test_macos_native_frame_eof_loops_seek_to_zero_and_keeps_playing():
+    source = object.__new__(MediaCaptureSource)
+    source._macos_media_player = SimpleNamespace(
+        copy_frame=lambda: None,
+        position=12.0,
+        seek=lambda position: seeks.append(position),
+        set_playing=lambda playing: playing_state.append(playing),
+    )
+    source._ready = True
+    source._browser_mode = False
+    source.playing = True
+    source._loop_media = True
+    source._loop_seek_pending = False
+    source._media_generation = 0
+    source._source_frame_index = 100
+    source._current_source_frame_identity = ("gen", 100, 12.0)
+    source._eof = False
+    source.duration = 12.0
+    source.position = 12.0
+    source._position_anchor = 12.0
+    source._position_anchor_time = 123.0
+    source.width = 4
+    source.height = 2
+    source._publish_state = lambda **_kwargs: None
+    seeks = []
+    playing_state = []
+
+    frame, _size = source._grab_macos_native_frame(timeout=0.0)
+
+    assert frame is None
+    assert seeks == [0.0]
+    assert playing_state == [True]
+    assert source.playing is True
+    assert source._eof is False
+    assert source._source_frame_index == 0
+    assert source._current_source_frame_identity is None
+    assert source._media_generation == 1
+    assert source.position == 0.0
+    assert source._loop_seek_pending is True
+
+
+def test_macos_native_frame_clears_loop_seek_guard_on_non_eof_frame():
+    source = object.__new__(MediaCaptureSource)
+    frame = SimpleNamespace(
+        decode_backend="avfoundation-bgra-direct",
+        presentation_time=0.0,
+        resource_format="BGRA8Unorm",
+    )
+    source._macos_media_player = SimpleNamespace(
+        copy_frame=lambda: frame,
+        position=12.0,
+        seek=lambda position: None,
+        set_playing=lambda playing: None,
+    )
+    source._ready = True
+    source._browser_mode = False
+    source.playing = True
+    source._loop_media = True
+    source._loop_seek_pending = True
+    source._media_generation = 1
+    source._source_frame_index = 0
+    source._eof = False
+    source.duration = 12.0
+    source.position = 0.0
+    source.width = 4
+    source.height = 2
+    source._decode_backend = "avfoundation-bgra-direct"
+    source._ensure_frame_pump_metrics = lambda: (
+        threading.Lock(),
+        deque(),
+        deque(),
+    )
+    source._publish_state = lambda **_kwargs: None
+
+    got, _size = source._grab_macos_native_frame(timeout=0.0)
+
+    assert got is frame
+    assert source._loop_seek_pending is False
+    assert source.position == 0.0
+
+
+def test_macos_native_frame_keeps_loop_seek_guard_on_eof_tail_frame():
+    source = object.__new__(MediaCaptureSource)
+    frame = SimpleNamespace(
+        decode_backend="avfoundation-bgra-direct",
+        presentation_time=11.983333333333333,
+        resource_format="BGRA8Unorm",
+    )
+    source._macos_media_player = SimpleNamespace(
+        copy_frame=lambda: frame,
+        position=12.0,
+        seek=lambda position: None,
+        set_playing=lambda playing: None,
+    )
+    source._ready = True
+    source._browser_mode = False
+    source.playing = True
+    source._loop_media = True
+    source._loop_seek_pending = True
+    source._media_generation = 1
+    source._source_frame_index = 0
+    source._eof = False
+    source.duration = 12.0
+    source.position = 11.98
+    source.width = 4
+    source.height = 2
+    source._decode_backend = "avfoundation-bgra-direct"
+    source._ensure_frame_pump_metrics = lambda: (
+        threading.Lock(),
+        deque(),
+        deque(),
+    )
+    source._publish_state = lambda **_kwargs: None
+
+    got, _size = source._grab_macos_native_frame(timeout=0.0)
+
+    assert got is frame
+    assert source._loop_seek_pending is True
+
+
+def test_macos_native_frame_eof_waits_while_loop_seek_pending():
+    source = object.__new__(MediaCaptureSource)
+    source._macos_media_player = SimpleNamespace(
+        copy_frame=lambda: None,
+        position=12.0,
+        seek=lambda position: seeks.append(position),
+        set_playing=lambda playing: playing_state.append(playing),
+    )
+    source._ready = True
+    source._browser_mode = False
+    source.playing = True
+    source._loop_media = True
+    source._loop_seek_pending = True
+    source._media_generation = 1
+    source._source_frame_index = 0
+    source._eof = False
+    source.duration = 12.0
+    source.position = 0.0
+    source.width = 4
+    source.height = 2
+    source._publish_state = lambda **_kwargs: None
+    seeks = []
+    playing_state = []
+
+    frame, _size = source._grab_macos_native_frame(timeout=0.0)
+
+    assert frame is None
+    assert seeks == []
+    assert playing_state == []
+    assert source.playing is True
+    assert source._loop_seek_pending is True
+    assert source._media_generation == 1
+
+
+def test_macos_native_frame_eof_holds_final_frame_when_loop_disabled():
+    source = object.__new__(MediaCaptureSource)
+    source._macos_media_player = SimpleNamespace(
+        copy_frame=lambda: None,
+        position=12.0,
+        seek=lambda position: seeks.append(position),
+        set_playing=lambda playing: playing_state.append(playing),
+    )
+    source._ready = True
+    source._browser_mode = False
+    source.playing = True
+    source._loop_media = False
+    source._media_generation = 0
+    source._source_frame_index = 100
+    source._eof = False
+    source.duration = 12.0
+    source.position = 0.0
+    source.width = 4
+    source.height = 2
+    source._publish_state = lambda **_kwargs: None
+    seeks = []
+    playing_state = []
+
+    frame, _size = source._grab_macos_native_frame(timeout=0.0)
+
+    assert frame is None
+    assert seeks == []
+    assert playing_state == [False]
+    assert source.playing is False
+    assert source._eof is True
+    assert source._media_generation == 0
+
+
 def test_open_media_command_dispatches_path_mode_and_resume_position(tmp_path):
     control_path = tmp_path / "gui-control.json"
     source = object.__new__(MediaCaptureSource)

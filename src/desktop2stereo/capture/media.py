@@ -760,6 +760,13 @@ class MediaCaptureSource:
         self.volume = max(0.0, min(1.0, float(getattr(config, "media_volume", 1.0) or 1.0)))
         self.muted = bool(getattr(config, "media_muted", False))
         self.playing = self.mode == "video"
+        # Video sources loop back to the start on EOF so long stream/viewer
+        # sessions keep producing frames instead of freezing on the final frame.
+        self._loop_media = self.mode == "video"
+        # Guards the native AVPlayer loop seek: the seek is async, so position
+        # stays at EOF until it completes. Without this flag the EOF check would
+        # re-trigger and re-seek on every poll, stalling the restarted playback.
+        self._loop_seek_pending = False
         self.hdr = False
         self.error = ""
         self.audio_error = ""
@@ -2465,6 +2472,7 @@ class MediaCaptureSource:
         self._start_frame_pump()
 
     def _restart(self, position: float, *, playing: bool) -> None:
+        self._loop_seek_pending = False
         native_player = getattr(self, "_macos_media_player", None)
         if native_player is not None:
             self._media_generation = self.media_generation + 1
@@ -2527,6 +2535,7 @@ class MediaCaptureSource:
                 self._close_opencv()
 
     def _reset_media_for_open(self, path: str, mode: str, position: float) -> None:
+        self._loop_seek_pending = False
         if hasattr(self, "grab_native_zero_copy"):
             del self.grab_native_zero_copy
         native_player = getattr(self, "_macos_media_player", None)
@@ -3282,6 +3291,11 @@ class MediaCaptureSource:
         if next_path and self._open_playlist_path(next_path):
             next_frame, _next_size = self.grab()
             return next_frame
+        if getattr(self, "_loop_media", False):
+            # Loop the source: restart from the beginning instead of holding
+            # the final frame after EOF.
+            self._restart(0.0, playing=True)
+            return None
         final_position = self._current_position()
         self.playing = False
         self.position = self.duration or final_position
@@ -3319,6 +3333,12 @@ class MediaCaptureSource:
                     index = int(self._source_frame_index)
                     self._source_frame_index = index + 1
                     pts = float(frame.presentation_time)
+                    # The seek is async: until the restarted playback yields a
+                    # frame below EOF, the loop-seek guard stays armed so the
+                    # EOF check does not re-trigger and re-seek on the tail
+                    # frame the player still reports while seeking.
+                    if self.duration > 0.0 and pts < self.duration - 0.1:
+                        self._loop_seek_pending = False
                     self.position = pts
                     self._current_source_frame_identity = (
                         self.media_generation,
@@ -3340,10 +3360,33 @@ class MediaCaptureSource:
                     break
                 time.sleep(min(0.002, max(0.0, deadline - time.perf_counter())))
             if self.duration > 0.0 and player.position >= self.duration - 0.01:
-                self.playing = False
-                self.position = self.duration
-                self._eof = True
-                player.set_playing(False)
+                if getattr(self, "_loop_media", False):
+                    if not getattr(self, "_loop_seek_pending", False):
+                        # Loop the source: seek back to the start and keep
+                        # playing so the stream/viewer continues instead of
+                        # freezing on the final frame. A new generation marks
+                        # the restarted timeline.
+                        self._media_generation = self.media_generation + 1
+                        player.seek(0.0)
+                        # seek() only moves the timeline; the player pauses at
+                        # EOF, so explicitly resume playback from the start.
+                        player.set_playing(True)
+                        # The seek is async; guard against re-triggering until
+                        # the restarted playback produces its first frame.
+                        self._loop_seek_pending = True
+                        self._source_frame_index = 0
+                        self._current_source_frame_identity = None
+                        self._eof = False
+                        self.position = 0.0
+                        self._position_anchor = 0.0
+                        self._position_anchor_time = None
+                    # Seek in progress: wait for the next frame instead of
+                    # stopping or re-seeking.
+                else:
+                    self.playing = False
+                    self.position = self.duration
+                    self._eof = True
+                    player.set_playing(False)
             self._publish_state()
             return None, size
 
