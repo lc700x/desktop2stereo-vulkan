@@ -52,6 +52,7 @@ struct D2SMediaPlayer {
     double direct_started_at;
     BOOL has_last_frame_pts;
     double last_frame_pts;
+    double seek_target;
     char error[512];
 };
 
@@ -375,6 +376,7 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
                                        @"AVPlayer allocation failed");
             return NULL;
         }
+        context->seek_target = -1.0;
         AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
         dispatch_semaphore_t asset_loaded = dispatch_semaphore_create(0);
         [asset loadValuesAsynchronouslyForKeys:@[@"tracks", @"duration"]
@@ -502,10 +504,23 @@ int32_t d2s_media_player_copy_frame(void *handle, void **pixel_buffer,
                     context->direct_video_output = NO;
                     context->direct_frame_seen = NO;
                     context->has_last_frame_pts = NO;
+                    context->seek_target = -1.0;
                     return 0;
                 }
                 if (!CMTIME_IS_NUMERIC(display_time)) display_time = item_time;
                 double pts = CMTimeGetSeconds(display_time);
+                // AVPlayerItemVideoOutput can still hand back the previous
+                // timeline's frame right after a seek (e.g. the EOF tail frame
+                // when looping back to 0). Drop frames that sit far from the
+                // seek target so they cannot poison last_frame_pts and cause
+                // every frame of the restarted timeline to be discarded.
+                if (context->seek_target >= 0.0) {
+                    if (fabs(pts - context->seek_target) > 1.0) {
+                        CVPixelBufferRelease(frame);
+                        return 0;
+                    }
+                    context->seek_target = -1.0;
+                }
                 if (context->has_last_frame_pts &&
                     pts <= context->last_frame_pts + 1.0e-6) {
                     CVPixelBufferRelease(frame);
@@ -526,6 +541,7 @@ int32_t d2s_media_player_copy_frame(void *handle, void **pixel_buffer,
                 context->direct_video_output = NO;
                 context->direct_frame_seen = NO;
                 context->has_last_frame_pts = NO;
+                context->seek_target = -1.0;
             }
             return 0;
         }
@@ -658,6 +674,7 @@ int32_t d2s_media_player_seek(void *handle, double position) {
         [context->item cancelPendingSeeks];
         context->has_last_frame_pts = NO;
         CMTime target = CMTimeMakeWithSeconds(MAX(0.0, position), 600);
+        context->seek_target = MAX(0.0, position);
         if (d2s_media_uses_direct_output(context)) {
             context->direct_frame_seen = NO;
             context->direct_ready_seen = NO;

@@ -220,3 +220,48 @@ def test_mkv_remux_keeps_video_on_container_copy_path(monkeypatch, tmp_path):
         assert kwargs["timeout"] == 120
     finally:
         media_player._cleanup_media_asset(temporary_dir)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="AVFoundation is macOS-only")
+def test_sdr_direct_output_seek_after_eof_starts_fresh_timeline():
+    from capture.native.macos_media_player import MacOSMediaPlayer
+
+    player = MacOSMediaPlayer(_sdr_media_path(), hdr=False, audio_enabled=False)
+    try:
+        duration = player.duration
+        assert duration > 1.0
+
+        # Jump near the end and play until the player reaches EOF.
+        player.seek(max(0.0, duration - 0.4))
+        player.set_playing(True)
+        last_pts = None
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            frame = player.copy_frame()
+            if frame is not None:
+                last_pts = frame.presentation_time
+                frame.release()
+            if player.position >= duration - 0.02:
+                break
+            time.sleep(0.002)
+        assert last_pts is not None and last_pts > duration - 1.0
+        player.set_playing(False)
+
+        # Seeking back to the start must drop stale EOF frames and deliver the
+        # restarted timeline instead of discarding every low-PTS frame.
+        player.seek(0.0)
+        player.set_playing(True)
+        new_pts: list[float] = []
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline and len(new_pts) < 5:
+            frame = player.copy_frame()
+            if frame is not None:
+                new_pts.append(frame.presentation_time)
+                frame.release()
+            time.sleep(0.002)
+        assert len(new_pts) >= 5
+        assert new_pts[0] < 1.0
+        assert new_pts[-1] < duration * 0.5
+        assert all(after > before for before, after in pairwise(new_pts))
+    finally:
+        player.close()
