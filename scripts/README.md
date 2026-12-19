@@ -31,7 +31,7 @@ Build only the new RDNA1–3 package without rebuilding CUDA or gfx1200/gfx1201:
 
     src\python3\python.exe scripts\tools\build_windows_portable.py --variants rocm-rdna1-3
 
-Pass `--release-label v3.0beta3` to use a version label instead of the default
+Pass `--release-label v3.0beta4` to use a version label instead of the default
 `YYYY-MM-DD-<commit>` build ID; it becomes the output directory name and the
 prefix of every full-package archive.
 
@@ -44,8 +44,9 @@ requirements copy; do not edit the repository requirements files for packaging.
 The builder requires 7-Zip and the Visual Studio x64 C runtime redistributable
 files available on the build machine. It stages each runtime separately and
 writes archives, dependency/source manifests, and relocation validation
-results under `dist\windows-portable\<date>-<source-sha>\`. It does not modify
-the development Python environments.
+results under `dist\windows-portable\<date>-<source-sha>\`. Archives use 7-Zip
+LZMA2 Ultra settings (`-mx=9 -ms=on`). It does not modify the development Python
+environments.
 
 Package installation uses the official PyPI, AMD ROCm, PyTorch CUDA, and NVIDIA
 indexes as applicable. It ignores machine pip configuration and does not read
