@@ -1,5 +1,9 @@
 # Scripts Layout
 
+On Windows, use `src\run_windows.vbs` (or `src\run_windows_cuda.vbs`) for the
+default hidden-CMD launch. The matching `.bat` files remain available for visible
+console diagnostics.
+
 This directory keeps runnable helper scripts grouped by purpose.
 
 | Directory | Purpose |
@@ -78,5 +82,25 @@ portable package root before running `apply-overlay-<variant>.bat`.
 
 The package workflow, current build scope, and verified release record are in
 the repository root `CONTEXT.md`.
+
+### Beta3 to beta4 Windows Capture update
+
+`scripts/tools/build_windows_capture_incremental.py` reuses the existing local
+beta3 package records and the installed test environments (`src/python3` and
+`src/python3_cuda`) to build only the WGC runtime and launcher updates:
+
+```powershell
+src\python3\python.exe scripts\tools\build_windows_capture_incremental.py
+```
+
+The update copies `wc-rocm==0.1.4` or `wc-cuda==0.1.4` into the matching
+portable package and replaces its official requirements and resolved dependency
+list. The shared `windows-capture==2.0.0` package is identical in both test
+environments and already matches the beta3 package. It emits three variant
+`.7z` updates in `dist\windows-portable\v3.0beta4\` using LZMA2 Ultra
+(`-mx=9 -ms=on`), with SHA256 manifests, apply wrappers, and rollback support.
+Copy the matching update files into the root of an extracted v3.0beta3 package,
+close Desktop2Stereo, then run `apply-wgc-update-<variant>.bat`. The tool does
+not rebuild or replace the complete beta3 archives.
 
 Keep root-level `scripts/` empty except for this README and category folders.

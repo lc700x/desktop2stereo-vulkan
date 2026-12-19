@@ -1,5 +1,14 @@
 # Desktop2Stereo Vulkan 项目日志
 
+## 2026-12-20 · v3.0beta4（基于 beta3 的本地增量更新）
+
+- Windows 启动默认改用 `Launch Desktop2Stereo.vbs` / `run_windows.vbs`，启动时隐藏 CMD；对应 `.bat` 入口保留用于控制台诊断，启动输出继续写入包内日志。
+- 便携包内的 Windows Capture 后端扩展与测试环境对齐：`wc-cuda==0.1.4`、`wc-rocm==0.1.4`；`windows-capture==2.0.0` 在 `python3` 与 `python3_cuda` 中一致。增量包同时更新随包 requirements 与解析清单。
+- 复用现有 beta3 三个完整包，仅生成每个变体的捕获运行库与启动器增量补丁；新补丁使用 7-Zip LZMA2 Ultra（`-mx=9 -ms=on`），附 SHA256、备份与回滚脚本。
+- 验收：默认 ZipDepth-Small 的 GUI Local Viewer 屏幕捕获输出了 SBS 首帧；本地 H.264 视频画面与时间戳连续推进；Moonlight 主机合成客户端完成 H.264 握手并接收约 61.7 MB 编码数据、1042 次帧提交。
+- 已知限制：本机另有 Sunshine 占用默认端口，D2S 使用备用端口 48089；真实头显端客户端连接仍需实机复核。测试视频的 D3D11VA 解码尝试回退到 FFmpeg，播放与帧输出继续正常。
+- 发布标签为 `v3.0beta4`，应用内 `VERSION` 仍为 `3.0beta`；本次仅本地更新，不上传 GitHub Release。
+
 ## 2026-11-29 · v3.0beta3（对比 2026-11-01 打包版本）
 
 - 本地 Viewer 新增缓冲式 HDR 3D 播放器、媒体浏览器、绝对进度/音量控制与音画同步；补齐 40/120 FPS 节奏策略、精确深度复用与端到端 cadence 观测，减少卡顿和撕裂。

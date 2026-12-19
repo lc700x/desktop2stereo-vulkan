@@ -23,7 +23,8 @@ src/python3/bin/python src/desktop2stereo/main.py --probe
 src/python3/bin/python src/tools/openxr_vulkan_smoke.py --frames 300
 ```
 
-Launch with `src/run_mac`, `src/run_linux.bash`, or `src/run_windows.bat`.
+Launch with `src/run_mac`, `src/run_linux.bash`, or `src/run_windows.vbs` on Windows.
+Use `src/run_windows.bat` and `src/run_windows_cuda.bat` when a visible console is needed for diagnostics.
 Build native bridges from their individual `native/*` directories with the
 documented CMake or Cargo toolchain.
 

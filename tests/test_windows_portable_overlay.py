@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "tools"))
 
+import build_windows_capture_incremental as capture_update
 import build_windows_portable as portable
 import build_windows_portable_overlay as overlay
 
@@ -42,6 +43,35 @@ def test_portable_stages_native_capture_build_inputs() -> None:
         "wc_rocm",
         "windows_capture_exclusion",
     }
+
+
+def test_all_windows_archives_use_maximum_7z_compression() -> None:
+    expected = ("-m0=LZMA2", "-mx=9", "-mmt=on", "-ms=on")
+
+    assert portable.ARCHIVE_COMPRESSION_ARGS == expected
+    assert overlay.ARCHIVE_COMPRESSION_ARGS == expected
+    assert capture_update.ARCHIVE_COMPRESSION_ARGS == expected
+
+
+def test_capture_runtime_requirements_match_test_environment_versions() -> None:
+    install = ROOT / "src" / "env_install"
+
+    assert capture_update.requirement_pin(install / "requirements.txt", "windows-capture") == "2.0.0"
+    assert capture_update.requirement_pin(install / "requirements-cuda.txt", "wc-cuda") == "0.1.4"
+    assert capture_update.requirement_pin(install / "requirements-rocm7.txt", "wc-rocm") == "0.1.4"
+
+
+def test_capture_update_scripts_clean_old_metadata_and_support_rollback() -> None:
+    apply_script = capture_update.update_apply_script()
+    rollback_script = capture_update.rollback_script()
+
+    assert "site-packages" in apply_script
+    assert "$obsoleteDirs" in apply_script
+    assert "Remove-Item -LiteralPath $cacheDir -Recurse -Force" in apply_script
+    assert "all-files.txt" in apply_script
+    assert "-Encoding UTF8" in apply_script
+    assert "absent-before.txt" in rollback_script
+    assert "-Encoding UTF8" in rollback_script
 
 
 def test_portable_app_source_ignores_untracked_diagnostics() -> None:

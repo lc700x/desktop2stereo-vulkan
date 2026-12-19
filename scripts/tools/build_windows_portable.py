@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 APP_SOURCE = ROOT / "src" / "desktop2stereo"
 SOURCE_ROOT = ROOT / "src"
 PYTHON_ARCHIVE_DEFAULT = Path.home() / "Downloads" / "python3.7z"
+ARCHIVE_COMPRESSION_ARGS = ("-m0=LZMA2", "-mx=9", "-mmt=on", "-ms=on")
 PYTHON_VERSION = (3, 12, 10)
 ROCM_VERSION = "10.1.0a20260822"
 BASE_MODEL_CACHE = "models--lc700x--Distill-Any-Depth-Base-hf"
@@ -752,9 +753,11 @@ def launcher_text(slug: str, profile: str) -> str:
         'set "APP_DIR=%SRC_ROOT%\\desktop2stereo"',
         'set "PYTHON_ROOT=%SRC_ROOT%\\python3"',
         'set "PYTHON_EXE=%PYTHON_ROOT%\\python.exe"',
+        'set "LOG_DIR=%APP_DIR%\\logs"',
+        'if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"',
         'if not exist "%PYTHON_EXE%" (',
         '    echo Bundled Python was not found: "%PYTHON_EXE%"',
-        "    pause",
+        '    if not defined D2S_LAUNCH_HIDDEN pause',
         "    exit /b 1",
         ")",
         "for %%V in (PYTHONPATH PYTHONHOME PYTHONUSERBASE VIRTUAL_ENV CONDA_PREFIX PIP_TARGET PIP_PREFIX PIP_USER PIP_CONFIG_FILE CC CXX HIP_PATH HIP_CLANG_PATH ROCM_PATH ROCM_HOME CUDA_PATH CUDA_HOME INCLUDE LIB LIBPATH VCINSTALLDIR VCToolsInstallDir WindowsSdkDir WindowsSDKVersion TRITON_CACHE_DIR TORCHINDUCTOR_CACHE_DIR) do set \"%%V=\"",
@@ -772,6 +775,8 @@ def launcher_text(slug: str, profile: str) -> str:
         'set "TRITON_CACHE_DIR=%D2S_PORTABLE_CACHE%\\triton"',
         'set "TORCHINDUCTOR_CACHE_DIR=%D2S_PORTABLE_CACHE%\\inductor"',
         'if not exist "%D2S_PORTABLE_CACHE%" mkdir "%D2S_PORTABLE_CACHE%"',
+        'if exist "%LOG_DIR%\\launcher_stdout.log" del /f /q "%LOG_DIR%\\launcher_stdout.log" >nul 2>nul',
+        'if exist "%LOG_DIR%\\launcher_stderr.log" del /f /q "%LOG_DIR%\\launcher_stderr.log" >nul 2>nul',
     ]
     path_entries = [
         "%PYTHON_ROOT%",
@@ -811,12 +816,30 @@ def launcher_text(slug: str, profile: str) -> str:
             'cd /d "%APP_DIR%"',
             'if errorlevel 1 exit /b 1',
             'echo Starting Desktop2Stereo portable (' + slug + ')',
-            '"%PYTHON_EXE%" "%APP_DIR%\\main.py" %*',
+            '"%PYTHON_EXE%" "%APP_DIR%\\main.py" %* 1>"%LOG_DIR%\\launcher_stdout.log" 2>"%LOG_DIR%\\launcher_stderr.log"',
             "exit /b %errorlevel%",
             "",
         ]
     )
     return "\r\n".join(lines)
+
+
+def launcher_vbs_text() -> str:
+    return r'''Option Explicit
+Dim shell, fso, root, launcher, exitCode
+Set shell = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+root = fso.GetParentFolderName(WScript.ScriptFullName)
+launcher = fso.BuildPath(root, "Launch Desktop2Stereo.bat")
+shell.CurrentDirectory = root
+shell.Environment("PROCESS")("D2S_LAUNCH_HIDDEN") = "1"
+exitCode = shell.Run(Chr(34) & launcher & Chr(34), 0, True)
+If exitCode <> 0 Then
+    MsgBox "Desktop2Stereo could not start. Check src\desktop2stereo\logs\launcher_stderr.log.", _
+        vbExclamation, "Desktop2Stereo startup"
+End If
+WScript.Quit exitCode
+'''.replace("\n", "\r\n")
 
 
 def readme_text(slug: str, variant: dict[str, Any], model: dict[str, Any], vc_files: list[str]) -> tuple[str, str]:
@@ -833,7 +856,8 @@ Default depth model: Distill-Any-Depth-Base, offline snapshot {model["revision"]
 Default depth resolution: 518
 Default anti-aliasing: 2
 {arch}
-Run Launch Desktop2Stereo.bat. The package does not install Python or GPU software on Windows.
+Run Launch Desktop2Stereo.vbs for a hidden startup. Launch Desktop2Stereo.bat remains available for console diagnostics.
+The package does not install Python or GPU software on Windows.
 The graphics driver is supplied by the target computer. OpenXR also requires a compatible
 headset runtime such as Virtual Desktop VDXR, SteamVR, or Meta Quest Link.
 
@@ -858,7 +882,8 @@ Python：内置 Python 3.12.10 x64，位于 src/python3
 默认深度分辨率：518
 默认抗锯齿：2
 {arch}
-双击 Launch Desktop2Stereo.bat 启动。本包不会向 Windows 安装 Python 或 GPU 软件。
+双击 Launch Desktop2Stereo.vbs 启动，默认不显示 CMD 窗口；需要控制台排障时可运行 Launch Desktop2Stereo.bat。
+本包不会向 Windows 安装 Python 或 GPU 软件。
 显卡驱动由目标电脑提供。OpenXR 还需要兼容的头显运行时，例如 Virtual Desktop VDXR、
 SteamVR 或 Meta Quest Link。
 
@@ -1369,6 +1394,7 @@ def build_variant(
         encoding="utf-8",
     )
     (stage / "Launch Desktop2Stereo.bat").write_text(launcher_text(slug, variant["profile"]), encoding="utf-8")
+    (stage / "Launch Desktop2Stereo.vbs").write_text(launcher_vbs_text(), encoding="utf-8")
 
     archive.parent.mkdir(parents=True, exist_ok=True)
     run(
@@ -1378,10 +1404,7 @@ def build_variant(
             "-t7z",
             str(archive),
             ".",
-            "-m0=LZMA2",
-            "-mx=1",
-            "-mmt=on",
-            "-ms=off",
+            *ARCHIVE_COMPRESSION_ARGS,
         ],
         cwd=stage,
         log_path=log_root / "archive.log",
