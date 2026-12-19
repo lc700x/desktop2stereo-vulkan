@@ -1,0 +1,40 @@
+#version 450
+// One workgroup per component block; buffers and push ABI documented in jpeg_tables.py.
+layout(local_size_x=64,local_size_y=1,local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer Input { uint pixels[]; };
+layout(set=0,binding=1,std430) readonly buffer Quant { uint quant[]; };
+layout(set=0,binding=2,std430) writeonly buffer Output { int coeff[]; };
+layout(push_constant) uniform Params { uint width; uint height; uint input_stride_words; uint input_format; } p;
+shared float samples[64];
+shared float horizontal[64];
+const float PI=3.14159265358979323846;
+void main() {
+    uint i=gl_LocalInvocationID.x, x=i%8, y=i/8, c=gl_WorkGroupID.z;
+    uint px=min(gl_WorkGroupID.x*8+x,p.width-1), py=min(gl_WorkGroupID.y*8+y,p.height-1);
+    uint pos=py*p.input_stride_words;
+    vec3 rgb;
+    if(p.input_format==0) {
+        uint v=pixels[pos+px]; rgb=vec3(v&255u,(v>>8)&255u,(v>>16)&255u);
+    } else {
+        pos+=px*(p.input_format==1 ? 3u : 4u);
+        rgb=vec3(uintBitsToFloat(pixels[pos]),uintBitsToFloat(pixels[pos+1]),uintBitsToFloat(pixels[pos+2]));
+        if(p.input_format==2) rgb*=255.0;
+    }
+    // Nonfinite imported pixels have a deterministic black fallback.
+    if(any(isnan(rgb)) || any(isinf(rgb))) rgb=vec3(0.0);
+    rgb=clamp(rgb,vec3(0.0),vec3(255.0));
+    samples[i]=c==0 ? dot(rgb,vec3(0.299,0.587,0.114))-128.0 :
+               (c==1 ? dot(rgb,vec3(-0.168736,-0.331264,0.5)) : dot(rgb,vec3(0.5,-0.418688,-0.081312)));
+    barrier();
+    float value=0.0;
+    for(uint j=0;j<8;j++) value+=samples[y*8+j]*cos((float(j)+0.5)*float(x)*PI/8.0);
+    horizontal[i]=value;
+    barrier();
+    value=0.0;
+    for(uint j=0;j<8;j++) value+=horizontal[j*8+x]*cos((float(j)+0.5)*float(y)*PI/8.0);
+    value*=0.25*(x==0 ? 0.7071067811865476 : 1.0)*(y==0 ? 0.7071067811865476 : 1.0);
+    uint mcu=gl_WorkGroupID.y*((p.width+7)/8)+gl_WorkGroupID.x;
+    // Baseline limits: DC category <=11, AC category <=10.
+    int q=int(round(value/float(quant[(c==0 ? 0u : 64u)+i])));
+    coeff[mcu*192+c*64+i]=clamp(q,i==0 ? -2047 : -1023,i==0 ? 2047 : 1023);
+}

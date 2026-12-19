@@ -1,0 +1,23 @@
+#version 450
+layout(local_size_x=64,local_size_y=1,local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer Header { uint header[]; };
+layout(set=0,binding=1,std430) readonly buffer Scratch { uint scratch[]; };
+layout(set=0,binding=2,std430) readonly buffer Offsets { uint offsets[]; };
+layout(set=0,binding=3,std430) readonly buffer Result { uint total_bytes; uint status; };
+layout(set=0,binding=4,std430) writeonly buffer Output { uint output_words[]; };
+layout(push_constant) uniform Params { uint mcu_count; uint header_bytes; uint output_capacity_bytes; } p;
+uint getByte(uint pos) {
+    if(pos>=total_bytes) return 0;
+    if(pos<p.header_bytes) return header[pos]&255u;
+    if(pos>=total_bytes-2) return pos==total_bytes-2 ? 255u : 217u;
+    uint lo=0, hi=p.mcu_count;
+    while(lo+1<hi) { uint mid=lo+(hi-lo)/2; if(offsets[mid]<=pos) lo=mid; else hi=mid; }
+    uint at=pos-offsets[lo];
+    return (scratch[lo*512+at/4]>>((at%4)*8))&255u;
+}
+void main() {
+    uint w=gl_GlobalInvocationID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x*64;
+    if(status!=0 || w>=(total_bytes+3)/4) return;
+    uint pos=w*4;
+    output_words[w]=getByte(pos)|(getByte(pos+1)<<8)|(getByte(pos+2)<<16)|(getByte(pos+3)<<24);
+}

@@ -313,6 +313,175 @@
       "push_constants_size": 76,
       "precision": "fp32",
       "reference_only": true
+    },
+    {
+      "name": "d2s_jpeg_coeff",
+      "source": "d2s_jpeg_coeff.comp",
+      "spirv": "d2s_jpeg_coeff.spv",
+      "stage": "compute",
+      "entry": "main",
+      "workgroup": [
+        64,
+        1,
+        1
+      ],
+      "descriptor_bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "kind": "storage_buffer",
+          "access": "read_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "kind": "storage_buffer",
+          "access": "read_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "kind": "storage_buffer",
+          "access": "write_only",
+          "format": null
+        }
+      ],
+      "push_constants_size": 16,
+      "precision": "fp32"
+    },
+    {
+      "name": "d2s_jpeg_entropy",
+      "source": "d2s_jpeg_entropy.comp",
+      "spirv": "d2s_jpeg_entropy.spv",
+      "stage": "compute",
+      "entry": "main",
+      "workgroup": [
+        64,
+        1,
+        1
+      ],
+      "descriptor_bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "kind": "storage_buffer",
+          "access": "read_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "kind": "storage_buffer",
+          "access": "read_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "kind": "storage_buffer",
+          "access": "write_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 3,
+          "kind": "storage_buffer",
+          "access": "write_only",
+          "format": null
+        }
+      ],
+      "push_constants_size": 4,
+      "precision": "fp32"
+    },
+    {
+      "name": "d2s_jpeg_offsets",
+      "source": "d2s_jpeg_offsets.comp",
+      "spirv": "d2s_jpeg_offsets.spv",
+      "stage": "compute",
+      "entry": "main",
+      "workgroup": [
+        1,
+        1,
+        1
+      ],
+      "descriptor_bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "kind": "storage_buffer",
+          "access": "read_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "kind": "storage_buffer",
+          "access": "write_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "kind": "storage_buffer",
+          "access": "write_only",
+          "format": null
+        }
+      ],
+      "push_constants_size": 12,
+      "precision": "fp32"
+    },
+    {
+      "name": "d2s_jpeg_assemble",
+      "source": "d2s_jpeg_assemble.comp",
+      "spirv": "d2s_jpeg_assemble.spv",
+      "stage": "compute",
+      "entry": "main",
+      "workgroup": [
+        64,
+        1,
+        1
+      ],
+      "descriptor_bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "kind": "storage_buffer",
+          "access": "read_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "kind": "storage_buffer",
+          "access": "read_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "kind": "storage_buffer",
+          "access": "read_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 3,
+          "kind": "storage_buffer",
+          "access": "read_only",
+          "format": null
+        },
+        {
+          "set": 0,
+          "binding": 4,
+          "kind": "storage_buffer",
+          "access": "write_only",
+          "format": null
+        }
+      ],
+      "push_constants_size": 12,
+      "precision": "fp32"
     }
   ]
 }

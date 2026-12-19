@@ -1,0 +1,20 @@
+#version 450
+layout(local_size_x=1,local_size_y=1,local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer Lengths { uint lengths[]; };
+layout(set=0,binding=1,std430) writeonly buffer Offsets { uint offsets[]; };
+layout(set=0,binding=2,std430) writeonly buffer Result { uint total_bytes; uint status; };
+layout(push_constant) uniform Params { uint mcu_count; uint header_bytes; uint output_capacity_bytes; } p;
+void main() {
+    uint pos=p.header_bytes, error=0;
+    for(uint i=0;i<p.mcu_count;i++) {
+        offsets[i]=pos;
+        uint n=lengths[i];
+        if(n==0 || n>2048) error=2;
+        if(pos>0xffffffffu-n) error=2;
+        pos+=n;
+    }
+    offsets[p.mcu_count]=pos;
+    if(pos>0xfffffffdu) error=2;
+    total_bytes=pos+2;
+    status=error!=0 ? error : (pos+2>p.output_capacity_bytes ? 1u : 0u);
+}

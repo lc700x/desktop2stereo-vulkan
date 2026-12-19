@@ -1,0 +1,49 @@
+#version 450
+layout(local_size_x=64,local_size_y=1,local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer Coefficients { int coeff[]; };
+layout(set=0,binding=1,std430) readonly buffer Huffman { uint huff[]; };
+layout(set=0,binding=2,std430) writeonly buffer Scratch { uint scratch[]; };
+layout(set=0,binding=3,std430) writeonly buffer Lengths { uint lengths[]; };
+layout(push_constant) uniform Params { uint mcu_count; } p;
+const uint zig[64]=uint[64](0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,
+ 12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,35,42,49,56,
+ 57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63);
+uint base, count, word, bit_value, bit_count;
+void byteOut(uint v) {
+    word|=(v&255u)<<((count%4)*8);
+    count++;
+    if(count%4==0) { scratch[base+count/4-1]=word; word=0; }
+}
+void bits(uint value,uint n) {
+    // Bit-at-a-time keeps all shifts in 0..31 on baseline Vulkan devices.
+    for(uint j=n;j>0;j--) {
+        bit_value=(bit_value<<1)|((value>>(j-1))&1u); bit_count++;
+        if(bit_count==8) {
+            byteOut(bit_value); if(bit_value==255) byteOut(0);
+            bit_value=0; bit_count=0;
+        }
+    }
+}
+uint category(int v) { uint a=uint(abs(v)); return a==0 ? 0u : uint(findMSB(a)+1); }
+void symbol(uint table,uint s) { uint h=huff[table*256+s]; bits(h&65535u,h>>16); }
+void amplitude(int v,uint n) { if(n>0) bits(uint(v<0 ? v-1 : v)&((1u<<n)-1u),n); }
+void main() {
+    uint mcu=gl_GlobalInvocationID.x; if(mcu>=p.mcu_count) return;
+    base=mcu*512; count=0; word=0; bit_value=0; bit_count=0;
+    for(uint c=0;c<3;c++) {
+        uint off=mcu*192+c*64, dc=c==0 ? 0u : 2u, ac=dc+1;
+        int v=coeff[off]; uint n=category(v); symbol(dc,n); amplitude(v,n);
+        uint run=0;
+        for(uint k=1;k<64;k++) {
+            v=coeff[off+zig[k]];
+            if(v==0) { run++; continue; }
+            while(run>=16) { symbol(ac,240); run-=16; }
+            n=category(v); symbol(ac,run*16+n); amplitude(v,n); run=0;
+        }
+        if(run>0) symbol(ac,0);
+    }
+    if(bit_count>0) bits((1u<<(8-bit_count))-1u,8-bit_count);
+    if(mcu+1<p.mcu_count) { byteOut(255); byteOut(208+(mcu%8)); }
+    if(count%4!=0) scratch[base+count/4]=word;
+    lengths[mcu]=count;
+}

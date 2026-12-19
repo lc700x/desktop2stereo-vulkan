@@ -1073,11 +1073,6 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             os.environ["D2S_METAL_SHADER_WARP"] = "0"
             if not media_capture:
                 os.environ["D2S_VIEWER_HOST_FRAME"] = "0"
-    if context.capture_config.gpu_required and configured_run_mode == "MJPEG Streamer":
-        raise RuntimeError(
-            "MJPEG streaming is unavailable on this GPU-only runtime because "
-            "the bundled JPEG encoder runs on the CPU"
-        )
     nvfruc_calibration = None
     if context.nvfruc_frame_generation:
         nvfruc_probe = probe_nvfruc()

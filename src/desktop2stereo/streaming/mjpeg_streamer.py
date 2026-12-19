@@ -1,12 +1,14 @@
+import os
 import threading
 import time
-import os
-from typing import Any, Optional, Tuple
-import numpy as np
-import cv2
 from socketserver import ThreadingMixIn
-from wsgiref.simple_server import make_server, WSGIServer
+from typing import Any
+from wsgiref.simple_server import WSGIServer, make_server
+
+import cv2
+import numpy as np
 from utils.network import get_local_ip
+
 from streaming.encoder_profile import EncoderProfile
 
 # Path to favicon file
@@ -17,6 +19,7 @@ ICON_PATH = "icon2.ico"
 class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
     allow_reuse_address = True
     block_on_close = False
+    daemon_threads = True
     max_connections = 10  # Limit concurrent clients to prevent overload
 
     def __init__(self, *args, **kwargs):
@@ -32,6 +35,14 @@ class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
             self.active_connections += 1
         try:
             super().process_request(request, client_address)
+        except OSError:
+            with self.connection_lock:
+                self.active_connections -= 1
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
         finally:
             with self.connection_lock:
                 self.active_connections -= 1
@@ -47,7 +58,8 @@ class MJPEGStreamer:
         profile: EncoderProfile | None = None,
         display_mode: str = "Half-SBS",
         fit_mode: str = "contain",
-        input_size: Tuple[int, int] | None = None,
+        input_size: tuple[int, int] | None = None,
+        gpu_required: bool = False,
     ):
         """
         Initialize the MJPEG streamer with configuration parameters.
@@ -55,6 +67,14 @@ class MJPEGStreamer:
         canonical transport contract.
         """
         self.profile = profile or EncoderProfile(codec="mjpeg", quality=quality, target_fps=fps)
+        self.gpu_required = bool(gpu_required)
+        self.encoder_error: Exception | None = None
+        self._gpu_encoder = None
+        self._encoded_condition = threading.Condition()
+        self._encoded_sequence = 0
+        self._stats_since = time.perf_counter()
+        self._stats_frames = 0
+        self._stats_bytes = 0
         if self.profile.codec != "mjpeg":
             raise ValueError(f"MJPEGStreamer requires an mjpeg profile, got {self.profile.codec}")
         # MJPEG stream boundary marker
@@ -64,10 +84,10 @@ class MJPEGStreamer:
         self.fps = self.requested_fps  # actual fps (updated after probe)
         self.delay = 1.0 / max(1, self.fps)
 
-        self.raw_frame: Optional[np.ndarray] = None       # Latest frame (numpy RGB)
+        self.raw_frame: np.ndarray | None = None       # Latest frame (numpy RGB)
         self.cuda_frame: Any = None                       # Latest frame (CUDA tensor)
         self.cuda_event: Any = None                       # CUDA event for sync
-        self.encoded_frame: Optional[bytes] = None        # Latest JPEG
+        self.encoded_frame: bytes | None = None        # Latest JPEG
         self.lock = threading.Lock()
 
         self.shutdown = threading.Event()
@@ -76,9 +96,9 @@ class MJPEGStreamer:
         self._started = False
 
         # Stream dimensions
-        self.sbs_width: Optional[int] = None
-        self.sbs_height: Optional[int] = None
-        self.index_bytes: Optional[bytes] = None
+        self.sbs_width: int | None = None
+        self.sbs_height: int | None = None
+        self.index_bytes: bytes | None = None
 
         # Aspect ratio config (from local viewer)
         self.display_mode = str(display_mode or "Half-SBS").strip()
@@ -205,15 +225,21 @@ class MJPEGStreamer:
 
     def stop(self):
         self.shutdown.set()
+        self.new_raw_event.set()
+        with self._encoded_condition:
+            self._encoded_condition.notify_all()
         try:
             if self._started:
                 self.server.shutdown()
             self.server.server_close()
         except Exception:
             pass
-        self.new_raw_event.set()
+        if self.encoder_thread.is_alive():
+            self.encoder_thread.join(timeout=15)
+            if self.encoder_thread.is_alive():
+                raise RuntimeError("MJPEG encoder did not stop within 15 seconds")
 
-    def _transport_frame_size(self, frame_np: np.ndarray) -> Tuple[int, int]:
+    def _transport_frame_size(self, frame_np: np.ndarray) -> tuple[int, int]:
         h, w = frame_np.shape[:2]
         if self.profile.resize_size is not None:
             return self.profile.resize_size
@@ -232,6 +258,9 @@ class MJPEGStreamer:
         """
         Set the current CPU frame to be streamed.
         """
+        if self.gpu_required:
+            raise RuntimeError("GPU MJPEG cannot accept host image input")
+        self._check_encoder()
         with self.lock:
             w, h = self._transport_frame_size(frame_np)
             if (self.sbs_width, self.sbs_height) != (w, h):
@@ -252,7 +281,7 @@ class MJPEGStreamer:
             self.new_raw_event.set()
 
     @staticmethod
-    def _hw_of(tensor: Any) -> Tuple[int, int]:
+    def _hw_of(tensor: Any) -> tuple[int, int]:
         """Return (h, w) for a CUDA/CPU tensor in CHW or HWC layout."""
         if tensor.ndim == 4:
             if int(tensor.shape[-1]) in (1, 3, 4):
@@ -270,6 +299,7 @@ class MJPEGStreamer:
         cuda_tensor: torch.Tensor on CUDA, shape [H,W,3] or [1,3,H,W] or [3,H,W] (uint8 or float32 0..1)
         cuda_event: optional torch.cuda.Event to wait for before processing
         """
+        self._check_encoder()
         with self.lock:
             # Determine source size from tensor
             h, w = self._hw_of(cuda_tensor)
@@ -306,12 +336,9 @@ class MJPEGStreamer:
     def _encoder_loop(self):
         """
         Encoder loop: process CUDA frames (zerocopy aspect+resize) or CPU frames.
-        JPEG encoding stays on CPU (cv2.imencode).
+        CUDA/HIP frames remain on GPU through JPEG bitstream assembly.
         """
         import torch
-
-        # Pre-allocate pinned host buffer for CUDA->CPU download
-        host_buffer: Optional[np.ndarray] = None
 
         while not self.shutdown.is_set():
             if not self.new_raw_event.wait(timeout=0.02):
@@ -347,6 +374,7 @@ class MJPEGStreamer:
                     effective_fit = "stretch"
 
                 if cuda_frame is not None:
+                    torch.cuda.set_device(cuda_frame.device)
                     # A CUDA tensor implies CUDA is available; GPU letterboxing
                     # is mandatory here (never route to the CPU aspect path).
                     # Wait for producer event if provided
@@ -365,23 +393,11 @@ class MJPEGStreamer:
                         input_size=self.input_size,
                     )
 
-                    # Download to pinned host buffer (single copy, no CPU resize)
-                    if host_buffer is None or host_buffer.shape != (processed.shape[0], processed.shape[1], 3):
-                        host_buffer = np.empty(
-                            (processed.shape[0], processed.shape[1], 3),
-                            dtype=np.uint8,
-                        )
-                    torch.cuda.current_stream(processed.device).synchronize()
-                    np.copyto(host_buffer, processed.cpu().numpy(), casting="unsafe")
+                    if self._gpu_encoder is None:
+                        from streaming.vulkan_jpeg_encoder import VulkanJpegEncoder
 
-                    # JPEG encode on CPU (contiguous, correct size)
-                    # OpenCV expects BGR, but host_buffer is RGB from GPU path
-                    host_buffer_bgr = host_buffer[..., ::-1]
-                    success, buf = cv2.imencode(".jpg", host_buffer_bgr, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
-                    if success:
-                        with self.lock:
-                            self.encoded_frame = buf.tobytes()
-                            self.new_encoded_event.set()
+                        self._gpu_encoder = VulkanJpegEncoder(device=processed.device, quality=self.quality)
+                    self._publish_encoded(self._gpu_encoder.encode(processed))
 
                 elif raw_frame is not None:
                     # CPU fallback path
@@ -398,21 +414,55 @@ class MJPEGStreamer:
                     processed_bgr = processed[..., ::-1]
                     success, buf = cv2.imencode(".jpg", processed_bgr, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
                     if success:
-                        with self.lock:
-                            self.encoded_frame = buf.tobytes()
-                            self.new_encoded_event.set()
+                        self._publish_encoded(buf.tobytes())
 
             except Exception as e:
+                self.encoder_error = e
                 print(f"[MJPEGStreamer] encoder error: {type(e).__name__}: {e}", flush=True)
+                self.shutdown.set()
+                with self._encoded_condition:
+                    self._encoded_condition.notify_all()
+        if self._gpu_encoder is not None:
+            self._gpu_encoder.close()
+            self._gpu_encoder = None
+
+    def _check_encoder(self) -> None:
+        if self.encoder_error is not None:
+            raise RuntimeError(f"MJPEG encoder failed: {self.encoder_error}") from self.encoder_error
+
+    def _publish_encoded(self, payload: bytes) -> None:
+        self._stats_frames += 1
+        self._stats_bytes += len(payload)
+        now = time.perf_counter()
+        elapsed = now - self._stats_since
+        if elapsed >= 5:
+            backend = "vulkan-gpu-jpeg" if self._gpu_encoder is not None else "cpu-jpeg"
+            print(
+                f"[MJPEGStreamer] backend={backend} size={self.sbs_width}x{self.sbs_height} "
+                f"encoded_fps={self._stats_frames / elapsed:.2f} "
+                f"bitrate_mbps={self._stats_bytes * 8 / elapsed / 1e6:.2f}", flush=True,
+            )
+            self._stats_since = now
+            self._stats_frames = self._stats_bytes = 0
+        with self._encoded_condition:
+            self.encoded_frame = payload
+            self._encoded_sequence += 1
+            self.new_encoded_event.set()
+            self._encoded_condition.notify_all()
 
     def _generate(self):
         next_frame_time = time.perf_counter()
+        sequence = 0
         while not self.shutdown.is_set():
-            if not self.new_encoded_event.wait(timeout=0.02):
-                continue
-            self.new_encoded_event.clear()
-
-            with self.lock:
+            with self._encoded_condition:
+                self._encoded_condition.wait_for(
+                    lambda previous=sequence: self._encoded_sequence != previous or self.shutdown.is_set(), timeout=0.5
+                )
+                if self.shutdown.is_set():
+                    break
+                if self._encoded_sequence == sequence:
+                    continue
+                sequence = self._encoded_sequence
                 f = self.encoded_frame
                 if not f:
                     continue
@@ -446,6 +496,8 @@ class MJPEGStreamer:
         return np.ascontiguousarray(frame)
 
     def encode_jpeg(self, arr: np.ndarray) -> bytes:
+        if self.gpu_required:
+            raise RuntimeError("GPU MJPEG cannot encode host image input")
         if arr is None:
             return b""
         frame_for_jpeg = self._prepare_frame_for_jpeg(arr)

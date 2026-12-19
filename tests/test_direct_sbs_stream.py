@@ -1796,9 +1796,16 @@ def test_gpu_required_stream_rejects_host_rgb_encoder_input():
         output.submit_frame(np.zeros((8, 16, 3), dtype=np.uint8))
 
 
-def test_gpu_required_mjpeg_is_rejected_without_a_gpu_jpeg_encoder():
-    with pytest.raises(RuntimeError, match="CPU JPEG encoding"):
-        MjpegDirectSbsOutput(port=1122, fps=60, quality=90, gpu_required=True)
+def test_gpu_required_mjpeg_rejects_cpu_images():
+    output = MjpegDirectSbsOutput(port=0, fps=60, quality=90, gpu_required=True)
+    try:
+        assert output.streamer.gpu_required
+        with pytest.raises(RuntimeError, match="host image"):
+            output.submit_frame(np.zeros((8, 16, 3), dtype=np.uint8))
+        with pytest.raises(RuntimeError, match="CUDA/HIP"):
+            output.submit_cuda_frame(np.zeros((8, 16, 3), dtype=np.uint8))
+    finally:
+        output.close()
 
 
 @pytest.mark.parametrize("display_mode", ["Half-SBS", "Full-SBS", "Half-TAB", "Full-TAB"])
