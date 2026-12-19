@@ -1667,7 +1667,17 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                     f"encoder={video_backend} ({backend_decision.reason})",
                     flush=True,
                 )
-                network_output = FfmpegDirectSbsOutput(**output_kwargs)
+                if (
+                    OS_NAME == "Darwin"
+                    and configured_run_mode == "RTMP Streamer"
+                ):
+                    from streaming.videotoolbox_output import (
+                        VideoToolboxDirectSbsOutput,
+                    )
+
+                    network_output = VideoToolboxDirectSbsOutput(**output_kwargs)
+                else:
+                    network_output = FfmpegDirectSbsOutput(**output_kwargs)
                 if video_backend == "auto":
                     network_output.close()
                     if has_intel_gpu:

@@ -767,6 +767,25 @@ class DirectSbsOutputConsumer:
                     debug_info = getattr(runtime_result, "debug_info", None)
                     if isinstance(debug_info, dict):
                         debug_info["stream_queue_latency_ms"] = queue_latency_ms
+                prepare_calibration = getattr(
+                    self.output, "prepare_calibration_source", None
+                )
+                if callable(prepare_calibration) and prepare_calibration(runtime_result, **target_kwargs):
+                    native_stream_frame = getattr(runtime_result, "native_stream_frame", None)
+                    if native_stream_frame is not None:
+                        native_stream_frame.release()
+                    self._fps_submitted_frames += 1
+                    self.source_stat_inc("runtime_output_frames")
+                    self.source_stat_inc("network_stream_frames")
+                    self._report_fps_if_due()
+                    continue
+                should_submit = getattr(self.output, "should_submit_frame", None)
+                if callable(should_submit) and not should_submit(self._clock()):
+                    native_stream_frame = getattr(runtime_result, "native_stream_frame", None)
+                    if native_stream_frame is not None:
+                        native_stream_frame.release()
+                    self._report_fps_if_due()
+                    continue
                 submit_runtime_result = getattr(
                     self.output, "submit_runtime_result", None
                 )
@@ -790,23 +809,6 @@ class DirectSbsOutputConsumer:
                     self._report_fps_if_due()
                     continue
                 native_stream_frame = getattr(runtime_result, "native_stream_frame", None)
-                prepare_calibration = getattr(
-                    self.output, "prepare_calibration_source", None
-                )
-                if callable(prepare_calibration) and prepare_calibration(runtime_result, **target_kwargs):
-                    if native_stream_frame is not None:
-                        native_stream_frame.release()
-                    self._fps_submitted_frames += 1
-                    self.source_stat_inc("runtime_output_frames")
-                    self.source_stat_inc("network_stream_frames")
-                    self._report_fps_if_due()
-                    continue
-                should_submit = getattr(self.output, "should_submit_frame", None)
-                if callable(should_submit) and not should_submit(self._clock()):
-                    if native_stream_frame is not None:
-                        native_stream_frame.release()
-                    self._report_fps_if_due()
-                    continue
                 if native_stream_frame is not None:
                     if self.gpu_required and not callable(submit_runtime_result):
                         raise RuntimeError(
