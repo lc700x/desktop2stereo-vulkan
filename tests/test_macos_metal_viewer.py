@@ -390,6 +390,10 @@ def test_metal_media_controls_dispatch_and_drag_through_shared_actions(monkeypat
     expected_seek = 100.0 * metal_viewer.media_bar_value_fraction(
         0.5, action="seek"
     )
+    assert actions == [("pause", None)]
+    assert viewer._media_state["position"] == pytest.approx(expected_seek)
+    viewer._media_drag_last_sent_at = 0.0
+    viewer._update_media_drag(0.5, commit=True)
     assert actions == [("pause", None), ("seek", expected_seek)]
 
 

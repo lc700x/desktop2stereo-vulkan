@@ -1042,7 +1042,7 @@ class MetalLocalViewer:
         elif hit == "mute" and media_control_enabled("mute", self._media_state):
             self._media_action("mute", not bool(self._media_state.get("muted", False)))
 
-    def _update_media_drag(self, u: float) -> None:
+    def _update_media_drag(self, u: float, *, commit: bool = False) -> None:
         now = time.monotonic()
         if now - self._media_drag_last_sent_at < 0.05:
             return
@@ -1056,7 +1056,8 @@ class MetalLocalViewer:
                 return
             value = fraction * duration
             self._media_state = {**self._media_state, "position": value}
-            self._media_action("seek", value)
+            if commit:
+                self._media_action("seek", value)
         elif action == "volume":
             if not media_control_enabled("volume", self._media_state):
                 return
@@ -1229,7 +1230,9 @@ class MetalLocalViewer:
             self._media_browser_scroll_drag = False
             if self._media_drag_action is not None and self._media_bar_hit_uv is not None:
                 self._media_drag_last_sent_at = 0.0
-                self._update_media_drag(self._media_bar_hit_uv[0])
+                self._update_media_drag(
+                    self._media_bar_hit_uv[0], commit=self._media_drag_action == "seek"
+                )
             self._media_drag_action = None
             self._media_drag_eye = None
             self._sync_media_passthrough()
@@ -1259,8 +1262,15 @@ class MetalLocalViewer:
                 self._media_last_activity = time.monotonic()
                 self._media_overlay_key = None
                 return
-            self._dispatch_media_bar_hit(value)
-            if value and value.startswith(("seek:", "volume:")):
+            if value and value.startswith("seek:"):
+                self._media_drag_action = "seek"
+                self._media_drag_eye = hit[1]
+                self._media_drag_last_sent_at = 0.0
+                self._media_bar_hit_uv = (hit[2], hit[3])
+                self._update_media_drag(hit[2])
+            else:
+                self._dispatch_media_bar_hit(value)
+            if value and value.startswith("volume:"):
                 self._media_drag_action = value.split(":", 1)[0]
                 self._media_drag_eye = hit[1]
                 self._media_drag_last_sent_at = 0.0

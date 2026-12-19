@@ -1834,7 +1834,7 @@ class VulkanLocalViewer:
         elif hit == "browser_close":
             self._media_action("browse_close")
 
-    def _update_media_drag(self, u: float) -> None:
+    def _update_media_drag(self, u: float, *, commit: bool = False) -> None:
         now = time.monotonic()
         if now - self._media_drag_last_sent_at < 0.05:
             return
@@ -1848,7 +1848,8 @@ class VulkanLocalViewer:
                 return
             position = fraction * duration
             self._media_state = {**self._media_state, "position": position}
-            self._media_action("seek", position)
+            if commit:
+                self._media_action("seek", position)
         elif action == "volume":
             if not media_control_enabled("volume", self._media_state):
                 return
@@ -1934,11 +1935,15 @@ class VulkanLocalViewer:
                     self._map_pointer_move(u, v)
                 return
             p_left, p_top, p_right, p_bottom = panel
-            # Overlay panels are laid out inside each eye of the local display.
-            # Hit testing must use the physical cursor position; packed SBS/TAB
-            # coordinates are only for mapping input back to the capture source.
-            hit_u = (x - p_left) / max(1, p_right - p_left)
-            hit_v = (y - p_top) / max(1, p_bottom - p_top)
+            # The visible pointer uses the shared packed-frame coordinates,
+            # projected into each eye. Hit-test that same projected position.
+            if self.config.pointer_mapping_enabled and is_media_capture_mode(getattr(self.config, "capture_mode", "")):
+                pointer_x = left + u * (right - left)
+                pointer_y = top + v * (bottom - top)
+            else:
+                pointer_x, pointer_y = x, y
+            hit_u = (pointer_x - p_left) / max(1, p_right - p_left)
+            hit_v = (pointer_y - p_top) / max(1, p_bottom - p_top)
             self._media_hit_uv = (hit_u, hit_v)
             hit = self._media_hit(hit_u, hit_v)
             if (
@@ -1974,7 +1979,7 @@ class VulkanLocalViewer:
             self._media_browser_scroll_drag = False
             if self._media_drag_action is not None and self._media_hit_uv is not None:
                 self._media_drag_last_sent_at = 0.0
-                self._update_media_drag(self._media_hit_uv[0])
+                self._update_media_drag(self._media_hit_uv[0], commit=self._media_drag_action == "seek")
             self._media_drag_action = None
             return
         if action != self.glfw.PRESS or button not in {left_button, right_button}:
@@ -1996,8 +2001,13 @@ class VulkanLocalViewer:
             if hit.startswith("browser_scroll:"):
                 self._media_browser_scroll_drag = True
             now = time.monotonic()
-            self._dispatch_media_hit(hit)
-            if hit.startswith(("seek:", "volume:")):
+            if hit.startswith("seek:"):
+                self._media_drag_action = "seek"
+                self._media_drag_last_sent_at = now
+                self._update_media_drag(self._media_hit_uv[0])
+            else:
+                self._dispatch_media_hit(hit)
+            if hit.startswith("volume:"):
                 self._media_drag_action = hit.split(":", 1)[0]
                 self._media_drag_last_sent_at = now
             self._media_last_activity = now

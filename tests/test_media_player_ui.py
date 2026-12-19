@@ -971,16 +971,19 @@ def test_local_cursor_hover_updates_state_without_synchronous_texture_rebuild():
     assert viewer._media_bar_hover == "seek:0.500000"
 
 
-def test_local_cursor_hover_maps_sbs_eye_hits_with_physical_cursor():
+@pytest.mark.parametrize("mode,eye_rects", [
+    ("Half-SBS", ((0, 0, 960, 1080), (960, 0, 1920, 1080))),
+    ("TAB", ((0, 0, 1920, 540), (0, 540, 1920, 1080))),
+])
+def test_local_cursor_hover_hits_visible_pointer_position(mode, eye_rects):
     seen = []
     viewer = object.__new__(VulkanLocalViewer)
     viewer.window = object()
-    viewer.config = SimpleNamespace(display_mode="Half-SBS", pointer_mapping_enabled=True)
+    viewer.config = SimpleNamespace(display_mode=mode, capture_mode="Video", pointer_mapping_enabled=True)
     viewer.glfw = SimpleNamespace(get_window_size=lambda _window: (1920, 1080))
     viewer.extent = (1920, 1080)
     viewer._media_last_cursor_position = None
     viewer._media_last_activity = 0.0
-    eye_rects = ((0, 0, 960, 1080), (960, 0, 1920, 1080))
     viewer._media_eye_rects = eye_rects
     viewer._media_bar_rects = tuple(
         viewer._media_rect_for_eye(rect) for rect in eye_rects
@@ -995,15 +998,16 @@ def test_local_cursor_hover_maps_sbs_eye_hits_with_physical_cursor():
     viewer._media_pointer_uv = None
     viewer._media_panel_hovered = False
     viewer._media_bar_hover = None
+    viewer._map_pointer_move = lambda _u, _v: None
 
-    for panel in viewer._media_bar_rects:
-        center_x = (panel[0] + panel[2]) / 2.0
-        center_y = (panel[1] + panel[3]) / 2.0
-        viewer._on_cursor_pos(None, center_x, center_y)
+    for x, y in ((480, 900), (1440, 900)) if mode == "Half-SBS" else ((960, 270), (960, 810)):
+        viewer._on_cursor_pos(None, x, y)
         hit_u, hit_v = seen[-1]
-        assert hit_u == pytest.approx(0.5, abs=0.01)
-        assert hit_v == pytest.approx(0.5, abs=0.01)
-        assert viewer._media_panel_hovered is True
+        eye = next(rect for rect in eye_rects if rect[0] <= x < rect[2] and rect[1] <= y < rect[3])
+        panel = viewer._media_bar_rects[eye_rects.index(eye)]
+        u, v = viewer._media_pointer_uv
+        assert hit_u == pytest.approx((eye[0] + u * (eye[2] - eye[0]) - panel[0]) / (panel[2] - panel[0]))
+        assert hit_v == pytest.approx((eye[1] + v * (eye[3] - eye[1]) - panel[1]) / (panel[3] - panel[1]))
         assert viewer._media_bar_hover == "seek:0.500000"
 
 
@@ -1125,6 +1129,29 @@ def test_local_viewer_volume_drag_uses_volume_track_mapping():
     assert len(actions) == 1
     assert actions[0][0] == "volume"
     assert abs(actions[0][1] - _expected_bar_volume_fraction(0.90)) < 0.01
+
+
+def test_local_viewer_seek_drag_commits_only_on_release():
+    actions = []
+    viewer = object.__new__(VulkanLocalViewer)
+    viewer.config = SimpleNamespace(
+        media_action_callback=lambda action, value: actions.append((action, value)) or True,
+        locale="EN",
+    )
+    viewer._media_state = {**_state(), "duration": 120.0, "position": 0.0}
+    viewer._media_drag_action = "seek"
+    viewer._media_drag_last_sent_at = 0.0
+    viewer._refresh_media_textures = lambda: None
+
+    viewer._update_media_drag(0.75)
+    assert actions == []
+    assert viewer._media_state["position"] == pytest.approx(
+        media_bar_value_fraction(0.75, action="seek") * 120.0
+    )
+
+    viewer._media_drag_last_sent_at = 0.0
+    viewer._update_media_drag(0.75, commit=True)
+    assert actions == [("seek", pytest.approx(media_bar_value_fraction(0.75, action="seek") * 120.0))]
 
 
 def test_local_viewer_play_toggle_uses_pause_while_playing_and_updates_icon_state():
