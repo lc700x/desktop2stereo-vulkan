@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
@@ -202,15 +203,49 @@ class RuntimeSettingsSnapshot:
     profile_sync: bool | None = None
     use_cuda_graph: bool | None = None
     device: str | None = None
+    # Delivery receipt for the in-process settings queue, never runtime state.
+    on_applied: Callable[[], None] | None = field(default=None, compare=False, repr=False)
+
+    def changed_fields(
+        self, *, config: Any = None, previous: RuntimeSettingsSnapshot | None = None
+    ) -> tuple[str, ...]:
+        fields = _SESSION_RESTART_FIELDS | _PIPELINE_REBUILD_FIELDS | _HOT_RELOAD_FIELDS
+        changed = []
+        for name in sorted(fields):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if name == "temporal_enabled" and self.temporal is not None:
+                continue
+            if name == "parallax_budget_preset" and self.parallax_preset is not None:
+                continue
+            single = RuntimeSettingsSnapshot(version=self.version, timestamp=self.timestamp, **{name: value})
+            updates = single.to_config_updates()
+            if config is not None and updates and all(hasattr(config, key) for key in updates):
+                if all(getattr(config, key) == candidate for key, candidate in updates.items()):
+                    continue
+            elif previous is not None and getattr(previous, name) == value:
+                continue
+            changed.append(name)
+        return tuple(changed)
+
+    def delta(self, *, config: Any, previous: RuntimeSettingsSnapshot) -> RuntimeSettingsSnapshot:
+        changed = self.changed_fields(config=config, previous=previous)
+        fields = _SESSION_RESTART_FIELDS | _PIPELINE_REBUILD_FIELDS | _HOT_RELOAD_FIELDS
+        return replace(self, **{name: None for name in fields if name not in changed})
 
     def classify(self) -> SnapshotChangeClass:
-        if self._has_any(_SESSION_RESTART_FIELDS):
+        fields = set(self.changed_fields())
+        if fields.intersection(_SESSION_RESTART_FIELDS):
             return SnapshotChangeClass.SESSION_RESTART
-        if self._has_any(_PIPELINE_REBUILD_FIELDS):
+        if fields.intersection(_PIPELINE_REBUILD_FIELDS):
             return SnapshotChangeClass.PIPELINE_REBUILD
-        if self._has_any(_HOT_RELOAD_FIELDS):
+        if fields.intersection(_HOT_RELOAD_FIELDS):
             return SnapshotChangeClass.HOT_RELOAD
         return SnapshotChangeClass.NO_CHANGE
+
+    def pipeline_rebuild_fields(self) -> frozenset[str]:
+        return _PIPELINE_REBUILD_FIELDS.intersection(self.changed_fields())
 
     def to_config_updates(self) -> dict[str, Any]:
         updates: dict[str, Any] = {}
@@ -236,9 +271,6 @@ class RuntimeSettingsSnapshot:
         if self.vulkan_projection_rcas_sharpness is not None:
             updates["output_rcas_sharpness"] = self.vulkan_projection_rcas_sharpness
         return updates
-
-    def _has_any(self, field_names: frozenset[str]) -> bool:
-        return any(getattr(self, field_name) is not None for field_name in field_names)
 
 
 class RuntimeSettingsRestartRequired(RuntimeError):

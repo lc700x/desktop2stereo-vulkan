@@ -423,6 +423,8 @@ def _apply_latest_settings_snapshot(ctx: RuntimePipelineContext):
         settings_snapshot,
         active_preset=_active_preset_for_snapshot(settings_snapshot, ctx.stereo_active_preset),
     )
+    if settings_snapshot.on_applied is not None:
+        settings_snapshot.on_applied()
     ctx.source_stat_inc(
         "settings_updates",
         last_settings_version=int(settings_snapshot.version),
@@ -3333,8 +3335,15 @@ class RuntimePipelineLoop:
             except queue.Empty:
                 ctx.source_stat_inc("raw_queue_empty")
                 continue
-            except (RuntimeSettingsPipelineRebuildRequired, RuntimeSettingsRestartRequired):
-                raise
+            except (RuntimeSettingsPipelineRebuildRequired, RuntimeSettingsRestartRequired) as exc:
+                ctx.source_stat_inc(
+                    "settings_restart_required",
+                    last_settings_version=int(exc.snapshot.version),
+                    last_error=str(exc),
+                )
+                print(f"[process_runtime_loop] Settings require a controlled restart: {exc}", flush=True)
+                ctx.shutdown_event.set()
+                break
             except Exception as exc:
                 if on_rocm_device_error is not None and on_rocm_device_error(exc):
                     ctx.source_stat_inc("runtime_fatal_errors")

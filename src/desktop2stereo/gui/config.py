@@ -402,6 +402,7 @@ _OPENXR_RUNTIME_SETTINGS = (
 
 def save_gui_yaml(path, cfg):
     """Don't replace changes made by the running headset with a stale GUI snapshot."""
+    path = _settings_write_path(path)
     try:
         with open(path, encoding="utf-8-sig") as stream:
             saved = yaml.safe_load(stream)

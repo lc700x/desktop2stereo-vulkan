@@ -1163,6 +1163,48 @@ def test_rocm_query_failure_stops_pipeline_without_publishing_or_rebuilding():
     assert failures[0].code == 719
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_unsupported_settings_stop_worker_cleanly_without_acknowledging(restart, capsys):
+    from stereo_runtime.settings_snapshot import (
+        RuntimeSettingsPipelineRebuildRequired,
+        RuntimeSettingsRestartRequired,
+        RuntimeSettingsSnapshot,
+    )
+
+    acknowledged = []
+    snapshot = RuntimeSettingsSnapshot(
+        version=17, timestamp=1.0, on_applied=lambda: acknowledged.append(True),
+        **({"device": "cuda:1"} if restart else {"render_size_policy": "scaled"}),
+    )
+    error = RuntimeSettingsRestartRequired(snapshot) if restart else RuntimeSettingsPipelineRebuildRequired(
+        snapshot, ("render_size_policy",),
+    )
+
+    def apply(*_args, **_kwargs):
+        raise error
+
+    updates = queue.Queue()
+    updates.put(snapshot)
+    shutdown = threading.Event()
+    events = []
+    ctx = SimpleNamespace(
+        run_mode="Viewer", shutdown_event=shutdown,
+        is_hard_idle=lambda: False, is_source_paused=lambda: False,
+        log_source_health=lambda: None,
+        source_stat_inc=lambda name, **values: events.append((name, values)),
+        settings_update_q=updates, stereo_runtime=SimpleNamespace(apply_settings_snapshot=apply),
+        stereo_active_preset="cinema",
+    )
+    loop = RuntimePipelineLoop(ctx)
+    loop._rebuild_after_consecutive_failures = lambda: pytest.fail("unsupported settings are not inference failures")
+    loop.run()
+    assert shutdown.is_set()
+    assert acknowledged == []
+    assert events == [("settings_restart_required", {"last_settings_version": 17, "last_error": str(error)})]
+    assert "controlled restart" in capsys.readouterr().out
+    assert updates.empty()
+
+
 def _dual_pending_context(
     *, backend="cuda_triton", slots=2, temporal=False, workers=2, run_mode="OpenXR"
 ):

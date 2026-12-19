@@ -848,13 +848,7 @@ def _percentile_sorted(values: list[float], q: float) -> float:
 
 
 def _snapshot_changed_fields(snapshot: RuntimeSettingsSnapshot) -> tuple[str, ...]:
-    return tuple(
-        sorted(
-            name
-            for name in snapshot.__dataclass_fields__
-            if getattr(snapshot, name) is not None and name not in {"version", "timestamp"}
-        )
-    )
+    return snapshot.changed_fields()
 
 
 def _merge_runtime_settings_snapshot(
@@ -863,7 +857,7 @@ def _merge_runtime_settings_snapshot(
 ) -> RuntimeSettingsSnapshot:
     values = {"version": int(updates.version), "timestamp": float(updates.timestamp)}
     for name in updates.__dataclass_fields__:
-        if name in {"version", "timestamp"}:
+        if name in {"version", "timestamp", "on_applied"}:
             continue
         value = getattr(updates, name)
         if value is not None:
@@ -1274,9 +1268,11 @@ class StereoRuntime:
         *,
         active_preset: str | None = None,
     ) -> SnapshotChangeClass:
+        requested_snapshot = snapshot
+        snapshot = snapshot.delta(config=self.config, previous=self.active_settings_snapshot)
         change_class = snapshot.classify()
         changed_fields = _snapshot_changed_fields(snapshot)
-        merged_snapshot = _merge_runtime_settings_snapshot(self.active_settings_snapshot, snapshot)
+        merged_snapshot = _merge_runtime_settings_snapshot(self.active_settings_snapshot, requested_snapshot)
         if change_class is SnapshotChangeClass.NO_CHANGE:
             self.active_settings_snapshot = merged_snapshot
             self.active_settings_version = int(snapshot.version)
@@ -1287,15 +1283,22 @@ class StereoRuntime:
             raise RuntimeSettingsRestartRequired(snapshot)
         if (
             change_class is SnapshotChangeClass.PIPELINE_REBUILD
-            and not set(changed_fields).issubset(_RUNTIME_HANDLED_PIPELINE_REBUILD_FIELDS)
+            and not snapshot.pipeline_rebuild_fields().issubset(_RUNTIME_HANDLED_PIPELINE_REBUILD_FIELDS)
         ):
             raise RuntimeSettingsPipelineRebuildRequired(snapshot, changed_fields)
 
         updates = snapshot.to_config_updates()
         if active_preset is not None:
             updates["stereo_preset"] = active_preset
-        self.config = replace(self.config, **updates)
-        self.stereo_config = stereo_config_from_runtime(self.config)
+        old_config, old_stereo_config = self.config, self.stereo_config
+        try:
+            self.config = replace(self.config, **updates)
+            self.stereo_config = stereo_config_from_runtime(self.config)
+            if snapshot.pipeline_rebuild_fields():
+                self._rebuild_depth_provider()
+        except Exception:
+            self.config, self.stereo_config = old_config, old_stereo_config
+            raise
         self.active_settings_snapshot = merged_snapshot
         self.active_settings_version = int(snapshot.version)
         self.last_settings_change_class = change_class.value
@@ -1309,8 +1312,6 @@ class StereoRuntime:
             self._fused_rgb_prev = None
             self._pending_temporal_reset_reasons = (*self._pending_temporal_reset_reasons, "settings_changed")
 
-        if change_class is SnapshotChangeClass.PIPELINE_REBUILD and _DEPTH_PROVIDER_REBUILD_FIELDS.intersection(changed_fields):
-            self._rebuild_depth_provider()
         return change_class
 
     def _temporal_stabilize_depth(self, depth, rgb, *, enabled: bool = True):
@@ -1361,11 +1362,17 @@ class StereoRuntime:
         return st
 
     def _rebuild_depth_provider(self) -> None:
+        depth_config = depth_provider_config_from_runtime(self.config)
+        provider = create_depth_provider(depth_config)
         close = getattr(self.depth_provider, "close", None)
-        if callable(close):
-            close()
-        self.depth_config = depth_provider_config_from_runtime(self.config)
-        self.depth_provider = create_depth_provider(self.depth_config)
+        try:
+            if callable(close):
+                close()
+        except Exception:
+            provider.close()
+            raise
+        self.depth_config = depth_config
+        self.depth_provider = provider
         self._loaded = False
 
     def warmup_stereo_kernels_for_frame(self, rgb_frame: torch.Tensor) -> None:

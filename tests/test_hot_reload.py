@@ -60,6 +60,27 @@ def make_config(**overrides):
     return SimpleNamespace(**values)
 
 
+def test_callback_yaml_reader_resolves_standard_settings_override(tmp_path, monkeypatch):
+    source = tmp_path / "settings.yaml"
+    source.write_text("Depth Model: Metric-Video-Depth-Anything-Small\nDepth Resolution: 196\n", encoding="utf-8")
+    profile = tmp_path / "amd-mjpeg.yaml"
+    profile.write_text("Depth Model: DepthPro2-L\nDepth Resolution: 352\n", encoding="utf-8")
+    other = tmp_path / "other.yaml"
+    other.write_text("Depth Model: Other\n", encoding="utf-8")
+    monkeypatch.setenv("D2S_SETTINGS_READ_PATH", str(profile))
+
+    assert hot_reload_module.read_yaml(str(source)) == {"Depth Model": "DepthPro2-L", "Depth Resolution": 352}
+    assert hot_reload_module.read_yaml(str(other)) == {"Depth Model": "Other"}
+    monkeypatch.delenv("D2S_SETTINGS_READ_PATH")
+    assert hot_reload_module.read_yaml(str(source))["Depth Resolution"] == 196
+
+
+def mark_settings_changed(reloader):
+    reloader._stat_async = False
+    reloader.last_mtime = 0.0
+    reloader.last_values = {}
+
+
 def test_hot_reload_value_snapshot_parses_expected_fields():
     config = make_config()
     settings = {
@@ -437,9 +458,10 @@ def test_hot_reload_builds_runtime_settings_snapshot():
     assert snapshot.classify() is SnapshotChangeClass.HOT_RELOAD
 
 
-def test_hot_reload_poll_returns_snapshot_without_applying_runtime(tmp_path):
+def test_hot_reload_poll_returns_snapshot_without_applying_runtime(tmp_path, monkeypatch):
     settings_path = tmp_path / "settings.yaml"
     settings_path.write_text("", encoding="utf-8")
+    monkeypatch.setenv("D2S_HOT_RELOAD_ASYNC_STAT", "0")
     runtime = SimpleNamespace(
         config=StereoRuntimeConfig(
             model_id="Distill-Any-Depth-Base",
@@ -461,6 +483,8 @@ def test_hot_reload_poll_returns_snapshot_without_applying_runtime(tmp_path):
         },
         clock=lambda: 1.0,
     )
+    # Polling does not acknowledge delivery to the worker.
+    mark_settings_changed(reloader)
 
     polled = reloader.poll_settings_snapshot_if_needed(
         runtime=runtime,
@@ -475,7 +499,156 @@ def test_hot_reload_poll_returns_snapshot_without_applying_runtime(tmp_path):
     assert snapshot.depth_strength == 2.0
     assert applied_preset == "game_low_latency"
     assert values["stereo_preset"] == "game_low_latency"
+    assert reloader.last_values == {}
+    assert reloader.poll_settings_snapshot_if_needed(runtime=runtime, active_preset="cinema")[0] is snapshot
+    snapshot.on_applied()
     assert reloader.poll_settings_snapshot_if_needed(runtime=runtime, active_preset="cinema") is None
+
+
+def test_hot_reload_first_poll_requires_application_before_establishing_baseline(tmp_path, monkeypatch):
+    settings_path = tmp_path / "settings.yaml"
+    settings_path.write_text("Depth Strength: 1.0\n", encoding="utf-8")
+    monkeypatch.setenv("D2S_HOT_RELOAD_ASYNC_STAT", "0")
+    reloader = StereoHotReloader(
+        settings_path=str(settings_path),
+        interval_s=0.0,
+        read_settings=lambda _path: {"Depth Strength": 1.0},
+        clock=lambda: 1.0,
+    )
+    runtime = SimpleNamespace(config=make_config())
+
+    snapshot, _, _ = reloader.poll_settings_snapshot_if_needed(
+        runtime=runtime, active_preset="cinema"
+    )
+    assert reloader.last_values is None
+    snapshot.on_applied()
+    assert reloader.last_values is not None
+
+
+def test_edit_before_first_poll_is_delivered_and_acknowledged_by_worker(tmp_path, monkeypatch):
+    import queue
+
+    from stereo_runtime.pipeline import _apply_latest_settings_snapshot
+
+    monkeypatch.setenv("D2S_HOT_RELOAD_ASYNC_STAT", "0")
+    path = tmp_path / "settings.yaml"
+    path.write_text("Depth Strength: 1.0\n", encoding="utf-8")
+    reloader = StereoHotReloader(settings_path=str(path), interval_s=0)
+    runtime = SimpleNamespace(config=make_config())
+    path.write_text("Depth Strength: 2.0\n", encoding="utf-8")
+    snapshot, _, _ = reloader.poll_settings_snapshot_if_needed(runtime=runtime, active_preset="cinema")
+    assert snapshot.depth_strength == 2.0
+    assert reloader.last_values is None
+    events = []
+
+    def apply(snapshot, **_kwargs):
+        assert reloader.last_values is None
+        events.append(snapshot.depth_strength)
+        return SnapshotChangeClass.HOT_RELOAD
+
+    runtime.apply_settings_snapshot = apply
+    updates = queue.Queue()
+    updates.put(snapshot)
+    ctx = SimpleNamespace(
+        settings_update_q=updates, stereo_runtime=runtime, stereo_active_preset="cinema",
+        source_stat_inc=lambda *_args, **_kwargs: None,
+    )
+    _apply_latest_settings_snapshot(ctx)
+    assert events == [2.0]
+    assert reloader.last_values["depth_strength"] == 2.0
+    assert reloader.poll_settings_snapshot_if_needed(runtime=runtime, active_preset="cinema") is None
+
+
+def test_failed_direct_apply_keeps_snapshot_pending_for_retry(tmp_path, monkeypatch):
+    import pytest
+
+    monkeypatch.setenv("D2S_HOT_RELOAD_ASYNC_STAT", "0")
+    path = tmp_path / "settings.yaml"
+    path.write_text("Depth Strength: 2.0\n", encoding="utf-8")
+    reloader = StereoHotReloader(settings_path=str(path), interval_s=0)
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("not applied")
+
+    runtime = SimpleNamespace(config=make_config(), apply_settings_snapshot=fail)
+    with pytest.raises(RuntimeError, match="not applied"):
+        reloader.apply_if_needed(
+            runtime=runtime, active_preset="cinema",
+            on_openxr_config_update=lambda **_kwargs: None, on_mode_log=lambda _reason: None,
+        )
+    assert reloader.last_values is None
+    snapshot, _, _ = reloader.poll_settings_snapshot_if_needed(runtime=runtime, active_preset="cinema")
+    runtime.apply_settings_snapshot = lambda *_args, **_kwargs: None
+    assert reloader.apply_if_needed(
+        runtime=runtime, active_preset="cinema",
+        on_openxr_config_update=lambda **_kwargs: None, on_mode_log=lambda _reason: None,
+    )
+    assert reloader.last_values["depth_strength"] == snapshot.depth_strength
+
+
+def test_old_receipt_cannot_acknowledge_newer_edit(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("D2S_HOT_RELOAD_ASYNC_STAT", "0")
+    path = tmp_path / "settings.yaml"
+    path.write_text("Depth Strength: 2.0\n", encoding="utf-8")
+    reloader = StereoHotReloader(settings_path=str(path), interval_s=0)
+    runtime = SimpleNamespace(config=make_config())
+    first, _, _ = reloader.poll_settings_snapshot_if_needed(runtime=runtime, active_preset="cinema")
+    path.write_text("Depth Strength: 3.0\n", encoding="utf-8")
+    os.utime(path, (first.timestamp + 1, first.timestamp + 1))
+    second, _, _ = reloader.poll_settings_snapshot_if_needed(runtime=runtime, active_preset="cinema")
+    first.on_applied()
+    assert reloader.last_values is None
+    second.on_applied()
+    assert reloader.last_values["depth_strength"] == 3.0
+
+
+def test_delayed_completion_flags_keep_override_profile_and_do_not_rebuild(tmp_path, monkeypatch):
+    import os
+
+    import yaml
+
+    from stereo_runtime.runtime import StereoRuntime
+
+    monkeypatch.setenv("D2S_HOT_RELOAD_ASYNC_STAT", "0")
+    source = tmp_path / "source" / "settings.yaml"
+    source.parent.mkdir()
+    source_text = yaml.safe_dump({
+        "Depth Model": "Metric-Video-Depth-Anything-Small", "Depth Resolution": 196,
+        "Run Mode": "OpenXR Link", "Capture Mode": "Monitor",
+    })
+    source.write_text(source_text, encoding="utf-8")
+    profile = tmp_path / "profile.yaml"
+    settings = {
+        "Depth Model": "DepthPro2-L", "Depth Resolution": 352,
+        "Run Mode": "MJPEG Streamer", "Capture Mode": "Media",
+        "Stereo Quality": "fast_plus", "Stereo Preset": "cinema",
+    }
+    profile.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    monkeypatch.setenv("D2S_SETTINGS_READ_PATH", str(profile))
+    provider = SimpleNamespace(close=lambda: pytest.fail("completion flags closed the provider"))
+    runtime = StereoRuntime(
+        StereoRuntimeConfig(
+            model_id="DepthPro2-L", cache_dir="models", export_height=200, export_width=352,
+            stereo_quality="fast_plus", stereo_preset="cinema",
+        ),
+        depth_provider=provider, collect_memory_stats=False,
+    )
+    reloader = StereoHotReloader(settings_path=str(source), interval_s=0)
+    first, preset, _ = reloader.poll_settings_snapshot_if_needed(runtime=runtime, active_preset="cinema")
+    runtime.apply_settings_snapshot(first, active_preset=preset)
+    first.on_applied()
+
+    # Mirror a delayed GUI completion save of the same profile plus run flags.
+    settings.update({"Recompile TensorRT": False, "Recompile MIGraphX": False})
+    profile.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    os.utime(profile, (first.timestamp + 8, first.timestamp + 8))
+    assert reloader.poll_settings_snapshot_if_needed(runtime=runtime, active_preset="cinema") is None
+    assert runtime.config.model_id == "DepthPro2-L"
+    assert runtime.config.export_width == 352
+    assert runtime.depth_provider is provider
+    assert source.read_text(encoding="utf-8") == source_text
 
 
 def test_hot_reload_async_stat_keeps_getmtime_out_of_poll_path(monkeypatch, tmp_path):
@@ -544,6 +717,7 @@ def test_hot_reload_pushes_all_openxr_stereo_controls(tmp_path):
         },
         clock=lambda: 1.0,
     )
+    mark_settings_changed(reloader)
 
     assert reloader.apply_if_needed(
         runtime=runtime,
@@ -595,6 +769,7 @@ def test_hot_reload_fallback_filters_snapshot_only_fields(tmp_path):
         },
         clock=lambda: 1.0,
     )
+    mark_settings_changed(reloader)
 
     assert reloader.apply_if_needed(
         runtime=runtime,
@@ -637,6 +812,7 @@ def test_hot_reload_auto_preset_preserves_active_preset(tmp_path):
         read_settings=lambda _path: {"Stereo Preset": "auto"},
         clock=lambda: 1.0,
     )
+    mark_settings_changed(reloader)
 
     assert reloader.apply_if_needed(
         runtime=runtime,

@@ -401,9 +401,7 @@ def test_runtime_result_debug_info_tracks_active_settings_snapshot_fields():
     assert result.debug_info["hot_reload_changed_fields"] == [
         "convergence",
         "depth_strength",
-        "hole_fill_mode",
         "max_disparity_px",
-        "output_format",
         "parallax_preset",
     ]
     assert result.debug_info["runtime_quality_mode"] == "movie"
@@ -440,3 +438,97 @@ def test_runtime_rejects_session_restart_snapshot():
 
     with pytest.raises(RuntimeSettingsRestartRequired):
         runtime.apply_settings_snapshot(snapshot)
+
+
+def test_repeated_full_snapshot_classifies_actual_delta_and_excludes_metadata():
+    runtime = StereoRuntime(
+        StereoRuntimeConfig(model_id="Distill-Any-Depth-Base", cache_dir="models"),
+        depth_provider=FakeDepthProvider(), collect_memory_stats=False,
+    )
+    snapshot = RuntimeSettingsSnapshot(
+        version=1, timestamp=1.0, source="yaml", model_id=runtime.config.model_id,
+        depth_backend=runtime.config.depth_backend, device=runtime.config.device,
+        depth_strength=runtime.config.depth_strength, profile_sync=runtime.config.profile_sync,
+        on_applied=lambda: None,
+    )
+    assert runtime.apply_settings_snapshot(snapshot) is SnapshotChangeClass.NO_CHANGE
+    assert runtime.last_settings_changed_fields == ()
+    assert runtime.active_settings_snapshot.on_applied is None
+    assert runtime.active_settings_snapshot.source == "yaml"
+    assert runtime.active_settings_version == 1
+
+
+def test_provider_rebuild_accepts_mixed_hot_fields_and_metadata(monkeypatch):
+    created = []
+
+    def create(config):
+        provider = FakeDepthProvider()
+        created.append((config, provider))
+        return provider
+
+    monkeypatch.setattr("stereo_runtime.runtime.create_depth_provider", create)
+    original = FakeDepthProvider()
+    runtime = StereoRuntime(
+        StereoRuntimeConfig(model_id="Distill-Any-Depth-Base", cache_dir="models", profile_sync=False),
+        depth_provider=original, collect_memory_stats=False,
+    )
+    snapshot = RuntimeSettingsSnapshot(
+        version=2, timestamp=2.0, source="settings_yaml_hot_reload",
+        profile_sync=True, depth_strength=2.0, language="CN", presentation_flags={"show_fps": True},
+    )
+    assert runtime.apply_settings_snapshot(snapshot) is SnapshotChangeClass.PIPELINE_REBUILD
+    assert original.closed
+    assert runtime.depth_provider is created[0][1]
+    assert runtime.config.depth_strength == 2.0
+    assert runtime.depth_config.profile_sync
+    assert runtime.last_settings_changed_fields == ("depth_strength", "language", "presentation_flags", "profile_sync")
+    assert runtime.apply_settings_snapshot(snapshot) is SnapshotChangeClass.NO_CHANGE
+    assert len(created) == 1
+
+
+def test_failed_provider_creation_preserves_config_provider_and_accepted_version(monkeypatch):
+    original = FakeDepthProvider()
+    runtime = StereoRuntime(
+        StereoRuntimeConfig(model_id="Distill-Any-Depth-Base", cache_dir="models", profile_sync=False),
+        depth_provider=original, collect_memory_stats=False,
+    )
+    config, depth_config = runtime.config, runtime.depth_config
+
+    def fail(_config):
+        raise RuntimeError("provider creation failed")
+
+    monkeypatch.setattr("stereo_runtime.runtime.create_depth_provider", fail)
+    with pytest.raises(RuntimeError, match="provider creation failed"):
+        runtime.apply_settings_snapshot(RuntimeSettingsSnapshot(version=3, timestamp=3.0, profile_sync=True))
+    assert runtime.config is config
+    assert runtime.depth_config is depth_config
+    assert runtime.depth_provider is original
+    assert not original.closed
+    assert runtime.active_settings_version == 0
+    assert runtime.active_settings_snapshot.profile_sync is None
+
+
+def test_unchanged_restart_field_does_not_mask_hot_change():
+    runtime = StereoRuntime(
+        StereoRuntimeConfig(model_id="Distill-Any-Depth-Base", cache_dir="models"),
+        depth_provider=FakeDepthProvider(), collect_memory_stats=False,
+    )
+    snapshot = RuntimeSettingsSnapshot(
+        version=4, timestamp=4.0, device=runtime.config.device, depth_strength=2.0,
+    )
+    assert runtime.apply_settings_snapshot(snapshot) is SnapshotChangeClass.HOT_RELOAD
+    assert runtime.last_settings_changed_fields == ("depth_strength",)
+
+
+def test_delta_preserves_explicit_canonical_field_precedence_over_aliases():
+    runtime = StereoRuntime(
+        StereoRuntimeConfig(model_id="Distill-Any-Depth-Base", cache_dir="models", temporal=False),
+        depth_provider=FakeDepthProvider(), collect_memory_stats=False,
+    )
+    snapshot = RuntimeSettingsSnapshot(
+        version=5, timestamp=5.0, temporal=False, temporal_enabled=True,
+        parallax_preset=runtime.config.parallax_preset, parallax_budget_preset="strong",
+    )
+    assert runtime.apply_settings_snapshot(snapshot) is SnapshotChangeClass.NO_CHANGE
+    assert runtime.config.temporal is False
+    assert runtime.config.parallax_preset != "strong"

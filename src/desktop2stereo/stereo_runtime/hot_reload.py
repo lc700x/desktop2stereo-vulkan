@@ -18,11 +18,13 @@ from stereo_runtime.adapter import (
 )
 from stereo_runtime.presets import normalize_preset
 from stereo_runtime.settings_snapshot import RuntimeSettingsSnapshot
+from utils.settings import resolve_settings_path
 from utils.xr_headset_presets import resolve_xr_headset_preset
 
 def read_yaml(path: str) -> dict:
     import yaml
 
+    path = resolve_settings_path(path)
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
 
@@ -318,13 +320,15 @@ class StereoHotReloader:
         read_settings: Callable[[str], dict] = read_yaml,
         clock: Callable[[], float] = time.perf_counter,
     ):
-        self.settings_path = settings_path
+        self.settings_path = resolve_settings_path(settings_path)
         self.interval_s = interval_s
         self.read_settings = read_settings
         self.clock = clock
         self.last_check = 0.0
-        self.last_mtime = os.path.getmtime(settings_path) if os.path.exists(settings_path) else 0.0
+        self.last_mtime = os.path.getmtime(self.settings_path) if os.path.exists(self.settings_path) else 0.0
         self.last_values = None
+        self._pending = None
+        self._pending_values = None
         self._stat_lock = threading.Lock()
         self._stat_cached_mtime = self.last_mtime
         self._stat_stop = threading.Event()
@@ -377,7 +381,7 @@ class StereoHotReloader:
         mtime = self._cached_settings_mtime()
         if mtime is None:
             return None
-        if mtime <= self.last_mtime and self.last_values is not None:
+        if mtime == self.last_mtime and self.last_values is not None and self._pending is None:
             return None
         try:
             settings_dict = self.read_settings(self.settings_path)
@@ -390,16 +394,27 @@ class StereoHotReloader:
             )
         except Exception as exc:
             print(f"[Main] Stereo hot reload skipped: {type(exc).__name__}: {exc}", flush=True)
-            self.last_mtime = mtime
             return None
-        if values == self.last_values:
+        if values == self.last_values and self._pending is None:
             self.last_mtime = mtime
             return None
 
         snapshot_preset = values.get("stereo_preset")
         applied_preset = active_preset if snapshot_preset == "auto" else (snapshot_preset or active_preset)
-        self.last_values = values
-        self.last_mtime = mtime
+
+        def acknowledge():
+            # A newer queued edit must not be acknowledged by an older receipt.
+            if self._pending is snapshot:
+                self.last_values = values
+                self.last_mtime = mtime
+                self._pending = None
+                self._pending_values = None
+
+        if self._pending is not None and self._pending.timestamp == mtime and self._pending_values == values:
+            return self._pending, applied_preset, values
+        snapshot = replace(snapshot, on_applied=acknowledge)
+        self._pending = snapshot
+        self._pending_values = values
         return snapshot, applied_preset, values
 
     def log_settings_snapshot(self, values: dict, *, on_mode_log: Callable[[str], None]) -> None:
@@ -460,5 +475,7 @@ class StereoHotReloader:
                 reset_temporal=False,
             )
         on_openxr_config_update(snapshot=snapshot)
+        if snapshot.on_applied is not None:
+            snapshot.on_applied()
         self.log_settings_snapshot(values, on_mode_log=on_mode_log)
         return True
