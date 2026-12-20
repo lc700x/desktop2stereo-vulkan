@@ -61,7 +61,7 @@ VARIANTS: dict[str, dict[str, Any]] = {
             "torch": f"==2.11.0+rocm{ROCM_VERSION}",
             "torchvision": f"==0.26.0+rocm{ROCM_VERSION}",
             "triton-windows": "==3.8.0.post29",
-            "wc-rocm": "==0.1.3.post1",
+            "wc-rocm": "==0.1.4",
         },
         "expected_arches": ("gfx1200", "gfx1201"),
     },
@@ -74,7 +74,7 @@ VARIANTS: dict[str, dict[str, Any]] = {
             "torch": f"==2.11.0+rocm{ROCM_VERSION}",
             "torchvision": f"==0.26.0+rocm{ROCM_VERSION}",
             "triton-windows": "==3.8.0.post29",
-            "wc-rocm": "==0.1.3.post1",
+            "wc-rocm": "==0.1.4",
         },
         "expected_arches": (
             "gfx1152",
@@ -107,6 +107,7 @@ VARIANTS: dict[str, dict[str, Any]] = {
             "tensorrt-cu12": "==10.14.1.48.post1",
             "tensorrt-cu12-bindings": "==10.14.1.48.post1",
             "tensorrt-cu12-libs": "==10.14.1.48.post1",
+            "wc-cuda": "==0.1.4",
             "packaging": "==26.0",
             "wheel": "==0.45.1",
             "pygltflib": "==1.16.5",
@@ -1200,6 +1201,7 @@ def build_variant(
     seven_zip: Path,
     build_id: str,
     resume: bool,
+    reuse_python_env: Path | None,
     log_root: Path,
     verification_root: Path,
 ) -> dict[str, Any]:
@@ -1211,7 +1213,13 @@ def build_variant(
     if not stage.exists():
         stage.mkdir(parents=True)
         source_root.mkdir()
-        run([str(seven_zip), "x", str(python_archive), f"-o{source_python}", "-y"], log_path=log_root / "python-extract.log")
+        if reuse_python_env is not None:
+            if not (reuse_python_env / "python.exe").is_file():
+                raise FileNotFoundError(f"Reusable Python environment is incomplete: {reuse_python_env}")
+            shutil.copytree(reuse_python_env, source_python)
+            print(f"[{slug}] Reusing installed Python environment: {reuse_python_env}", flush=True)
+        else:
+            run([str(seven_zip), "x", str(python_archive), f"-o{source_python}", "-y"], log_path=log_root / "python-extract.log")
         copy_application(stage)
         vc_files = copy_vc_runtime(source_python)
     else:
@@ -1371,6 +1379,11 @@ def build_variant(
             "name": python_archive.name,
             "sha256": sha256_file(python_archive),
         },
+        "python_environment_source": (
+            "official-python-archive"
+            if reuse_python_env is None
+            else f"reused-installed-environment:{reuse_python_env.name}"
+        ),
         "wheel_source_sha256_file": wheel_hash_file.relative_to(stage).as_posix(),
         "package_download_policy": {
             "indexes": [OFFICIAL_PACKAGE_INDEXES["pypi"]]
@@ -1432,6 +1445,7 @@ def build_variant(
         "verification_dir": verify_root,
         "validation": validation,
         "manifest": manifest,
+        "python_environment_source": manifest["python_environment_source"],
     }
 
 
@@ -1447,6 +1461,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verification-root", type=Path)
     parser.add_argument("--7z", dest="seven_zip")
     parser.add_argument("--variants", nargs="+", choices=tuple(VARIANTS), default=list(VARIANTS))
+    parser.add_argument(
+        "--reuse-python-env",
+        action="append",
+        default=[],
+        metavar="VARIANT=PATH",
+        help="Copy an existing Python environment into a package stage before applying current requirements.",
+    )
     parser.add_argument("--resume", action="store_true", help="Continue an existing staging folder created by this builder.")
     return parser.parse_args()
 
@@ -1455,6 +1476,14 @@ def main() -> int:
     if os.name != "nt":
         raise SystemExit("This builder is only supported on Windows.")
     args = parse_args()
+    reused_python_envs: dict[str, Path] = {}
+    for value in args.reuse_python_env:
+        slug, separator, raw_path = value.partition("=")
+        if not separator or slug not in VARIANTS or not raw_path.strip():
+            raise ValueError(f"Invalid --reuse-python-env value: {value!r}; use VARIANT=PATH")
+        if slug in reused_python_envs:
+            raise ValueError(f"A reusable Python environment is already set for {slug}")
+        reused_python_envs[slug] = Path(raw_path).expanduser().resolve()
     python_archive = args.python_archive.expanduser().resolve()
     if not python_archive.is_file():
         raise FileNotFoundError(f"Python runtime archive not found: {python_archive}")
@@ -1500,6 +1529,7 @@ def main() -> int:
             seven_zip=seven_zip,
             build_id=build_id,
             resume=args.resume,
+            reuse_python_env=reused_python_envs.get(slug),
             log_root=staging_root / "build-logs" / slug,
             verification_root=verification_root,
         )
@@ -1514,6 +1544,10 @@ def main() -> int:
         "source_commit": commit,
         "python_archive_sha256": archive_digest,
         "packages": [result["slug"] for result in results],
+        "python_environments_reused": {
+            result["slug"]: result["python_environment_source"]
+            for result in results
+        },
         "note": "Per-package file hashes and resolved dependency hashes are inside each portable archive.",
     }
     (output_root / "SOURCE_MANIFEST.json").write_text(

@@ -36,6 +36,41 @@ def test_portable_builder_accepts_release_label(monkeypatch) -> None:
     assert portable.parse_args().release_label == "v3.0beta3"
 
 
+def test_portable_builder_accepts_reusable_environment_sources(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build_windows_portable.py",
+            "--reuse-python-env",
+            r"cuda=src\python3_cuda",
+            "--reuse-python-env",
+            r"rocm-gfx1200-gfx1201=src\python3",
+        ],
+    )
+
+    assert portable.parse_args().reuse_python_env == [
+        r"cuda=src\python3_cuda",
+        r"rocm-gfx1200-gfx1201=src\python3",
+    ]
+
+
+def test_portable_variants_pin_current_windows_capture_packages() -> None:
+    assert portable.VARIANTS["cuda"]["constraints"]["wc-cuda"] == "==0.1.4"
+    assert portable.VARIANTS["rocm-rdna1-3"]["constraints"]["wc-rocm"] == "==0.1.4"
+    assert portable.VARIANTS["rocm-gfx1200-gfx1201"]["constraints"]["wc-rocm"] == "==0.1.4"
+
+
+def test_portable_builder_accepts_reusable_python_environment(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["build_windows_portable.py", "--reuse-python-env", "cuda=src/python3_cuda"],
+    )
+
+    assert portable.parse_args().reuse_python_env == ["cuda=src/python3_cuda"]
+
+
 def test_portable_stages_native_capture_build_inputs() -> None:
     assert "wc_capture_build.py" in portable.PATCH_SCRIPTS
     assert set(portable.NATIVE_PATCH_CRATES) >= {
