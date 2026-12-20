@@ -390,6 +390,7 @@ if OS_NAME == "Windows":
         snapshot: CursorSnapshot,
         position: tuple[int, int] | None,
         display_mode: str = "",
+        source_cursor_coordinates: bool = False,
     ) -> tuple[tuple[int, int, int, int], ...]:
         if position is None:
             return ()
@@ -415,7 +416,7 @@ if OS_NAME == "Windows":
         # For SBS, compute UV relative to the eye containing the cursor,
         # then apply the same relative UV to all eyes so the cursor appears
         # at the same position within each eye.
-        if is_half_sbs and len(eye_rects) >= 2:
+        if is_half_sbs and len(eye_rects) >= 2 and not source_cursor_coordinates:
             eye_width = client_width // 2
             eye_index = 0 if local_x < eye_width else 1
             eye_left = eye_index * eye_width
@@ -998,7 +999,14 @@ elif OS_NAME == "Darwin":
                 )
             return None
 
-    def cursor_overlay_rects(owner_window, eye_rects, snapshot, position, display_mode: str = ""):
+    def cursor_overlay_rects(
+        owner_window,
+        eye_rects,
+        snapshot,
+        position,
+        display_mode: str = "",
+        source_cursor_coordinates: bool = False,
+    ):
         if position is None or not eye_rects:
             return ()
         try:
@@ -1014,7 +1022,7 @@ elif OS_NAME == "Darwin":
                 return ()
             normalized_mode = str(display_mode or "").strip().casefold().replace("_", "-")
             is_half_sbs = normalized_mode == "half-sbs"
-            if is_half_sbs and len(eye_rects) >= 2:
+            if is_half_sbs and len(eye_rects) >= 2 and not source_cursor_coordinates:
                 eye_width = width / 2
                 eye_index = 0 if local.x < eye_width else 1
                 eye_left = eye_index * eye_width

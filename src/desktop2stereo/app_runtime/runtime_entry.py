@@ -624,6 +624,21 @@ def _local_viewer_cursor_passthrough(
     )
 
 
+def _local_viewer_cursor_overlay_uses_source_uv(
+    settings: dict,
+    *,
+    cursor_passthrough: bool,
+    input_monitor_index: int,
+    output_monitor_index: int,
+) -> bool:
+    """Use full desktop coordinates only for the live same-monitor cursor."""
+    return bool(
+        cursor_passthrough
+        and str(settings.get("Capture Mode", "")).strip().casefold() == "monitor"
+        and int(input_monitor_index) == int(output_monitor_index)
+    )
+
+
 def _should_use_monitor_window_exclusion(
     settings: dict,
     *,
@@ -1994,6 +2009,14 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                 ),
                 cursor_passthrough=cursor_passthrough,
                 hide_cursor_overlay=hide_cursor_overlay,
+                cursor_overlay_uses_source_uv=(
+                    _local_viewer_cursor_overlay_uses_source_uv(
+                        settings,
+                        cursor_passthrough=cursor_passthrough,
+                        input_monitor_index=input_monitor_index,
+                        output_monitor_index=effective_output_monitor_index,
+                    )
+                ),
                 input_size=input_size,
                 capture_mode=str(settings.get("Capture Mode", "Monitor")),
                 window_title=str(settings.get("Window Title", "") or "") if str(settings.get("Capture Mode", "")).casefold() == "window" else None,

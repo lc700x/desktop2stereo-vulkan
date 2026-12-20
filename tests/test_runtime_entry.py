@@ -453,6 +453,7 @@ def test_same_monitor_window_exclusion_requires_monitor_capture() -> None:
 def test_local_output_defaults_to_input_monitor_for_cursor_hiding() -> None:
     from app_runtime.runtime_entry import (
         _exclude_local_output_from_capture,
+        _local_viewer_cursor_overlay_uses_source_uv,
         _local_viewer_cursor_passthrough,
         _resolve_local_output_monitor_index,
     )
@@ -479,6 +480,30 @@ def test_local_output_defaults_to_input_monitor_for_cursor_hiding() -> None:
         input_monitor_index=1,
         output_monitor_index=2,
         exclude_from_capture=False,
+    )
+    assert _local_viewer_cursor_overlay_uses_source_uv(
+        {"Capture Mode": "Monitor"},
+        cursor_passthrough=True,
+        input_monitor_index=2,
+        output_monitor_index=2,
+    )
+    assert not _local_viewer_cursor_overlay_uses_source_uv(
+        {"Capture Mode": "Video"},
+        cursor_passthrough=True,
+        input_monitor_index=2,
+        output_monitor_index=2,
+    )
+    assert not _local_viewer_cursor_overlay_uses_source_uv(
+        {"Capture Mode": "Window"},
+        cursor_passthrough=True,
+        input_monitor_index=2,
+        output_monitor_index=2,
+    )
+    assert not _local_viewer_cursor_overlay_uses_source_uv(
+        {"Capture Mode": "Monitor"},
+        cursor_passthrough=True,
+        input_monitor_index=1,
+        output_monitor_index=2,
     )
 
 

@@ -74,6 +74,73 @@ def test_capture_affinity_api_declares_windows_types():
     assert window_control.SetWindowDisplayAffinity.restype is wintypes.BOOL
 
 
+def test_live_same_monitor_cursor_uses_full_source_uv_across_half_sbs_eyes(monkeypatch):
+    client_origin = (1000, 2000)
+
+    def client_to_screen(_hwnd, point_ref):
+        point = point_ref._obj
+        point.x, point.y = client_origin
+        return True
+
+    def get_client_rect(_hwnd, rect_ref):
+        rect = rect_ref._obj
+        rect.left, rect.top, rect.right, rect.bottom = 0, 0, 200, 100
+        return True
+
+    monkeypatch.setattr(
+        window_control,
+        "user32",
+        SimpleNamespace(ClientToScreen=client_to_screen, GetClientRect=get_client_rect),
+    )
+    snapshot = SimpleNamespace(width=1, height=1, hotspot_x=3, hotspot_y=4)
+    eyes = ((0, 0, 100, 100), (100, 0, 200, 100))
+    rects = [
+        window_control.cursor_overlay_rects(
+            1,
+            eyes,
+            snapshot,
+            (client_origin[0] + x, client_origin[1] + 25),
+            "Half-SBS",
+            source_cursor_coordinates=True,
+        )
+        for x in (50, 100, 150)
+    ]
+
+    assert rects == [
+        ((22, 21, 1, 1), (122, 21, 1, 1)),
+        ((47, 21, 1, 1), (147, 21, 1, 1)),
+        ((72, 21, 1, 1), (172, 21, 1, 1)),
+    ]
+
+
+def test_non_source_half_sbs_cursor_keeps_eye_local_mapping(monkeypatch):
+    def client_to_screen(_hwnd, point_ref):
+        point_ref._obj.x, point_ref._obj.y = 1000, 2000
+        return True
+
+    def get_client_rect(_hwnd, rect_ref):
+        rect_ref._obj.left, rect_ref._obj.top = 0, 0
+        rect_ref._obj.right, rect_ref._obj.bottom = 200, 100
+        return True
+
+    monkeypatch.setattr(
+        window_control,
+        "user32",
+        SimpleNamespace(ClientToScreen=client_to_screen, GetClientRect=get_client_rect),
+    )
+    snapshot = SimpleNamespace(width=1, height=1, hotspot_x=3, hotspot_y=4)
+
+    rects = window_control.cursor_overlay_rects(
+        1,
+        ((0, 0, 100, 100), (100, 0, 200, 100)),
+        snapshot,
+        (1050, 2025),
+        "Half-SBS",
+    )
+
+    assert rects == ((47, 21, 1, 1), (147, 21, 1, 1))
+
+
 def test_cursor_bitmap_size_uses_full_color_height_and_half_monochrome_mask():
     color = SimpleNamespace(hbmColor=1)
     monochrome = SimpleNamespace(hbmColor=None)

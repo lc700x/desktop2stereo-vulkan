@@ -550,7 +550,13 @@ def test_cursor_texture_overlay_is_not_created_for_standard_capture_modes(
 def test_cursor_texture_overlay_uploads_snapshot_and_maps_both_eyes(monkeypatch) -> None:
     # capture_mode="" bypasses the Darwin cursor-passthrough early return so
     # the overlay mapping logic itself is exercised on every platform.
-    viewer = VulkanLocalViewer(VulkanLocalViewerConfig(display_mode="Half-SBS", capture_mode=""))
+    viewer = VulkanLocalViewer(
+        VulkanLocalViewerConfig(
+            display_mode="Half-SBS",
+            capture_mode="Monitor",
+            cursor_overlay_uses_source_uv=True,
+        )
+    )
     uploaded = []
     viewer._win32_hwnd = 123
     viewer.window = object()
@@ -590,8 +596,8 @@ def test_cursor_texture_overlay_uploads_snapshot_and_maps_both_eyes(monkeypatch)
     monkeypatch.setattr(
         local_viewer_module,
         "cursor_overlay_rects",
-        lambda owner, rects, snap, position, display_mode: mapped.append(
-            (owner, rects, snap, position, display_mode)
+        lambda owner, rects, snap, position, display_mode, source_cursor_coordinates: mapped.append(
+            (owner, rects, snap, position, display_mode, source_cursor_coordinates)
         )
         or ((1, 2, 24, 48), (100, 2, 24, 48)),
     )
@@ -604,7 +610,14 @@ def test_cursor_texture_overlay_uploads_snapshot_and_maps_both_eyes(monkeypatch)
     assert len(rects) == 2
     assert uploaded == [(b"rgba", (24, 48))]
     assert mapped == [
-        (123, ((0, 0, 100, 200), (200, 0, 300, 200)), snapshot, (20, 30), "Half-SBS")
+        (
+            123,
+            ((0, 0, 100, 200), (200, 0, 300, 200)),
+            snapshot,
+            (20, 30),
+            "Half-SBS",
+            True,
+        )
     ]
 
     viewer._update_cursor_texture_overlay(

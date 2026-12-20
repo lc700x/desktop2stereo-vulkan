@@ -946,6 +946,7 @@ class VulkanLocalViewerConfig:
     show_taskbar_button: bool = False
     show_in_app_switcher: bool = False
     cursor_passthrough: bool = False
+    cursor_overlay_uses_source_uv: bool = False
     # Original capture size (tex_w,tex_h in legacy viewer) for dynamic eye ratio.
     # When set, HalfSBS uses W/2×H etc. based on this, not packed sw/sh.
     # Kept for startup fallback; per-frame size is queried dynamically.
@@ -1435,6 +1436,7 @@ class VulkanLocalViewer:
             self._cursor_snapshot,
             cursor_screen_position(),
             self.config.display_mode,
+            bool(getattr(self.config, "cursor_overlay_uses_source_uv", False)),
         )
 
     def _init_media_overlays(self) -> None:
