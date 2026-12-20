@@ -4,7 +4,7 @@ from path_config import APP_ROOT
 
 import pytest
 
-from viewer.vulkan_context import VulkanContext
+from viewer.vulkan_context import VulkanContext, make_vulkan_version
 
 from viewer.vulkan_interop import (
     RegisteredImageImporter,
@@ -192,6 +192,105 @@ def test_submit_frame_forwards_external_timeline_values() -> None:
     submit = submissions[0][2][0]
     assert submit.pNext.pWaitSemaphoreValues == [7]
     assert submit.pNext.pSignalSemaphoreValues == [8]
+
+
+def test_runtime_compatibility_can_force_legacy_queue_submit() -> None:
+    legacy_submissions = []
+    sync2_submissions = []
+
+    class FakeVk:
+        VK_STRUCTURE_TYPE_SUBMIT_INFO = 1
+        VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO = 2
+        VK_STRUCTURE_TYPE_SUBMIT_INFO_2 = 3
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT = 4
+        VkSubmitInfo = staticmethod(lambda **kwargs: SimpleNamespace(**kwargs))
+        VkTimelineSemaphoreSubmitInfo = staticmethod(
+            lambda **kwargs: SimpleNamespace(**kwargs)
+        )
+        VkSubmitInfo2 = staticmethod(lambda **kwargs: SimpleNamespace(**kwargs))
+        VkCommandBufferSubmitInfo = staticmethod(
+            lambda **kwargs: SimpleNamespace(**kwargs)
+        )
+        VkSemaphoreSubmitInfo = staticmethod(
+            lambda **kwargs: SimpleNamespace(**kwargs)
+        )
+
+        @staticmethod
+        def vkQueueSubmit(queue, count, infos, fence):
+            legacy_submissions.append((queue, count, infos, fence))
+
+        @staticmethod
+        def vkQueueSubmit2(*args):
+            sync2_submissions.append(args)
+
+    context = object.__new__(VulkanContext)
+    context.vk = FakeVk()
+    context.device_info = SimpleNamespace(
+        api_version=make_vulkan_version(1, 3, 0),
+        synchronization2_enabled=True,
+    )
+    context._timeline_semaphore = "timeline"
+    context.force_legacy_queue_submit = True
+
+    context._submit_frame(
+        queue="graphics",
+        command_buffer="commands",
+        fence="fence",
+        timeline_value=5,
+    )
+
+    assert sync2_submissions == []
+    submit = legacy_submissions[0][2][0]
+    assert submit.pNext.pSignalSemaphoreValues == [5]
+
+
+def test_submit_frame_uses_legacy_queue_submit_when_runtime_compatibility_requires_it() -> None:
+    submissions = []
+    submit2_calls = []
+
+    class FakeVk:
+        VK_STRUCTURE_TYPE_SUBMIT_INFO = 1
+        VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO = 2
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT = 3
+        VkSubmitInfo = staticmethod(lambda **kwargs: SimpleNamespace(**kwargs))
+        VkTimelineSemaphoreSubmitInfo = staticmethod(
+            lambda **kwargs: SimpleNamespace(**kwargs)
+        )
+        VkSubmitInfo2 = staticmethod(lambda **kwargs: SimpleNamespace(**kwargs))
+        VkCommandBufferSubmitInfo = staticmethod(
+            lambda **kwargs: SimpleNamespace(**kwargs)
+        )
+        VkSemaphoreSubmitInfo = staticmethod(
+            lambda **kwargs: SimpleNamespace(**kwargs)
+        )
+
+        @staticmethod
+        def vkQueueSubmit(queue, count, infos, fence):
+            submissions.append((queue, count, infos, fence))
+
+        @staticmethod
+        def vkQueueSubmit2(*args):
+            submit2_calls.append(args)
+
+    context = object.__new__(VulkanContext)
+    context.vk = FakeVk()
+    context.device_info = SimpleNamespace(
+        api_version=make_vulkan_version(1, 3, 0),
+        synchronization2_enabled=True,
+    )
+    context._timeline_semaphore = "timeline"
+    context.force_legacy_queue_submit = True
+
+    context._submit_frame(
+        queue="graphics",
+        command_buffer="commands",
+        fence="fence",
+        timeline_value=5,
+    )
+
+    assert submit2_calls == []
+    submit = submissions[0][2][0]
+    assert submit.pNext.pSignalSemaphoreValues == [5]
 
 
 def test_buffer_to_image_pair_uses_one_graphics_submission() -> None:

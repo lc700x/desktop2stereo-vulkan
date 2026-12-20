@@ -2387,6 +2387,15 @@ class OpenXrVulkanPresenter(
             f"active={self._openxr_cylinder_supported}",
             flush=True,
         )
+        startup_trace = _env_flag("D2S_OPENXR_STARTUP_TRACE")
+
+        def trace_startup(stage: str, phase: str) -> None:
+            if startup_trace:
+                print(
+                    f"[OpenXRViewer] Startup trace: {stage} {phase}",
+                    flush=True,
+                )
+
         try:
             self.instance = xr.create_instance(
                 xr.InstanceCreateInfo(
@@ -2437,33 +2446,56 @@ class OpenXrVulkanPresenter(
             api_version = _select_vulkan_api_version(
                 requirements, self.config.requested_vulkan_version
             )
+            trace_startup("Vulkan object creation", "begin")
             self._create_vulkan_objects(api_version)
-            self._create_session_and_swapchains()
+            trace_startup("Vulkan object creation", "complete")
+            # Queue submissions that initialize optional AMD Vulkan resources
+            # must finish before Horizon Link creates its OpenXR session. The
+            # Link runtime currently crashes in its Vulkan dispatch if the
+            # first glow/MSDF setup submission races session initialization.
+            trace_startup("Vulkan glow source prewarm", "begin")
             self._prewarm_vulkan_glow_source()
+            trace_startup("Vulkan glow source prewarm", "complete")
+            trace_startup("MSDF text atlas initialization", "begin")
+            self._initialize_msdf_text_atlas()
+            trace_startup("MSDF text atlas initialization", "complete")
+            trace_startup("MSDF Quad renderer initialization", "begin")
+            self._initialize_msdf_quad_renderer()
+            trace_startup("MSDF Quad renderer initialization", "complete")
+            trace_startup("XR session and primary swapchains", "begin")
+            self._create_session_and_swapchains()
+            trace_startup("XR session and primary swapchains", "complete")
             self._report_projection_composer_boundary()
             self._xr_instance = self.instance
             self._xr_session = self.session
             self._xr_space = self.reference_space
+            trace_startup("controller action setup", "begin")
             self._init_controller_actions()
+            trace_startup("controller action setup", "complete")
+            trace_startup("Filament profile load", "begin")
             self._load_filament_profile()
+            trace_startup("Filament profile load", "complete")
             # Filament Engine and all resources remain owned by the Presenter
             # thread. Filament rejects rendering from a thread that was not
             # adopted by its JobSystem, so native GLB loading cannot migrate
             # the Engine to a background thread.
+            trace_startup("Filament bridge and GLB initialization", "begin")
             self._initialize_filament_bridges()
-            self._initialize_msdf_text_atlas()
-            self._initialize_msdf_quad_renderer()
+            trace_startup("Filament bridge and GLB initialization", "complete")
             self._configure_controller_guide_quad_fallback()
             if self._rocm_backend:
                 # VDXR/AMD rejects tool-quad swapchain creation/enumeration
                 # after the frame loop starts. Build the reusable pool at the
                 # session startup boundary instead.
+                trace_startup("tool Quad swapchain pool", "begin")
                 self._precreate_tool_quad_swapchains()
+                trace_startup("tool Quad swapchain pool", "complete")
             elif self._controller_guide_quad_fallback:
                 # The native guide is now submitted as a pre-created OpenXR
                 # callout Quad on NVIDIA as well. Reserve just that layer here;
                 # creating it on the first tracked frame can make VDXR reject
                 # the swapchain.
+                trace_startup("controller guide Quad swapchains", "begin")
                 self._precreate_tool_quad_swapchains(
                     keys_override=(
                         "controller_proxy_callout",
@@ -2472,12 +2504,17 @@ class OpenXrVulkanPresenter(
                         _SETTINGS_MENU_HANDLE_KEY,
                     ),
                 )
+                trace_startup("controller guide Quad swapchains", "complete")
             else:
+                trace_startup("screen handle Quad swapchains", "begin")
                 self._precreate_tool_quad_swapchains(keys_override=tuple(_HANDLE_QUAD_KEYS))
+                trace_startup("screen handle Quad swapchains", "complete")
             adjustment_keys = _WINDOW_CURSOR_QUAD_KEYS
             if not self._tool_quads_disabled():
                 adjustment_keys += ("screen_osd",)
+            trace_startup("adjustment Quad swapchains", "begin")
             self._precreate_tool_quad_swapchains(keys_override=adjustment_keys)
+            trace_startup("adjustment Quad swapchains", "complete")
             self._initialized = True
         except Exception:
             self.close()
@@ -11045,6 +11082,17 @@ class OpenXrVulkanPresenter(
             # pass from the preceding frame.
             frame_context_count=frame_context_count,
         )
+        runtime_name = str(self._openxr_runtime_name or "").strip().casefold()
+        self.vulkan.force_legacy_queue_submit = bool(
+            self._rocm_backend
+            and runtime_name in {"oculus", "oculus openxr", "meta horizon link"}
+        )
+        if self.vulkan.force_legacy_queue_submit:
+            print(
+                "[OpenXRViewer] AMD Horizon Link compatibility: "
+                "legacy Vulkan queue submit enabled",
+                flush=True,
+            )
         print(
             "[OpenXRViewer] Vulkan queue topology: "
             f"graphics=family{queue_family_index}/queue0 "
@@ -11064,8 +11112,14 @@ class OpenXrVulkanPresenter(
             queue_index=0,
         )
     def _prewarm_vulkan_glow_source(self) -> None:
-        """Warm ROCm Glow after the XR session exists and only when enabled."""
+        """Warm ROCm Glow before OpenXR session queue interception begins."""
         self._prewarmed_glow_backend = None
+        if _env_flag("D2S_OPENXR_SKIP_GLOW_PREWARM"):
+            print(
+                "[OpenXRViewer] Vulkan glow source prewarm skipped by diagnostic override",
+                flush=True,
+            )
+            return
         vulkan_compute_glow = bool(
             os.environ.get("D2S_ROCM_GLOW_VULKAN_COMPUTE", "1").strip().lower()
             not in {"0", "false", "off", "no", "disabled"}
@@ -11081,6 +11135,7 @@ class OpenXrVulkanPresenter(
             )
             return
         try:
+            startup_trace = _env_flag("D2S_OPENXR_STARTUP_TRACE")
             import torch
 
             if getattr(torch.version, "hip", None):
@@ -11088,19 +11143,57 @@ class OpenXrVulkanPresenter(
                     VulkanGlowSourceComputeBackend,
                 )
 
+                if startup_trace:
+                    print(
+                        "[OpenXRViewer] Startup trace: glow backend construction begin",
+                        flush=True,
+                    )
                 prewarm_backend = VulkanGlowSourceComputeBackend(self.vulkan)
                 self._prewarmed_glow_backend = prewarm_backend
+                if startup_trace:
+                    print(
+                        "[OpenXRViewer] Startup trace: glow backend construction complete",
+                        flush=True,
+                    )
+                    print(
+                        "[OpenXRViewer] Startup trace: glow warm tensor allocation begin",
+                        flush=True,
+                    )
                 warm = torch.zeros(
                     (1, 3, 288, 512), dtype=torch.float32, device="cuda"
                 )
+                if startup_trace:
+                    print(
+                        "[OpenXRViewer] Startup trace: glow warm tensor allocation complete",
+                        flush=True,
+                    )
+                    print(
+                        "[OpenXRViewer] Startup trace: glow backend submit begin",
+                        flush=True,
+                    )
                 prewarm_backend.submit(
                     warm,
                     mode="glow",
                     screen_light_only=False,
                     temporal_smoothing_seconds=1.0,
                 )
+                if startup_trace:
+                    print(
+                        "[OpenXRViewer] Startup trace: glow backend submit complete",
+                        flush=True,
+                    )
                 prewarm_backend.acquire(0)
+                if startup_trace:
+                    print(
+                        "[OpenXRViewer] Startup trace: glow backend acquire complete",
+                        flush=True,
+                    )
                 prewarm_backend.release_frame(0)
+                if startup_trace:
+                    print(
+                        "[OpenXRViewer] Startup trace: glow backend release complete",
+                        flush=True,
+                    )
                 # Prewarming only initializes the GPU producer. It must
                 # not change the user's visual effect state: HDR and
                 # Default both start with Glow Off unless the profile,
@@ -11166,9 +11259,22 @@ class OpenXrVulkanPresenter(
             f"format={self.swapchain_format}",
             flush=True,
         )
+        startup_trace = _env_flag("D2S_OPENXR_STARTUP_TRACE")
+        if startup_trace:
+            print(
+                "[OpenXRViewer] Startup trace: "
+                "xrEnumerateViewConfigurationViews begin",
+                flush=True,
+            )
         view_configs = xr.enumerate_view_configuration_views(
             self.instance, self.system_id, self._view_configuration_type
         )
+        if startup_trace:
+            print(
+                "[OpenXRViewer] Startup trace: "
+                f"xrEnumerateViewConfigurationViews complete count={len(view_configs)}",
+                flush=True,
+            )
         if len(view_configs) < 2:
             raise OpenXrVulkanUnavailableError(
                 f"PRIMARY_STEREO returned {len(view_configs)} view(s)"
@@ -11640,6 +11746,13 @@ class OpenXrVulkanPresenter(
             array_size=array_size,
             mip_count=1,
         )
+        startup_trace = _env_flag("D2S_OPENXR_STARTUP_TRACE")
+        if startup_trace:
+            print(
+                "[OpenXRViewer] Startup trace: xrCreateSwapchain begin "
+                f"size={width}x{height} array={array_size} sampled={int(sampled)}",
+                flush=True,
+            )
         try:
             handle = xr.create_swapchain(self.session, create_info)
         except xr.exception.RuntimeFailureError as exc:
@@ -11649,9 +11762,24 @@ class OpenXrVulkanPresenter(
                 flush=True,
             )
             handle = xr.create_swapchain(self.session, create_info)
+        if startup_trace:
+            print(
+                "[OpenXRViewer] Startup trace: xrCreateSwapchain complete",
+                flush=True,
+            )
+            print(
+                "[OpenXRViewer] Startup trace: xrEnumerateSwapchainImages begin",
+                flush=True,
+            )
         images = list(
             xr.enumerate_swapchain_images(handle, xr.SwapchainImageVulkan2KHR)
         )
+        if startup_trace:
+            print(
+                "[OpenXRViewer] Startup trace: "
+                f"xrEnumerateSwapchainImages complete count={len(images)}",
+                flush=True,
+            )
         if not images:
             xr.destroy_swapchain(handle)
             raise OpenXrVulkanUnavailableError(
@@ -14551,6 +14679,14 @@ class OpenXrVulkanPresenter(
 
     def _initialize_msdf_quad_renderer(self) -> None:
         if self.vulkan is None or self._msdf_font_atlas is None:
+            return
+        if _env_flag("D2S_OPENXR_DISABLE_MSDF_QUAD_RENDERER"):
+            self._vulkan_msdf_quad_renderer = None
+            print(
+                "[OpenXRViewer] Vulkan MSDF Quad renderer disabled by diagnostic override; "
+                "legacy Quad text remains available",
+                flush=True,
+            )
             return
         try:
             self._vulkan_msdf_quad_renderer = VulkanMsdfQuadRenderer(

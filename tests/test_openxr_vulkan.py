@@ -6845,7 +6845,9 @@ def test_rocm_glow_prewarm_does_not_auto_enable_visual_glow() -> None:
     initialize = source[source.index("    def initialize(self)") :]
     session_index = initialize.index("_create_session_and_swapchains()")
     prewarm_index = initialize.index("_prewarm_vulkan_glow_source()")
-    assert session_index < prewarm_index
+    msdf_renderer_index = initialize.index("_initialize_msdf_quad_renderer()")
+    assert prewarm_index < session_index
+    assert msdf_renderer_index < session_index
 
 
 @pytest.mark.parametrize(

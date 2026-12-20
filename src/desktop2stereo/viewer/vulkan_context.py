@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import dataclass, field, replace
 from threading import Condition, RLock
@@ -267,6 +268,10 @@ class VulkanContext:
         if int(frame_context_count) < 1:
             raise ValueError("frame_context_count must be at least one")
         self.frame_context_count = int(frame_context_count)
+        # OpenXR may request the legacy submit entry point for a runtime/ICD
+        # compatibility workaround while keeping the same Vulkan device and
+        # synchronization primitives.
+        self.force_legacy_queue_submit = False
         self._owns_instance = bool(owns_instance)
         self._owns_device = bool(owns_device)
         self._command_pool = None
@@ -2406,10 +2411,19 @@ class VulkanContext:
             raise VulkanCapabilityError(
                 "timeline wait requested but the Vulkan context has no timeline semaphore"
             )
-        if self._timeline_semaphore is not None and _supports_submit2(
-            vk,
-            self.device_info.api_version,
-            self.device_info.synchronization2_enabled,
+        force_legacy_submit = bool(
+            getattr(self, "force_legacy_queue_submit", False)
+        ) or os.environ.get(
+            "D2S_VULKAN_FORCE_LEGACY_QUEUE_SUBMIT", ""
+        ).strip().lower() in {"1", "true", "on", "yes", "enabled"}
+        if (
+            not force_legacy_submit
+            and self._timeline_semaphore is not None
+            and _supports_submit2(
+                vk,
+                self.device_info.api_version,
+                self.device_info.synchronization2_enabled,
+            )
         ):
             command_info = vk.VkCommandBufferSubmitInfo(
                 sType=vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
