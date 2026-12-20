@@ -1072,6 +1072,9 @@ class OpenXrVulkanPresenter(
         self.swapchain_format: int | None = None
         self.swapchains: list[_EyeSwapchain] = []
         self._controller_composition_swapchain: _EyeSwapchain | None = None
+        self._controller_eye_composition_swapchains: list[_EyeSwapchain] = []
+        self._controller_eye_composition_depths: list[VulkanDepthAttachment] = []
+        self._controller_eye_composition_available = False
         self._controller_composition_layer_logged = False
         self._controller_depth_composition_logged = False
         self._vulkan_controller_proxy_swapchains: list[_EyeSwapchain] = []
@@ -2515,7 +2518,19 @@ class OpenXrVulkanPresenter(
                 ):
                     self.exit_requested = True
             elif allow_begin and event.type == xr.StructureType.EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
-                self._recreate_reference_space_after_runtime_change()
+                changed = ctypes.cast(
+                    ctypes.byref(event),
+                    ctypes.POINTER(xr.EventDataReferenceSpaceChangePending),
+                ).contents
+                if changed.reference_space_type != self._reference_space_type:
+                    continue
+                self._recreate_reference_space_after_runtime_change(
+                    pose_in_previous_space=(
+                        changed.pose_in_previous_space
+                        if bool(changed.pose_valid)
+                        else None
+                    )
+                )
             elif event.type == xr.StructureType.EVENT_DATA_INSTANCE_LOSS_PENDING:
                 self.exit_requested = True
 
@@ -2528,10 +2543,59 @@ class OpenXrVulkanPresenter(
         self._screen_quad_reprojection_frame_id = None
         self._screen_quad_reprojection_active = False
 
-    def _recreate_reference_space_after_runtime_change(self) -> None:
+    def _transform_room_anchored_components(
+        self, new_from_old: np.ndarray
+    ) -> None:
+        """Keep room-anchored XR poses fixed when a runtime changes its origin."""
+        transform = np.asarray(new_from_old, dtype=np.float64)
+        if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
+            return
+
+        def transform_pose(pose: np.ndarray) -> np.ndarray:
+            return transform @ np.asarray(pose, dtype=np.float64)
+
+        def transform_screen(screen):
+            if screen is None:
+                return None
+            position, width, height, rotation = screen
+            matrix = euler_to_mat4(
+                *(math.radians(float(value)) for value in rotation)
+            ).astype(np.float64)
+            matrix[:3, 3] = np.asarray(position, dtype=np.float64)
+            matrix = transform_pose(matrix)
+            return (
+                tuple(float(value) for value in matrix[:3, 3]),
+                float(width),
+                float(height),
+                self._rotation_delta_euler_degrees(matrix[:3, :3]),
+            )
+
+        self._filament_screen = transform_screen(self._filament_screen)
+        self._filament_screen_initial = transform_screen(
+            self._filament_screen_initial
+        )
+        if self._navigation_pose_world is not None:
+            self._navigation_pose_world = transform_pose(self._navigation_pose_world)
+        menu_pose = self._settings_menu_matrix()
+        if menu_pose is not None:
+            self._set_settings_menu_matrix(transform_pose(menu_pose))
+        if self._keyboard_world_position is not None:
+            keyboard_pose = transform_pose(self._keyboard_pose_mat4())
+            self._keyboard_world_position = keyboard_pose[:3, 3].copy()
+            self._keyboard_world_rotation = keyboard_pose
+            self._keyboard_rotation_offset[:] = 0.0
+            self._keyboard_rotation_resolved_with_head = True
+            self._keyboard_keys = []
+        self._settings_menu.mark_dirty()
+        self._filament_screen_last_persisted_signature = None
+
+    def _recreate_reference_space_after_runtime_change(
+        self, *, pose_in_previous_space: Any | None = None
+    ) -> None:
         """Recreate the base XR space after a runtime relocation event."""
         self._invalidate_cached_composition_layers()
         self._reset_settings_menu_grab()
+        self._clear_screen_window_handles()
         self._filament_screen_head_initialized = False
         if self.xr is None or self.session is None or self._reference_space_type is None:
             self._profile_space_applied = False
@@ -2553,6 +2617,31 @@ class OpenXrVulkanPresenter(
             )
             self._profile_space_applied = False
             return
+        if pose_in_previous_space is not None and self._profile_head_transform is None:
+            try:
+                new_origin_in_previous = _xr_view_pose_to_model_mat4(
+                    pose_in_previous_space
+                ).astype(np.float64)
+                new_from_old = np.linalg.inv(new_origin_in_previous)
+                self._transform_room_anchored_components(new_from_old)
+                self._persist_screen_state(force=True)
+                print(
+                    "[OpenXRViewer] Preserved 6DoF screen and panel poses across "
+                    "reference-space origin change",
+                    flush=True,
+                )
+            except (ValueError, np.linalg.LinAlgError, TypeError) as exc:
+                print(
+                    "[OpenXRViewer] Could not preserve room-anchored poses across "
+                    f"reference-space change: {type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+        elif pose_in_previous_space is None:
+            print(
+                "[OpenXRViewer] Runtime changed reference-space origin without a "
+                "valid pose; retaining component coordinates",
+                flush=True,
+            )
         old_space = self.reference_space
         self.reference_space = new_space
         self._xr_space = new_space
@@ -4408,6 +4497,7 @@ class OpenXrVulkanPresenter(
             snap_to_screen and has_smoothed_ray and not self._screen_crop_editing
             and not self._keyboard_visible
             and not self._window_handle_hover and self._window_handle_grab is None
+            and self._foreground_panel_ray_distance(origin, direction) is None
         ):
             # The smoothed ray may leave the finite screen by a small amount
             # while the unsmoothed hand pose is still close to an edge. Copy
@@ -4454,7 +4544,32 @@ class OpenXrVulkanPresenter(
     def _controller_visual_ray(self, hand: int):
         if self._window_cursor_hits[hand] is not None:
             return self._controller_interaction_ray(hand, snap_to_screen=False)
+        if self._settings_menu.visible or self._navigation_open:
+            origin, direction = self._controller_interaction_ray(hand, snap_to_screen=False)
+            if origin is not None and direction is not None and self._foreground_panel_ray_distance(
+                origin, direction
+            ) is not None:
+                return origin, direction
         return self._controller_interaction_ray(hand)
+
+    def _foreground_panel_ray_distance(self, origin, direction) -> float | None:
+        """Intersect visible panel surfaces, including blank space between buttons."""
+        panels = []
+        if self._settings_menu.visible:
+            pose = self._settings_menu_matrix()
+            if pose is not None:
+                panels.append((pose, self._settings_menu_world_size))
+        if self._navigation_open and self._head_position_w is not None and self._head_model_matrix is not None:
+            panels.append((self._navigation_panel_pose(NAVIGATION_WORLD_SIZE), NAVIGATION_WORLD_SIZE))
+        distances = []
+        for pose, size in panels:
+            hit = self._keyboard_ray_local(origin, direction, pose)
+            if hit is None:
+                continue
+            distance, x, y = hit
+            if distance > 0.0 and abs(x) <= size[0] * 0.5 and abs(y) <= size[1] * 0.5:
+                distances.append(float(distance))
+        return min(distances) if distances else None
 
     def _settings_menu_grab_ray_direction(
         self, hand: int, origin: np.ndarray, fallback: np.ndarray
@@ -4512,6 +4627,11 @@ class OpenXrVulkanPresenter(
         if hit is None:
             return None
         point = self._screen_uv_to_world(*hit)
+        panel_distance = self._foreground_panel_ray_distance(origin, direction)
+        if point is not None and panel_distance is not None and panel_distance < float(
+            np.dot(point - origin, direction)
+        ):
+            return None
         if point is not None and self._keyboard_blocks_ray_before(
             origin, direction, float(np.dot(point - origin, direction))
         ):
@@ -10551,6 +10671,19 @@ class OpenXrVulkanPresenter(
             except Exception:
                 pass
         self._vulkan_controller_proxy_swapchains.clear()
+        for eye in reversed(self._controller_eye_composition_swapchains):
+            try:
+                self._destroy_projection_swapchain(eye)
+            except Exception:
+                pass
+        self._controller_eye_composition_swapchains.clear()
+        for depth in self._controller_eye_composition_depths:
+            try:
+                depth.close()
+            except Exception:
+                pass
+        self._controller_eye_composition_depths.clear()
+        self._controller_eye_composition_available = False
         for attachment in self._filament_depth_attachments:
             try:
                 attachment.close()
@@ -11412,6 +11545,13 @@ class OpenXrVulkanPresenter(
         for eye in reversed(self._vulkan_controller_proxy_swapchains):
             self._destroy_projection_swapchain(eye)
         self._vulkan_controller_proxy_swapchains.clear()
+        for eye in reversed(self._controller_eye_composition_swapchains):
+            self._destroy_projection_swapchain(eye)
+        self._controller_eye_composition_swapchains.clear()
+        for depth in self._controller_eye_composition_depths:
+            depth.close()
+        self._controller_eye_composition_depths.clear()
+        self._controller_eye_composition_available = False
         for attachment in self._filament_depth_attachments:
             attachment.close()
         self._filament_depth_attachments.clear()
@@ -12879,6 +13019,7 @@ class OpenXrVulkanPresenter(
                     f"{self._controller_callout_rgba.shape[0]} locale={language}",
                     flush=True,
                 )
+            self._initialize_controller_eye_composition_layers(bridge)
             self._apply_filament_scene_exposure_to_bridge(bridge)
             bridge.set_skybox_brightness(self._filament_skybox_brightness)
             self._apply_filament_bridge_lighting(bridge)
@@ -12890,6 +13031,74 @@ class OpenXrVulkanPresenter(
             raise
         finally:
             file_reader.shutdown(wait=True)
+
+    def _initialize_controller_eye_composition_layers(self, bridge: Any) -> None:
+        """Create independent transparent per-eye targets for full Filament controls."""
+        self._controller_eye_composition_available = False
+        if (
+            self._vulkan_controller_proxy_enabled
+            or self._multiview_active
+            or self._single_sbs_projection_active
+            or len(self.swapchains) != 2
+            or self._controller_brand is None
+            or getattr(self._controller_brand, "left_glb", None) is None
+            or getattr(self._controller_brand, "right_glb", None) is None
+            or not bool(getattr(bridge, "controller_abi_available", False))
+            or not bool(
+                getattr(bridge, "controller_eye_composition_layer_abi_available", False)
+            )
+        ):
+            return
+        try:
+            eye_targets: list[_EyeSwapchain] = []
+            depths: list[VulkanDepthAttachment] = []
+            for eye in self.swapchains:
+                eye_targets.append(
+                    self._create_projection_swapchain(eye.width, eye.height)
+                )
+                depths.append(VulkanDepthAttachment(
+                    self.vulkan,
+                    eye.width,
+                    eye.height,
+                    label=f"openxr-controller-overlay-eye{len(depths)}",
+                ))
+            for eye_index, eye_target in enumerate(eye_targets):
+                depth = depths[eye_index]
+                bridge.create_controller_overlay_eye_swapchain(
+                    eye_index,
+                    (image.image for image in eye_target.images),
+                    format=self.swapchain_format,
+                    width=eye_target.width,
+                    height=eye_target.height,
+                    depth_image=depth.image,
+                    depth_format=depth.format,
+                )
+            self._controller_eye_composition_swapchains = eye_targets
+            self._controller_eye_composition_depths = depths
+            self._controller_eye_composition_available = True
+            print(
+                "[OpenXRViewer] Full Filament controller Projection ready: "
+                "per-eye transparent swapchains=2; screen Quad may stay active",
+                flush=True,
+            )
+        except Exception as exc:
+            for eye in reversed(locals().get("eye_targets", [])):
+                try:
+                    self._destroy_projection_swapchain(eye)
+                except Exception:
+                    pass
+            for depth in locals().get("depths", []):
+                try:
+                    depth.close()
+                except Exception:
+                    pass
+            self._controller_eye_composition_swapchains.clear()
+            self._controller_eye_composition_depths.clear()
+            print(
+                "[OpenXRViewer] Full Filament controller Projection unavailable; "
+                f"using shared screen Projection: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
 
     def _report_projection_composer_boundary(self) -> None:
         print(
@@ -13128,13 +13337,19 @@ class OpenXrVulkanPresenter(
         right_axis = aim_matrix[:3, 0].astype(np.float64)
         right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
         beam_origin = origin.astype(np.float64) + direction * 0.11
+        length = 0.4
+        panel_distance = self._foreground_panel_ray_distance(origin, direction)
+        if panel_distance is not None:
+            length = min(length, panel_distance - 0.11 - 0.002)
+        if length <= 0.0:
+            return None
         normal_axis = np.cross(right_axis, direction)
         normal_axis /= max(float(np.linalg.norm(normal_axis)), 1e-8)
         right_axis = np.cross(direction, normal_axis)
         right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
         laser_matrix = np.eye(4, dtype=np.float32)
         laser_matrix[:3, 0] = (right_axis * 0.006).astype(np.float32)
-        laser_matrix[:3, 1] = (direction * 0.4).astype(np.float32)
+        laser_matrix[:3, 1] = (direction * length).astype(np.float32)
         laser_matrix[:3, 2] = (normal_axis * 0.006).astype(np.float32)
         laser_matrix[:3, 3] = beam_origin.astype(np.float32)
         return laser_matrix
@@ -14581,22 +14796,12 @@ class OpenXrVulkanPresenter(
                             hand, np.eye(4, dtype=np.float32), visible=False
                         )
                         continue
-                    right_axis = aim_matrix[:3, 0].astype(np.float64)
-                    right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
-                    # Start the beam just beyond the grip shell.
-                    beam_origin = (
-                        smoothed_origin.astype(np.float64) + direction * 0.11
+                    laser_matrix = self._projection_laser_model(hand)
+                    bridge.set_controller_laser(
+                        hand,
+                        laser_matrix if laser_matrix is not None else np.eye(4, dtype=np.float32),
+                        visible=laser_matrix is not None,
                     )
-                    normal_axis = np.cross(right_axis, direction)
-                    normal_axis /= max(float(np.linalg.norm(normal_axis)), 1e-8)
-                    right_axis = np.cross(direction, normal_axis)
-                    right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
-                    laser_matrix = np.eye(4, dtype=np.float32)
-                    laser_matrix[:3, 0] = (right_axis * 0.006).astype(np.float32)
-                    laser_matrix[:3, 1] = (direction * 0.4).astype(np.float32)
-                    laser_matrix[:3, 2] = (normal_axis * 0.006).astype(np.float32)
-                    laser_matrix[:3, 3] = beam_origin.astype(np.float32)
-                    bridge.set_controller_laser(hand, laser_matrix, visible=True)
         self._filament_controller_overlay_empty = bool(
             not any_controller_visible
             and getattr(bridge, "controller_visibility_abi_available", False)
@@ -17167,42 +17372,85 @@ class OpenXrVulkanPresenter(
     ) -> Any | None:
         bridge = self.filament_bridge
         swapchain = self._controller_composition_swapchain
-        if (
-            bridge is None
-            or swapchain is None
+        if bridge is None:
+            return None
+        started = time.perf_counter()
+        if getattr(self, "_controller_eye_composition_available", False):
+            if len(self._controller_eye_composition_swapchains) != 2 or len(views) < 2:
+                self._controller_eye_composition_available = False
+                return None
+            try:
+                for eye_index, eye_swapchain in enumerate(
+                    self._controller_eye_composition_swapchains
+                ):
+                    bridge.set_active_eye(eye_index)
+                    _update_filament_camera(
+                        bridge,
+                        views[eye_index],
+                        near_plane=self._profile_near_plane,
+                        far_plane=self._profile_far_plane,
+                    )
+                    with _acquired_swapchain_image(
+                        self.xr, eye_swapchain
+                    ) as image_index:
+                        with getattr(self.vulkan, "_lock", nullcontext()):
+                            bridge.render_controller_overlay_eye(eye_index, image_index)
+            except Exception as exc:
+                self._controller_eye_composition_available = False
+                print(
+                    "[OpenXRViewer] Full Filament controller layer failed; "
+                    f"screen will return to shared Projection: {type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+                return None
+        elif (
+            swapchain is None
             or not self._multiview_active
             or not bool(
-                getattr(
-                    bridge, "controller_composition_layer_abi_available", False
-                )
+                getattr(bridge, "controller_composition_layer_abi_available", False)
             )
         ):
             return None
-        started = time.perf_counter()
-        with _acquired_swapchain_image(self.xr, swapchain) as image_index:
-            with getattr(self.vulkan, "_lock", nullcontext()):
-                bridge.render_controller_composition_layer(image_index)
+        else:
+            with _acquired_swapchain_image(self.xr, swapchain) as image_index:
+                with getattr(self.vulkan, "_lock", nullcontext()):
+                    bridge.render_controller_composition_layer(image_index)
         if self._on_breakdown_add_time is not None:
             self._on_breakdown_add_time(
                 "openxr_controller_composition_layer",
                 time.perf_counter() - started,
             )
+        composition_swapchains = (
+            self._controller_eye_composition_swapchains
+            if getattr(self, "_controller_eye_composition_available", False)
+            else [swapchain]
+        )
+        try:
+            layer = OpenXrCompositionBuilder(
+                self.xr, self.reference_space
+            ).projection_layer(
+                views,
+                composition_swapchains,
+                layer_flags=(
+                    self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
+                ),
+            )
+        except Exception as exc:
+            self._controller_eye_composition_available = False
+            print(
+                "[OpenXRViewer] Controller composition layer build failed; "
+                f"screen will return to shared Projection: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
+            return None
         if not self._controller_composition_layer_logged:
             self._controller_composition_layer_logged = True
             print(
                 "[OpenXRViewer] Controller composition layer active: "
-                "order=projection->quad->controller/laser/guide",
+                "order=screen-quad->full-controller-projection->foreground-ui",
                 flush=True,
             )
-        return OpenXrCompositionBuilder(
-            self.xr, self.reference_space
-        ).projection_layer(
-            views,
-            [swapchain],
-            layer_flags=(
-                self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
-            ),
-        )
+        return layer
 
     def _render_vulkan_controller_proxy_layer(
         self, views: list[Any]
@@ -19154,7 +19402,11 @@ class OpenXrVulkanPresenter(
         effects into one Projection target instead. Idle media playback keeps the
         faster Quad path.
         """
-        if self._controller_input_disabled or self._vulkan_controller_proxy_enabled:
+        if (
+            self._controller_input_disabled
+            or self._vulkan_controller_proxy_enabled
+            or getattr(self, "_controller_eye_composition_available", False)
+        ):
             return False
         bridge = self.filament_bridge
         if bridge is None or not bool(

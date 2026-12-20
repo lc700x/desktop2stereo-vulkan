@@ -219,6 +219,7 @@ class FilamentVulkanBridge:
         self._controller_overlay_abi_available = False
         self._controller_overlay_batch_abi_available = False
         self._controller_composition_layer_abi_available = False
+        self._controller_eye_composition_layer_abi_available = False
         self._background_frame_abi_available = False
         self._async_submit_abi_available = False
         self._stereo_batch_submit_abi_available = False
@@ -300,6 +301,10 @@ class FilamentVulkanBridge:
     @property
     def controller_composition_layer_abi_available(self) -> bool:
         return self._controller_composition_layer_abi_available
+
+    @property
+    def controller_eye_composition_layer_abi_available(self) -> bool:
+        return self._controller_eye_composition_layer_abi_available
 
     @property
     def background_frame_abi_available(self) -> bool:
@@ -421,23 +426,6 @@ class FilamentVulkanBridge:
         function = getattr(
             self._library, "filament_bridge_create_eye_swapchain_with_depth", None
         )
-
-    def get_depth_attachment(self, eye_index: int) -> tuple[int, int] | None:
-        """Return the borrowed native depth image and format when ready."""
-        self._ensure_loaded()
-        function = getattr(self._library, "filament_bridge_get_depth_attachment", None)
-        if function is None:
-            return None
-        image = ctypes.c_void_p()
-        format_value = ctypes.c_int32()
-        if not function(
-            self._handle,
-            int(eye_index),
-            ctypes.byref(image),
-            ctypes.byref(format_value),
-        ):
-            return None
-        return int(image.value or 0), int(format_value.value)
         if function is None:
             raise FilamentBridgeError("Filament depth swapchain ABI is unavailable")
         array_type = ctypes.c_void_p * len(values)
@@ -455,6 +443,23 @@ class FilamentVulkanBridge:
             ),
             "create_eye_swapchain_with_depth",
         )
+
+    def get_depth_attachment(self, eye_index: int) -> tuple[int, int] | None:
+        """Return the borrowed native depth image and format when ready."""
+        self._ensure_loaded()
+        function = getattr(self._library, "filament_bridge_get_depth_attachment", None)
+        if function is None:
+            return None
+        image = ctypes.c_void_p()
+        format_value = ctypes.c_int32()
+        if not function(
+            self._handle,
+            int(eye_index),
+            ctypes.byref(image),
+            ctypes.byref(format_value),
+        ):
+            return None
+        return int(image.value or 0), int(format_value.value)
 
     def create_stereo_swapchain(
         self,
@@ -558,6 +563,48 @@ class FilamentVulkanBridge:
                 self._handle
             ),
             "render_controller_composition_layer",
+        )
+
+    def create_controller_overlay_eye_swapchain(
+        self, eye_index: int, image_handles: Iterable[Any], *, format: int,
+        width: int, height: int, depth_image: Any, depth_format: int,
+    ) -> None:
+        self._ensure_loaded()
+        if not self._controller_eye_composition_layer_abi_available:
+            raise FilamentBridgeError("Per-eye controller composition ABI is unavailable")
+        values = [ctypes.c_void_p(_as_pointer_value(image)) for image in image_handles]
+        if not values or depth_image is None:
+            raise ValueError("per-eye controller swapchain requires images and depth")
+        array_type = ctypes.c_void_p * len(values)
+        self._check_result(
+            self._library.filament_bridge_create_controller_overlay_eye_swapchain_with_depth(
+                self._handle, int(eye_index), array_type(*values), len(values),
+                int(format), int(width), int(height),
+                ctypes.c_void_p(_as_pointer_value(depth_image)), int(depth_format),
+            ),
+            "create_controller_overlay_eye_swapchain",
+        )
+
+    def render_controller_overlay_eye(self, eye_index: int, image_index: int) -> None:
+        self._ensure_loaded()
+        if not self._controller_eye_composition_layer_abi_available:
+            raise FilamentBridgeError("Per-eye controller composition ABI is unavailable")
+        eye = int(eye_index)
+        self._check_result(
+            self._library.filament_bridge_set_active_eye(self._handle, eye),
+            "set_active_eye",
+        )
+        self._check_result(
+            self._library.filament_bridge_set_controller_overlay_eye_acquired_image(
+                self._handle, eye, int(image_index)
+            ),
+            "set_controller_overlay_eye_acquired_image",
+        )
+        self._check_result(
+            self._library.filament_bridge_render_controller_overlay_eye(
+                self._handle, eye
+            ),
+            "render_controller_overlay_eye",
         )
 
     def set_active_eye(self, eye_index: int) -> None:
@@ -1220,6 +1267,31 @@ class FilamentVulkanBridge:
         library.filament_bridge_create_vulkan.restype = ctypes.c_void_p
         library.filament_bridge_destroy.argtypes = [ctypes.c_void_p]
         library.filament_bridge_destroy.restype = None
+        create_controller_eye = getattr(
+            library,
+            "filament_bridge_create_controller_overlay_eye_swapchain_with_depth",
+            None,
+        )
+        set_controller_eye_image = getattr(
+            library, "filament_bridge_set_controller_overlay_eye_acquired_image", None
+        )
+        render_controller_eye = getattr(
+            library, "filament_bridge_render_controller_overlay_eye", None
+        )
+        if all((create_controller_eye, set_controller_eye_image, render_controller_eye)):
+            create_controller_eye.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+                ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32,
+                ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int32,
+            ]
+            create_controller_eye.restype = ctypes.c_int
+            set_controller_eye_image.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+            ]
+            set_controller_eye_image.restype = ctypes.c_int
+            render_controller_eye.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            render_controller_eye.restype = ctypes.c_int
+            self._controller_eye_composition_layer_abi_available = True
         library.filament_bridge_create_swapchain.argtypes = [
             ctypes.c_void_p,
             ctypes.POINTER(ctypes.c_void_p),

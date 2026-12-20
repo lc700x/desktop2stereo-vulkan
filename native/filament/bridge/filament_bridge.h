@@ -93,6 +93,15 @@ FILAMENT_BRIDGE_API int filament_bridge_set_controller_overlay_acquired_image(
         FilamentBridge* bridge, uint32_t image_index);
 FILAMENT_BRIDGE_API int filament_bridge_render_controller_composition_layer(
         FilamentBridge* bridge);
+FILAMENT_BRIDGE_API int filament_bridge_create_controller_overlay_eye_swapchain_with_depth(
+        FilamentBridge* bridge, uint32_t eye_index,
+        const void* const* image_handles, uint32_t image_count,
+        int32_t format, uint32_t width, uint32_t height,
+        const void* depth_image_handle, int32_t depth_format);
+FILAMENT_BRIDGE_API int filament_bridge_set_controller_overlay_eye_acquired_image(
+        FilamentBridge* bridge, uint32_t eye_index, uint32_t image_index);
+FILAMENT_BRIDGE_API int filament_bridge_render_controller_overlay_eye(
+        FilamentBridge* bridge, uint32_t eye_index);
 FILAMENT_BRIDGE_API int filament_bridge_set_active_eye(
         FilamentBridge* bridge, uint32_t eye_index);
 FILAMENT_BRIDGE_API int filament_bridge_set_acquired_image(

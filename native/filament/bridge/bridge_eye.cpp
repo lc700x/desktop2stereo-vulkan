@@ -351,6 +351,95 @@ int bridge_eye_render_controller_composition_layer(FilamentBridge* bridge) {
     return 1;
 }
 
+int bridge_eye_create_controller_overlay_eye_swapchain_with_depth(
+        FilamentBridge* bridge, uint32_t eye_index,
+        const void* const* image_handles, uint32_t image_count,
+        int32_t format, uint32_t width, uint32_t height,
+        const void* depth_image_handle, int32_t depth_format) {
+    if (!bridge || !bridge->engine || !bridge->platform || eye_index >= 2 ||
+            !image_handles || image_count == 0 || width == 0 || height == 0) {
+        return 0;
+    }
+    auto& swapchain = bridge->controller_eye_overlay_swapchains[eye_index];
+    auto*& external_swapchain =
+            bridge->controller_eye_overlay_external_swapchains[eye_index];
+    if (swapchain) {
+        bridge->engine->destroy(swapchain);
+        swapchain = nullptr;
+        external_swapchain = nullptr;
+    }
+    auto* external = bridge->platform->create_external_swapchain(
+            image_handles, image_count, static_cast<VkFormat>(format),
+            width, height, 1);
+    if (!external) {
+        bridge_set_error(bridge, "Invalid per-eye controller swapchain images");
+        return 0;
+    }
+    external_swapchain = static_cast<OpenXrVulkanPlatform::ExternalSwapChain*>(external);
+    external_swapchain->depth = depth_image_handle
+            ? reinterpret_cast<VkImage>(const_cast<void*>(depth_image_handle))
+            : VK_NULL_HANDLE;
+    external_swapchain->depth_format = depth_image_handle
+            ? static_cast<VkFormat>(depth_format)
+            : VK_FORMAT_UNDEFINED;
+    uint64_t flags = 0;
+    if (static_cast<VkFormat>(format) == VK_FORMAT_R8G8B8A8_SRGB ||
+            static_cast<VkFormat>(format) == VK_FORMAT_B8G8R8A8_SRGB) {
+        flags = filament::SwapChain::CONFIG_SRGB_COLORSPACE;
+    }
+    swapchain = bridge->engine->createSwapChain(external, flags);
+    if (!swapchain) {
+        bridge->platform->destroy(external);
+        external_swapchain = nullptr;
+        bridge_set_error(bridge, "Filament per-eye controller SwapChain creation failed");
+        return 0;
+    }
+    auto& eye = bridge->eyes[eye_index];
+    eye.controller_view->setViewport(filament::Viewport{0, 0, width, height});
+    eye.controller_view->setBlendMode(filament::View::BlendMode::TRANSLUCENT);
+    eye.controller_view->setPostProcessingEnabled(false);
+    eye.controller_view->setChannelDepthClearEnabled(0, true);
+    eye.controller_view->setChannelDepthClearEnabled(2, true);
+    eye.foreground_view->setVisibleLayers(
+            0xff, static_cast<uint8_t>(0x02u | (1u << kScreenLayerBase)));
+    std::fprintf(stderr,
+            "[FilamentBridge] per-eye controller layer created eye=%u images=%u extent=%ux%u depth=%p\n",
+            eye_index, image_count, width, height,
+            reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(external_swapchain->depth)));
+    std::fflush(stderr);
+    return 1;
+}
+
+int bridge_eye_set_controller_overlay_eye_acquired_image(
+        FilamentBridge* bridge, uint32_t eye_index, uint32_t image_index) {
+    if (!bridge || !bridge->platform || eye_index >= 2 ||
+            !bridge->controller_eye_overlay_external_swapchains[eye_index]) {
+        return 0;
+    }
+    return bridge->platform->set_pending_image(
+            bridge->controller_eye_overlay_external_swapchains[eye_index],
+            image_index) ? 1 : 0;
+}
+
+int bridge_eye_render_controller_overlay_eye(
+        FilamentBridge* bridge, uint32_t eye_index) {
+    if (!bridge || !bridge->renderer || !bridge->engine || eye_index >= 2 ||
+            !bridge->controller_eye_overlay_swapchains[eye_index] ||
+            bridge->frame_active) {
+        return 0;
+    }
+    set_renderer_clear_alpha(bridge, 0.0);
+    auto* swapchain = bridge->controller_eye_overlay_swapchains[eye_index];
+    if (!bridge->renderer->beginFrame(swapchain)) {
+        bridge_set_error(bridge, "Filament per-eye controller beginFrame failed");
+        return 0;
+    }
+    bridge->renderer->render(bridge->eyes[eye_index].controller_view);
+    bridge->renderer->endFrame();
+    bridge->engine->flushAndWait();
+    return 1;
+}
+
 int bridge_eye_set_active(FilamentBridge* bridge, uint32_t eye_index) {
     if (!bridge || eye_index >= bridge->eyes.size()) return 0;
     if (bridge->frame_active || bridge->eyes[eye_index].frame_active) return 0;

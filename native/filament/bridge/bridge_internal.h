@@ -306,6 +306,9 @@ struct FilamentBridge {
     OpenXrVulkanPlatform::ExternalSwapChain* external_swapchain = nullptr;
     filament::SwapChain* controller_overlay_swapchain = nullptr;
     OpenXrVulkanPlatform::ExternalSwapChain* controller_overlay_external_swapchain = nullptr;
+    std::array<filament::SwapChain*, 2> controller_eye_overlay_swapchains{};
+    std::array<OpenXrVulkanPlatform::ExternalSwapChain*, 2>
+            controller_eye_overlay_external_swapchains{};
     OpenXrVulkanPlatform* platform = nullptr;
     utils::Entity fill_light;
     utils::Entity controller_top_light;

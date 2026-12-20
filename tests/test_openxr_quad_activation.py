@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import numpy as np
@@ -7,7 +8,11 @@ import pytest
 
 from app_runtime.output_contract import VulkanStereoOutputFrame
 from viewer.vulkan_resources import VulkanImageResource
-from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter, _acquired_swapchain_pair
+from xr_viewer.core_openxr_vulkan import (
+    OpenXrCompositionBuilder,
+    OpenXrVulkanPresenter,
+    _acquired_swapchain_pair,
+)
 
 
 def test_quad_glow_is_opt_in(monkeypatch) -> None:
@@ -30,6 +35,115 @@ def test_nvidia_static_controller_guide_uses_openxr_quad(monkeypatch) -> None:
     presenter._configure_controller_guide_quad_fallback()
 
     assert presenter._controller_guide_quad_fallback is True
+
+
+def test_ready_full_controller_projection_does_not_force_screen_projection() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._controller_eye_composition_available = True
+    presenter._vulkan_controller_proxy_enabled = False
+    presenter._controller_input_disabled = False
+    presenter.filament_bridge = SimpleNamespace(controller_overlay_abi_available=True)
+    presenter._frame_now = 5.0
+    presenter._grip_mat_l = np.eye(4)
+    presenter._grip_mat_r = None
+    presenter._laser_last_move_l = 5.0
+    presenter._controller_guide_quad_fallback = False
+    presenter._controller_guide_diagnostics = {}
+
+    assert presenter._controller_overlay_requires_projection_screen() is False
+
+    presenter._controller_eye_composition_available = False
+    assert presenter._controller_overlay_requires_projection_screen() is True
+
+
+def test_full_controller_projection_is_inserted_before_foreground_tool_quads() -> None:
+    presenter = OpenXrVulkanPresenter()
+    screen_quad, guide_quad, foreground_menu_quad = object(), object(), object()
+    controller_projection = object()
+    presenter._last_quad_layers = [screen_quad, guide_quad, foreground_menu_quad]
+    presenter._foreground_quad_count = 1
+
+    ordered = presenter._order_quad_and_controller_layers(controller_projection)
+
+    assert ordered == [screen_quad, guide_quad, controller_projection, foreground_menu_quad]
+
+
+def test_full_controller_projection_renders_both_eye_swapchains(monkeypatch) -> None:
+    acquired: list[object] = []
+    selected_eyes: list[int] = []
+    rendered: list[tuple[int, int]] = []
+
+    @contextmanager
+    def acquire(_xr, swapchain):
+        acquired.append(swapchain.handle)
+        yield int(swapchain.handle)
+
+    class Bridge:
+        def set_active_eye(self, eye_index: int) -> None:
+            selected_eyes.append(eye_index)
+
+        def render_controller_overlay_eye(self, eye_index: int, image_index: int) -> None:
+            rendered.append((eye_index, image_index))
+
+    monkeypatch.setattr("xr_viewer.core_openxr_vulkan._acquired_swapchain_image", acquire)
+    monkeypatch.setattr("xr_viewer.core_openxr_vulkan._update_filament_camera", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        OpenXrCompositionBuilder,
+        "projection_layer",
+        lambda _self, views, swapchains, **_kwargs: (views, swapchains),
+    )
+    presenter = OpenXrVulkanPresenter()
+    presenter._controller_eye_composition_available = True
+    presenter._controller_eye_composition_swapchains = [
+        SimpleNamespace(handle=0), SimpleNamespace(handle=1)
+    ]
+    presenter.filament_bridge = Bridge()
+    presenter._profile_near_plane = 0.05
+    presenter._profile_far_plane = 100.0
+    presenter._controller_composition_layer_logged = False
+    presenter.xr = SimpleNamespace(
+        CompositionLayerFlags=SimpleNamespace(BLEND_TEXTURE_SOURCE_ALPHA_BIT=7)
+    )
+    presenter.reference_space = object()
+
+    layer = presenter._render_controller_composition_layer([object(), object()])
+
+    assert layer is not None
+    assert acquired == [0, 1]
+    assert selected_eyes == [0, 1]
+    assert rendered == [(0, 0), (1, 1)]
+
+
+def test_failed_full_controller_projection_disables_quad_split_for_next_frame(
+    monkeypatch,
+) -> None:
+    @contextmanager
+    def acquire(_xr, swapchain):
+        yield int(swapchain.handle)
+
+    class Bridge:
+        def set_active_eye(self, _eye_index: int) -> None:
+            pass
+
+        def render_controller_overlay_eye(self, eye_index: int, _image_index: int) -> None:
+            if eye_index == 1:
+                raise RuntimeError("right eye render failed")
+
+    monkeypatch.setattr("xr_viewer.core_openxr_vulkan._acquired_swapchain_image", acquire)
+    monkeypatch.setattr("xr_viewer.core_openxr_vulkan._update_filament_camera", lambda *_a, **_k: None)
+    presenter = OpenXrVulkanPresenter()
+    presenter._controller_eye_composition_available = True
+    presenter._controller_eye_composition_swapchains = [
+        SimpleNamespace(handle=0), SimpleNamespace(handle=1)
+    ]
+    presenter.filament_bridge = Bridge()
+    presenter._profile_near_plane = 0.05
+    presenter._profile_far_plane = 100.0
+    presenter.xr = SimpleNamespace()
+    presenter.reference_space = object()
+
+    assert presenter._render_controller_composition_layer([object(), object()]) is None
+    assert presenter._controller_eye_composition_available is False
 
 
 def test_projection_skip_ignores_tracked_grip_without_visible_overlay() -> None:

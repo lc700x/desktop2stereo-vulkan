@@ -6089,6 +6089,51 @@ def test_authored_profile_accepts_runtime_reference_space_change() -> None:
     assert destroyed == ["calibrated-space"]
 
 
+def test_reference_space_rebase_preserves_6dof_screen_and_component_poses() -> None:
+    class FakeXr:
+        ReferenceSpaceCreateInfo = xr.ReferenceSpaceCreateInfo
+
+        @staticmethod
+        def create_reference_space(_session, _create_info):
+            return "replacement-base-space"
+
+        @staticmethod
+        def destroy_space(_space):
+            pass
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.xr = FakeXr
+    presenter.session = object()
+    presenter._reference_space_type = xr.ReferenceSpaceType.STAGE
+    presenter.reference_space = "old-base-space"
+    presenter._xr_space = "old-base-space"
+    presenter._profile_head_transform = None
+    presenter._filament_screen = ((0.0, 1.7, -3.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._filament_screen_initial = presenter._filament_screen
+    presenter._navigation_pose_world = np.eye(4, dtype=np.float64)
+    presenter._navigation_pose_world[:3, 3] = (0.1, 1.0, -1.0)
+    presenter._settings_menu_pose = ((0.2, 1.2, -1.5), (0.0, 0.0, 0.0, 1.0))
+    presenter._keyboard_world_position = np.asarray((0.3, 1.1, -1.7))
+    presenter._keyboard_world_rotation = np.eye(4, dtype=np.float64)
+    presenter._keyboard_world_rotation[:3, 3] = presenter._keyboard_world_position
+
+    # Runtime reports the new reference-space origin 0.5 m above the old one.
+    pose_in_previous_space = SimpleNamespace(
+        position=SimpleNamespace(x=0.0, y=0.5, z=0.0),
+        orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+    )
+    presenter._recreate_reference_space_after_runtime_change(
+        pose_in_previous_space=pose_in_previous_space
+    )
+
+    assert presenter.reference_space == "replacement-base-space"
+    assert presenter._filament_screen[0][1] == pytest.approx(1.2)
+    assert presenter._filament_screen_initial[0][1] == pytest.approx(1.2)
+    assert presenter._navigation_pose_world[1, 3] == pytest.approx(0.5)
+    assert presenter._settings_menu_pose[0][1] == pytest.approx(0.7)
+    assert presenter._keyboard_world_position[1] == pytest.approx(0.6)
+
+
 def test_auto_center_profile_recalibrates_after_reference_space_change() -> None:
     destroyed = []
 
@@ -6927,6 +6972,42 @@ def test_projection_laser_packs_legacy_beam_transform_and_animation() -> None:
     assert values[8:12] == pytest.approx((0.0, 0.006, 0.0, 0.0))
     assert values[12:16] == pytest.approx((0.0, 0.0, -0.11, 1.0))
     assert values[16] == pytest.approx(12.0)
+
+
+@pytest.mark.parametrize("hand", (0, 1))
+@pytest.mark.parametrize("panel", ("navigation", "settings"))
+def test_foreground_panel_stops_laser_and_screen_hit(hand, panel):
+    presenter = OpenXrVulkanPresenter()
+    presenter._frame_now = 12.0
+    presenter._laser_last_move_l = presenter._laser_last_move_r = 11.0
+    presenter._grip_mat_l = presenter._grip_mat_r = np.eye(4)
+    presenter._aim_mat_l = presenter._aim_mat_r = np.eye(4)
+    origin = np.zeros(3)
+    direction = np.asarray((0.0, 0.0, -1.0))
+    presenter._controller_interaction_ray = lambda _hand, **_: (origin.copy(), direction.copy())
+    pose = np.eye(4)
+    pose[2, 3] = -0.3
+    if panel == "navigation":
+        presenter._navigation_open = True
+        presenter._head_position_w = np.zeros(3)
+        presenter._head_model_matrix = np.eye(4)
+        presenter._navigation_panel_pose = lambda _: pose.copy()
+    else:
+        presenter._settings_menu.open()
+        presenter._settings_menu_matrix = lambda: pose.copy()
+    presenter._screen_ray_hit = lambda *a, **kw: (0.5, 0.5)
+    presenter._screen_uv_to_world = lambda *a: np.asarray((0.0, 0.0, -2.0))
+
+    beam = presenter._projection_laser_model(hand)
+
+    assert beam is not None
+    endpoint = beam[:3, 3] + beam[:3, 1]
+    assert endpoint[2] == pytest.approx(-0.298)
+    assert presenter._screen_ray_hit_for_hand(hand) is None
+    # A finite panel blocks its surface, not the entire plane outside it.
+    pose[0, 3] = 10.0
+    assert presenter._foreground_panel_ray_distance(origin, direction) is None
+    assert np.linalg.norm(presenter._projection_laser_model(hand)[:3, 1]) == pytest.approx(0.4)
 
 
 def test_screen_resolution_log_reports_source_and_projected_pixels(capsys) -> None:

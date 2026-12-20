@@ -235,6 +235,15 @@ void bridge_context_destroy(FilamentBridge* bridge) {
         bridge->controller_overlay_swapchain = nullptr;
         bridge->controller_overlay_external_swapchain = nullptr;
     }
+    for (size_t eye_index = 0;
+            eye_index < bridge->controller_eye_overlay_swapchains.size();
+            ++eye_index) {
+        if (bridge->controller_eye_overlay_swapchains[eye_index] && bridge->engine) {
+            bridge->engine->destroy(bridge->controller_eye_overlay_swapchains[eye_index]);
+            bridge->controller_eye_overlay_swapchains[eye_index] = nullptr;
+            bridge->controller_eye_overlay_external_swapchains[eye_index] = nullptr;
+        }
+    }
     for (auto& eye : bridge->eyes) {
         eye.renderer = nullptr;
         if (eye.swapchain && bridge->engine) {
