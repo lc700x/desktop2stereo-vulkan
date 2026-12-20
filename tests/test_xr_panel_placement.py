@@ -118,11 +118,16 @@ def test_dragged_panel_pose_survives_close_reopen_restart_and_reset():
     keyboard = p._keyboard_pose_mat4().copy()
     keyboard[:3, 3] += (0.35, 0.12, 0.0)
     p._set_keyboard_world_position(keyboard[:3, 3])
+    p._panel_custom_widths["keyboard"] = 0.82
+    p._keyboard_width = 0.82
+    p._keyboard_height = 0.82 * 384 / 1280
     keyboard = p._keyboard_pose_mat4().copy()
     p._persist_panel_layout("keyboard")
     menu = p._settings_menu_matrix()
     menu[:3, 3] += (0.4, -0.1, 0.0)
     p._set_settings_menu_matrix(menu)
+    p._panel_custom_widths["menu"] = 1.24
+    p._settings_menu_world_size = (1.24, 1.24 * SETTINGS_MENU_WORLD_SIZE[1] / SETTINGS_MENU_WORLD_SIZE[0])
     p._persist_panel_layout("menu")
     payload = saved[-1][1]["state"]
     p._dispatch_controller_shortcut("toggle_keyboard")
@@ -141,8 +146,11 @@ def test_dragged_panel_pose_survives_close_reopen_restart_and_reset():
     restored._open_settings_menu()
     assert restored._keyboard_pose_mat4() == pytest.approx(keyboard, abs=1e-5)
     assert restored._settings_menu_matrix() == pytest.approx(menu, abs=1e-5)
+    assert restored._keyboard_width == pytest.approx(0.82)
+    assert restored._settings_menu_world_size[0] == pytest.approx(1.24)
     restored._reset_all_panel_positions()
     assert not restored._saved_panel_layout
+    assert restored._panel_custom_widths == {"keyboard": None, "menu": None}
     assert restored._keyboard_pose_mat4()[:3, 3] != pytest.approx(keyboard[:3, 3])
 
 
@@ -180,20 +188,21 @@ def test_nearby_saved_settings_panel_keeps_angular_size_when_reopened_beside_dis
     assert p._settings_menu_world_size == pytest.approx(expected_size)
 
 
-def test_keyboard_ignores_distance_controls_and_restores_legacy_direction_at_panel_radius():
+def test_keyboard_distance_controls_change_radius_without_resizing():
     p = _presenter(((0.0, 1.6, -20.0), 23.09, 12.99, (0.0, 0.0, 0.0)))
     p._dispatch_controller_shortcut("toggle_keyboard")
     old_pose = p._keyboard_pose_mat4().copy()
     old_radius = np.linalg.norm(old_pose[:3, 3] - p._head_position_w)
-    angular_ratio = p._keyboard_width / old_radius
+    old_width = p._keyboard_width
     assert old_radius == pytest.approx(p._keyboard_panel_distance)
-    assert not p._set_window_handle_radial_distance("keyboard", 20.0)
-    assert p._keyboard_width / old_radius == pytest.approx(angular_ratio)
+    assert p._set_window_handle_radial_distance("keyboard", 20.0)
+    assert np.linalg.norm(p._keyboard_pose_mat4()[:3, 3] - p._head_position_w) == pytest.approx(20.0)
+    assert p._keyboard_width == pytest.approx(old_width)
     p._persist_panel_layout("keyboard")
     p._dispatch_controller_shortcut("toggle_keyboard")
     p._dispatch_controller_shortcut("toggle_keyboard")
-    assert p._window_handle_radial_distance("keyboard") == pytest.approx(old_radius)
-    assert p._keyboard_width / old_radius == pytest.approx(angular_ratio)
+    assert p._window_handle_radial_distance("keyboard") == pytest.approx(20.0)
+    assert p._keyboard_width == pytest.approx(old_width)
     p._panel_user_placed.clear()
     p._panel_restored.clear()
     data = p._saved_panel_layout["keyboard"]
@@ -201,7 +210,7 @@ def test_keyboard_ignores_distance_controls_and_restores_legacy_direction_at_pan
     data["position"] = (direction * 2.0).tolist()
     assert p._restore_panel_layout("keyboard")
     radial = p._keyboard_pose_mat4()[:3, 3] - p._head_position_w
-    assert np.linalg.norm(radial) == pytest.approx(old_radius)
+    assert np.linalg.norm(radial) == pytest.approx(40.0)
     assert radial / np.linalg.norm(radial) == pytest.approx(direction / np.linalg.norm(direction))
 
 
@@ -229,7 +238,7 @@ def test_legacy_panel_world_coordinates_are_removed_but_screen_state_is_preserve
     ]
 
 
-def test_long_reset_restores_all_panel_positions_without_resizing():
+def test_long_reset_restores_all_panel_positions_and_default_tool_sizes():
     p = _presenter(((0.0, 1.6, -4.0), 4.0, 2.25, (0.0, 0.0, 0.0)))
     p._filament_screen_initial = ((0.0, 1.6, -4.0), 4.0, 2.25, (0.0, 0.0, 0.0))
     p._dispatch_controller_shortcut("toggle_keyboard")
@@ -237,6 +246,11 @@ def test_long_reset_restores_all_panel_positions_without_resizing():
     screen_size = p._filament_screen[1:3]
     p._filament_screen = ((3.0, 1.6, -4.0), 3.0, 1.6875, (15.0, 0.0, 0.0))
     p._set_keyboard_world_position((8.0, 8.0, 8.0))
+    p._panel_custom_widths["keyboard"] = 1.8
+    p._keyboard_width = 1.8
+    p._keyboard_height = 1.8 * 384 / 1280
+    p._panel_custom_widths["menu"] = 2.4
+    p._settings_menu_world_size = (2.4, 2.4 * SETTINGS_MENU_WORLD_SIZE[1] / SETTINGS_MENU_WORLD_SIZE[0])
     p._set_settings_menu_matrix(_pose((7.0, 7.0, 7.0)))
 
     p._reset_all_panel_positions()
@@ -254,6 +268,9 @@ def test_long_reset_restores_all_panel_positions_without_resizing():
     assert p._settings_menu_matrix()[:3, 3] == pytest.approx(p._default_settings_menu_pose()[:3, 3])
     assert p._keyboard_visible and p._settings_menu.visible
     assert screen_size == (4.0, 2.25)
+    assert p._panel_custom_widths == {"keyboard": None, "menu": None}
+    assert p._keyboard_width != pytest.approx(1.8)
+    assert p._settings_menu_world_size[0] != pytest.approx(2.4)
 
 
 def test_environment_or_seat_change_marks_visible_tools_for_recall():

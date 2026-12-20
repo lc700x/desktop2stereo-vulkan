@@ -574,6 +574,20 @@ def test_seat_navigation_falls_back_to_screen_presets_without_a_room(monkeypatch
     assert persisted == [{"force": True}]
 
 
+def test_controller_y_double_tap_dispatch_reuses_sofa_seat_preset_action(monkeypatch):
+    presenter = OpenXrVulkanPresenter()
+    activated = []
+    monkeypatch.setattr(
+        presenter,
+        "_activate_seat_or_screen_preset",
+        lambda: activated.append(True),
+    )
+
+    presenter._dispatch_controller_shortcut("activate_seat_or_screen_preset")
+
+    assert activated == [True]
+
+
 def test_seat_navigation_tooltip_switches_between_seat_and_screen_preset(monkeypatch):
     presenter = OpenXrVulkanPresenter()
     presenter._filament_screen = ((0.0, 1.3, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
@@ -837,21 +851,25 @@ def test_keyboard_exposes_only_its_bottom_drag_handle(monkeypatch):
     assert not np.array_equal(crop_texture, spec[1])
 
 
-def test_keyboard_grip_stick_cannot_change_size_or_radius():
+def test_keyboard_grip_stick_adjusts_size_and_radius():
     presenter = OpenXrVulkanPresenter()
     presenter._filament_screen = ((0.0, 1.4, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
     presenter._head_position_w = np.array((0.0, 1.4, 0.0))
     presenter._head_model_matrix = np.eye(4)
     presenter._head_model_matrix[:3, 3] = presenter._head_position_w
     presenter._dispatch_controller_shortcut("toggle_keyboard")
-    pose = presenter._keyboard_pose_mat4().copy()
     width = presenter._keyboard_width
-    assert not presenter._apply_keyboard_grip_stick({"joystick_x": 1.0, "joystick_y": -1.0})
-    assert presenter._keyboard_width == width
-    assert presenter._keyboard_pose_mat4() == pytest.approx(pose)
-    assert np.linalg.norm(presenter._keyboard_pose_mat4()[:3, 3] - presenter._head_position_w) == pytest.approx(
-        np.linalg.norm(pose[:3, 3] - presenter._head_position_w)
-    )
+    for _ in range(30):
+        presenter._apply_keyboard_grip_stick({"joystick_x": 1.0, "joystick_y": 0.0})
+    assert presenter._keyboard_width > width
+    assert presenter._keyboard_height / presenter._keyboard_width == pytest.approx(0.3)
+
+    width = presenter._keyboard_width
+    radius = presenter._window_handle_radial_distance("keyboard")
+    for _ in range(30):
+        presenter._apply_keyboard_grip_stick({"joystick_x": 0.0, "joystick_y": -1.0})
+    assert presenter._keyboard_width == pytest.approx(width)
+    assert presenter._window_handle_radial_distance("keyboard") > radius
 
 
 @pytest.mark.parametrize("button", ["trigger", "grip"])

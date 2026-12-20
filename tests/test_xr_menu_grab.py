@@ -1,4 +1,4 @@
-"""Settings-panel drags orbit at a fixed head-relative distance."""
+"""Settings-panel grip-bar drags place the panel in 6DoF space."""
 
 from __future__ import annotations
 
@@ -28,15 +28,15 @@ def _grip(x: float, z: float) -> np.ndarray:
     return grip
 
 
-def test_menu_grip_drag_changes_azimuth_at_a_fixed_distance():
+def test_menu_bottom_bar_grip_drag_moves_and_keeps_facing_head():
     p = _presenter()
     p._grip_mat_r = _grip(0.10, -0.60)
     p._grip_mat_l = None
     inputs = ({"grip": 0.0}, {"grip": 0.9})
-    p._handle_settings_menu_grip_drag(inputs, (None, (0.5, 0.35)))
+    p._handle_settings_menu_grip_drag(inputs, (None, (0.5, 1.13)))
     assert p._settings_menu_grab_hand == 1
+    assert p._settings_menu_grab_on_bar
     start = p._settings_menu_matrix()[:3, 3].copy()
-    radius = np.linalg.norm(start - p._head_position_w)
 
     for step in range(1, 7):
         p._grip_mat_r = _grip(0.10 + 0.05 * step, -0.60)
@@ -45,31 +45,47 @@ def test_menu_grip_drag_changes_azimuth_at_a_fixed_distance():
     pose = p._settings_menu_matrix()
     moved = pose[:3, 3]
     assert np.linalg.norm(moved - start) > 0.1
-    assert np.linalg.norm(moved - p._head_position_w) == pytest.approx(radius, abs=1e-6)
     toward_head = p._head_position_w - moved
     assert np.dot(pose[:3, 2], toward_head) > 0.0
-    assert p._settings_menu_drag_travel == pytest.approx(0.0, abs=1e-6)
 
     released = ({"grip": 0.0}, {"grip": 0.0})
     p._handle_settings_menu_grip_drag(released, (None, None))
     assert p._settings_menu_grab_hand is None
-    assert np.linalg.norm(p._settings_menu_matrix()[:3, 3] - p._head_position_w) == pytest.approx(radius)
     p._close_settings_menu()
     p._open_settings_menu()
     assert p._settings_menu_matrix() == pytest.approx(pose, abs=1e-6)
 
 
-def test_radial_controller_motion_cannot_change_menu_distance():
+def test_menu_bottom_bar_grip_drag_can_change_menu_distance():
     p = _presenter()
     p._grip_mat_r = _grip(0.10, -0.60)
     p._grip_mat_l = None
     inputs = ({"grip": 0.0}, {"grip": 0.9})
-    p._handle_settings_menu_grip_drag(inputs, (None, (0.5, 0.35)))
+    p._handle_settings_menu_grip_drag(inputs, (None, (0.5, 1.13)))
     radius = np.linalg.norm(p._settings_menu_matrix()[:3, 3] - p._head_position_w)
     for step in range(1, 7):
         p._grip_mat_r = _grip(0.10, -0.60 - step * 0.08)
         p._handle_settings_menu_grip_drag(inputs, (None, None))
-    assert np.linalg.norm(p._settings_menu_matrix()[:3, 3] - p._head_position_w) == pytest.approx(radius)
+    assert np.linalg.norm(p._settings_menu_matrix()[:3, 3] - p._head_position_w) > radius + 0.1
+
+
+def test_menu_body_grip_can_move_the_panel_without_stick_input():
+    p = _presenter()
+    p._grip_mat_r = _grip(0.10, -0.60)
+    p._grip_mat_l = None
+    inputs = ({"grip": 0.0}, {"grip": 0.9, "joystick_x": 0.0, "joystick_y": 0.0})
+    hit = (None, (0.5, 0.35))
+    p._handle_settings_menu_grip_drag(inputs, hit)
+    assert p._settings_menu_grab_hand == 1
+    start = p._settings_menu_matrix()[:3, 3].copy()
+
+    for step in range(1, 7):
+        p._grip_mat_r = _grip(0.10 + 0.05 * step, -0.60)
+        p._handle_settings_menu_grip_drag(inputs, (None, None))
+
+    pose = p._settings_menu_matrix()
+    assert np.linalg.norm(pose[:3, 3] - start) > 0.1
+    assert np.dot(pose[:3, 2], p._head_position_w - pose[:3, 3]) > 0.0
 
 
 def test_grip_release_clears_drag_state():
@@ -77,7 +93,7 @@ def test_grip_release_clears_drag_state():
     p._grip_mat_r = _grip(0.10, -0.60)
     p._grip_mat_l = None
     inputs = ({"grip": 0.0}, {"grip": 0.9})
-    p._handle_settings_menu_grip_drag(inputs, (None, (0.5, 0.35)))
+    p._handle_settings_menu_grip_drag(inputs, (None, (0.5, 1.13)))
     p._grip_mat_r = _grip(0.15, -0.60)
     p._handle_settings_menu_grip_drag(inputs, (None, None))
     released = ({"grip": 0.0}, {"grip": 0.0})

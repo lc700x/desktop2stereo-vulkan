@@ -195,10 +195,10 @@ def test_face_button_rows_document_short_long_and_contextual_behavior_bilinguall
         assert ("左 X 键", "长按 1s", "切换环境天空盒/黑色背景", False) in rows
         assert ("右 B 键", "屏幕外短按", "切换VDXR绿屏/背景色", False) in rows
         assert ("右 B 键", "屏幕外长按 1s", "显示/隐藏操作指南", False) in rows
-    assert ("左 Y 键", "长按 1s", "恢复所有面板默认位置", False) in cn_rows
-    assert ("左 Y 键", "长按 1s", "恢复所有面板默认位置", False) in cn_environment_rows
-    assert ("左 Menu/Home 键", "长按 1s", "恢复所有面板默认位置", False) in cn_rows
-    assert ("左 Menu/Home 键", "长按 1s", "恢复所有面板默认位置", False) in cn_environment_rows
+    assert ("左 Y 键", "长按 1s", "恢复面板默认位置并重置工具面板大小", False) in cn_rows
+    assert ("左 Y 键", "长按 1s", "恢复面板默认位置并重置工具面板大小", False) in cn_environment_rows
+    assert ("左 Menu/Home 键", "长按 1s", "恢复面板默认位置并重置工具面板大小", False) in cn_rows
+    assert ("左 Menu/Home 键", "长按 1s", "恢复面板默认位置并重置工具面板大小", False) in cn_environment_rows
     assert ("Right A button", "Short press off-screen", "Toggle curved/flat screen; long press does nothing", False) in en_rows
     assert ("Right A button", "Short press off-screen", "Toggle curved/flat screen; long press does nothing", False) in en_environment_rows
     assert all(not any(row[0] == "Right A button" and row[1] == "Long press 1s" for row in rows) for rows in (en_rows, en_environment_rows))
@@ -213,10 +213,10 @@ def test_face_button_rows_document_short_long_and_contextual_behavior_bilinguall
         assert ("Left X button", "Long press 1s", "Toggle environment skybox / black", False) in rows
         assert ("Right B button", "Short press off-screen", "Toggle VDXR green / background", False) in rows
         assert ("Right B button", "Long press 1s off-screen", "Show/hide operation guide", False) in rows
-    assert ("Left Y button", "Long press 1s", "Restore all panel positions", False) in en_rows
-    assert ("Left Menu/Home button", "Long press 1s", "Restore all panel positions", False) in en_rows
-    assert ("Left Y button", "Long press 1s", "Restore all panel positions", False) in en_environment_rows
-    assert ("Left Menu/Home button", "Long press 1s", "Restore all panel positions", False) in en_environment_rows
+    assert ("Left Y button", "Long press 1s", "Restore panel positions and reset tool-panel sizes", False) in en_rows
+    assert ("Left Menu/Home button", "Long press 1s", "Restore panel positions and reset tool-panel sizes", False) in en_rows
+    assert ("Left Y button", "Long press 1s", "Restore panel positions and reset tool-panel sizes", False) in en_environment_rows
+    assert ("Left Menu/Home button", "Long press 1s", "Restore panel positions and reset tool-panel sizes", False) in en_environment_rows
 
 
 def test_operation_guide_documents_fixed_distance_keyboard_repositioning() -> None:
@@ -236,15 +236,75 @@ def test_operation_guide_documents_fixed_distance_keyboard_repositioning() -> No
         False,
     ) in en_rows
     assert (
+        "Grip + 指向面板主体 + 同侧摇杆 左右",
+        "按住推动",
+        "调整面板大小",
+        False,
+    ) in cn_rows
+    assert (
+        "Grip + 指向面板主体 + 同侧摇杆 前后",
+        "按住推动",
+        "调整面板距离",
+        False,
+    ) in cn_rows
+    assert (
+        "设置面板底部拖动条 + Grip",
+        "按住移动",
+        "移动设置面板；悬停离开后自动隐藏",
+        False,
+    ) in cn_rows
+    assert (
+        "Grip + point at panel body + same-side stick L/R",
+        "Hold & push",
+        "Adjust panel size",
+        False,
+    ) in en_rows
+    assert (
+        "Grip + point at panel body + same-side stick U/D",
+        "Hold & push",
+        "Adjust panel distance",
+        False,
+    ) in en_rows
+    assert (
+        "Settings panel bottom handle + Grip",
+        "Hold & move",
+        "Move settings panel; hides when cursor leaves",
+        False,
+    ) in en_rows
+    assert (
+        "设置面板底部拖动条 + 同侧摇杆 左右",
+        "握持时推动",
+        "调整设置面板大小",
+        False,
+    ) in cn_rows
+    assert (
+        "设置面板底部拖动条 + 同侧摇杆 前后",
+        "握持时推动",
+        "调整设置面板距离",
+        False,
+    ) in cn_rows
+    assert (
+        "Settings panel bottom handle + same-side stick L/R",
+        "While holding & push",
+        "Adjust settings panel size",
+        False,
+    ) in en_rows
+    assert (
+        "Settings panel bottom handle + same-side stick U/D",
+        "While holding & push",
+        "Adjust settings panel distance",
+        False,
+    ) in en_rows
+    assert (
         "左 Y 键",
-        "短按",
-        "重置屏幕位置和尺寸",
+        "短按；3秒内再按",
+        "首次回正；再按切换座位/屏幕预设",
         False,
     ) in cn_rows
     assert (
         "Left Y button",
-        "Short press",
-        "Reset screen position and size",
+        "Tap; tap again within 3s",
+        "First recenters; second cycles seat/screen preset",
         False,
     ) in en_rows
     assert not any("摇杆按下" in row[0] and "键盘球面环绕" in row[2] for row in cn_rows)

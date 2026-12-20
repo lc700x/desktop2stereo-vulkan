@@ -46,6 +46,37 @@ def test_face_buttons_match_legacy_short_and_long_actions() -> None:
     ]
 
 
+def test_each_y_tap_within_three_seconds_cycles_the_next_seat_or_screen_preset() -> None:
+    host = ShortcutHost()
+
+    host.update(left={"y_button": 1.0})
+    host.update(left={}, after=0.1)
+    host.update(left={"y_button": 1.0}, after=2.9)
+    host.update(left={}, after=0.1)
+    host.update(left={"y_button": 1.0}, after=2.9)
+    host.update(left={}, after=0.1)
+    host.update(left={"y_button": 1.0}, after=2.9)
+    host.update(left={}, after=0.1)
+
+    assert host.actions == [
+        "reset_screen",
+        "activate_seat_or_screen_preset",
+        "activate_seat_or_screen_preset",
+        "activate_seat_or_screen_preset",
+    ]
+
+
+def test_y_tap_after_three_seconds_starts_a_new_recenter_sequence() -> None:
+    host = ShortcutHost()
+
+    host.update(left={"y_button": 1.0})
+    host.update(left={}, after=0.1)
+    host.update(left={"y_button": 1.0}, after=3.01)
+    host.update(left={}, after=0.1)
+
+    assert host.actions == ["reset_screen", "reset_screen"]
+
+
 def test_x_press_toggles_keyboard_short_and_skybox_black_after_one_second() -> None:
     host = ShortcutHost()
 

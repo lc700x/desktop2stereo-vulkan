@@ -144,13 +144,9 @@ def default_base_depth_model():
 
 
 def default_depth_model(os_name=None):
-    target_os = OS_NAME if os_name is None else os_name
-    preferred = (
-        "Distill-Any-Depth-Small"
-        if target_os == "Darwin"
-        else "ZipDepth-Small"
-    )
-    return preferred if preferred in DEFAULT_MODEL_LIST else default_base_depth_model()
+    if "Distill-Any-Depth-Base" in DEFAULT_MODEL_LIST:
+        return "Distill-Any-Depth-Base"
+    return default_base_depth_model()
 
 
 def default_coreml_enabled(os_name=None):
@@ -225,7 +221,7 @@ DEFAULTS = {
     "Run Mode": "OpenXR Link",
     "XR Headset Model": DEFAULT_XR_HEADSET_MODEL,
     "OpenXR Floating Widget": False,
-    "XR Preview Window": True,
+    "XR Preview Window": False,
     "XR Display Refresh": "auto",
     "VSync": False,
     "Window Preview": False,

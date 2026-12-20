@@ -66,6 +66,8 @@ def main() -> int:
         # Preserve real action/pose sampling for the final MCP-controlled view.
         real_sync, real_aim, real_grip = p._sync_controller_inputs, p._update_aim_poses, p._update_grip_poses
         real_ray = p._controller_interaction_ray
+        real_screen_hit = p._screen_ray_hit_for_hand
+        real_keyboard_hit = p._hand_keyboard_hit
         p._sync_controller_inputs = lambda *_: None
         p._update_aim_poses = lambda *_: None
         p._update_grip_poses = lambda *_: None
@@ -81,6 +83,8 @@ def main() -> int:
             p._reset_controller_interaction_state()
             p._clear_screen_window_handles()
             p._settings_menu.close()
+            p._reset_tool_panel_layout_for_scene()
+            p._tool_panels_recall_pending = False
             p._navigation_open = False
             p._navigation_pose_world = None
             p._screen_crop_editing = False
@@ -399,43 +403,159 @@ def main() -> int:
         check("settings remains within view on right", fov[0] < menu_rect[0] < menu_rect[2] < fov[2] and fov[1] < menu_rect[1] < menu_rect[3] < fov[3])
         check("keyboard fills 51.2 percent of view width", abs((keyboard_rect[2] - keyboard_rect[0]) / (fov[2] - fov[0]) - 0.512) < 0.01)
 
-        ratio = p._keyboard_width / np.linalg.norm(keyboard_pose[:3, 3] - head)
-        keyboard_distance = np.linalg.norm(keyboard_pose[:3, 3] - head)
+        keyboard_width = p._keyboard_width
         p._set_window_handle_radial_distance("keyboard", 20.0)
+        p._panel_custom_widths["keyboard"] = 2.0
+        p._keyboard_width = 2.0
+        p._keyboard_height = 2.0 * 384 / 1280
+        keyboard_width = p._keyboard_width
         p._persist_panel_layout("keyboard")
         p._dispatch_controller_shortcut("toggle_keyboard")
         p._dispatch_controller_shortcut("toggle_keyboard")
         frames(3)
         check(
-            "keyboard distance stays fixed after distance input and reopening",
-            abs(p._window_handle_radial_distance("keyboard") - keyboard_distance) < 0.001
-            and abs(p._keyboard_width / keyboard_distance - ratio) < 0.001,
+            "keyboard distance adjustment persists after reopening",
+            abs(p._window_handle_radial_distance("keyboard") - 20.0) < 0.001
+            and abs(p._keyboard_width - keyboard_width) < 0.001,
         )
         p._saved_panel_layout["keyboard"]["position"] = (
-            np.asarray(p._saved_panel_layout["keyboard"]["position"]) * 45.0
+            np.asarray(p._saved_panel_layout["keyboard"]["position"]) * 1.1
         ).tolist()
+        saved_keyboard_world = (
+            p._head_panel_view_matrix()
+            @ np.append(p._saved_panel_layout["keyboard"]["position"], 1.0)
+        )[:3]
+        distant_saved_radius = float(
+            np.linalg.norm(saved_keyboard_world - p._head_panel_view_matrix()[:3, 3])
+        )
         p._panel_user_placed.discard("keyboard")
         p._panel_restored.discard("keyboard")
         p._dispatch_controller_shortcut("toggle_keyboard")
         p._dispatch_controller_shortcut("toggle_keyboard")
         frames(3)
+        restored_keyboard_radius = p._window_handle_radial_distance("keyboard")
         check(
-            "legacy distant keyboard restores at fixed distance",
-            abs(p._window_handle_radial_distance("keyboard") - keyboard_distance) < 0.001,
+            "distant saved keyboard pose restores without distance clamping",
+            abs(restored_keyboard_radius - distant_saved_radius) < 0.001,
+            f"radius={restored_keyboard_radius:.3f} expected={distant_saved_radius:.3f}",
         )
+
+        # Grip the keyboard body; the same stick axes as the screen adjust
+        # its physical width and head distance while preserving aspect ratio.
+        reset()
+        p._dispatch_controller_shortcut("toggle_keyboard")
+        p._hand_keyboard_hit = lambda hand: hand == 1
+        p._screen_ray_hit_for_hand = lambda _hand: None
+        p._screen_control_axis = None
+        aim(1, p._keyboard_pose_mat4()[:3, 3])
+        p._controller_inputs = ({}, {"grip": 0.95, "joystick_x": 1.0})
+        keyboard_width = p._keyboard_width
+        p._handle_vulkan_pointer_input()
+        check(
+            "grip and stick resize keyboard body",
+            p._grip_target_r == "keyboard" and p._keyboard_width > keyboard_width
+            and abs(p._keyboard_height / p._keyboard_width - 0.3) < 1e-6,
+        )
+        keyboard_radius = p._window_handle_radial_distance("keyboard")
+        p._controller_inputs = ({}, {"grip": 0.95, "joystick_x": 0.0, "joystick_y": -1.0})
+        for _ in range(45):
+            p._handle_vulkan_pointer_input()
+        check(
+            "grip and stick adjust keyboard distance",
+            p._window_handle_radial_distance("keyboard") > keyboard_radius,
+        )
+        p._screen_ray_hit_for_hand = real_screen_hit
+        p._hand_keyboard_hit = real_keyboard_hit
+        p._controller_inputs = ({}, {})
+        p._reset_controller_interaction_state()
+
+        # Grip on the settings body or its bottom bar moves the panel. The
+        # stick adjusts size and distance while either grip remains held.
+        reset()
+        p._open_settings_menu()
+        p._grip_mat_r = np.eye(4, dtype=np.float64)
+        p._settings_menu_grip_down = [False, False]
+        menu_body_position = p._settings_menu_matrix()[:3, 3].copy()
+        body_move_inputs = ({}, {"grip": 0.95, "joystick_x": 0.0, "joystick_y": 0.0})
+        p._handle_settings_menu_grip_drag(body_move_inputs, (None, (0.5, 0.5)))
+        p._grip_mat_r[:3, 3] += (0.12, 0.0, 0.0)
+        p._handle_settings_menu_grip_drag(body_move_inputs, (None, (0.5, 0.5)))
+        check(
+            "grip moves settings body without stick input",
+            np.linalg.norm(p._settings_menu_matrix()[:3, 3] - menu_body_position) > 0.05,
+        )
+        p._handle_settings_menu_grip_drag(({}, {}), (None, None))
+        p._settings_menu_grip_down = [False, False]
+        p._grip_mat_r = np.eye(4, dtype=np.float64)
+        menu_size = p._settings_menu_world_size[0]
+        body_inputs = ({}, {"grip": 0.95, "joystick_x": 1.0})
+        p._handle_settings_menu_grip_drag(body_inputs, (None, (0.5, 0.5)))
+        check(
+            "grip and stick resize settings body",
+            not p._settings_menu_grab_on_bar and p._settings_menu_world_size[0] > menu_size,
+        )
+        menu_radius = p._window_handle_radial_distance("menu")
+        body_inputs = ({}, {"grip": 0.95, "joystick_x": 0.0, "joystick_y": -1.0})
+        for _ in range(45):
+            p._handle_settings_menu_grip_drag(body_inputs, (None, (0.5, 0.5)))
+        check(
+            "grip and stick adjust settings distance",
+            p._window_handle_radial_distance("menu") > menu_radius,
+        )
+        p._handle_settings_menu_grip_drag(({}, {}), (None, None))
+        p._settings_menu_grip_down = [False, False]
+        p._panel_custom_widths["menu"] = None
+        p._settings_menu_world_size = (0.95, 0.77)
+        p._grip_mat_r = np.eye(4, dtype=np.float64)
+        menu_pose_before = p._settings_menu_matrix()
+        menu_size_before = p._settings_menu_world_size
+        bar_inputs = ({}, {"grip": 0.95, "joystick_x": 0.0, "joystick_y": 0.0})
+        p._handle_settings_menu_grip_drag(bar_inputs, (None, (0.5, 1.13)))
+        p._grip_mat_r[:3, 3] += (0.2, 0.0, 0.0)
+        p._handle_settings_menu_grip_drag(bar_inputs, (None, (0.5, 1.13)))
+        check(
+            "settings bottom grip bar moves without implicit resizing",
+            p._settings_menu_grab_on_bar
+            and p._settings_menu_matrix()[:3, 3][0] > menu_pose_before[:3, 3][0]
+            and np.allclose(p._settings_menu_world_size, menu_size_before),
+        )
+        menu_bar_position = p._settings_menu_matrix()[:3, 3].copy()
+        menu_bar_width_before_stick = p._settings_menu_world_size[0]
+        p._reset_window_handle_distance_target()
+        bar_inputs = ({}, {"grip": 0.95, "joystick_x": 1.0, "joystick_y": 0.0})
+        p._handle_settings_menu_grip_drag(bar_inputs, (None, (0.5, 1.13)))
+        check(
+            "settings bottom grip bar stick changes size",
+            p._settings_menu_world_size[0] > menu_bar_width_before_stick
+            and np.allclose(p._settings_menu_matrix()[:3, 3], menu_bar_position),
+            f"width={p._settings_menu_world_size[0]:.4f} before={menu_bar_width_before_stick:.4f} axis={p._screen_control_axis}",
+        )
+        menu_bar_width = p._settings_menu_world_size[0]
+        menu_bar_distance = p._window_handle_radial_distance("menu")
+        bar_inputs = ({}, {"grip": 0.95, "joystick_x": 0.0, "joystick_y": -1.0})
+        for _ in range(45):
+            p._handle_settings_menu_grip_drag(bar_inputs, (None, (0.5, 1.13)))
+        check(
+            "settings bottom grip bar stick changes distance",
+            p._window_handle_radial_distance("menu") > menu_bar_distance
+            and p._settings_menu_world_size[0] == menu_bar_width,
+        )
+        p._handle_settings_menu_grip_drag(({}, {}), (None, None))
 
         # A recalled nearby menu must not inherit the far screen's world size.
         saved_size = p._settings_menu_world_size
-        saved_pose = menu_pose.copy()
+        saved_pose = p._settings_menu_matrix().copy()
         p._persist_panel_layout("menu")
         p._close_settings_menu()
         p._filament_screen = (tuple(head + (0., 0., -20.)), 23.09, 12.99, (0., 0., 0.))
         p._open_settings_menu()
         frames(3)
+        menu_size_error = float(np.linalg.norm(np.asarray(p._settings_menu_world_size) - np.asarray(saved_size)))
+        menu_pose_error = float(np.linalg.norm(p._settings_menu_matrix() - saved_pose))
         check(
             "nearby menu keeps size beside distant screen",
-            np.allclose(p._settings_menu_world_size, saved_size)
-            and np.allclose(p._settings_menu_matrix(), saved_pose),
+            menu_size_error < 1e-6 and menu_pose_error < 1e-5,
+            f"size_error={menu_size_error:.6f} pose_error={menu_pose_error:.6f}",
         )
         p._panel_user_placed.clear()
         p._panel_restored.clear()
@@ -478,6 +598,74 @@ def main() -> int:
             p._settings_menu_values["depth_strength"] == 0.75
             and any(action == "set_runtime_setting" and data.get("value") == 0.75 for action, data in submitted),
         )
+
+        # Y's first tap recentres the screen; a second short tap within three
+        # seconds invokes the same seat/preset action as the sofa button.
+        reset()
+        p._filament_screen_initial = p._filament_screen
+        p._filament_screen = (tuple(head + (0.7, 0.1, -3.0)), 2.4, 1.35, (0.0, 0.0, 0.0))
+        p._shortcut_screen_preset_index = 0
+        p._shortcut_y_last_short_at = 0.0
+        p._shortcut_y_double_pending = False
+        p._shortcut_last["y"] = False
+        y_actions = []
+        dispatch_shortcut = p._dispatch_controller_shortcut
+        p._dispatch_controller_shortcut = lambda action, **kw: (
+            y_actions.append(action), dispatch_shortcut(action, **kw)
+        )[-1]
+        p._frame_now += 0.1
+        p._controller_inputs = ({"y_button": 1.0}, {})
+        p._handle_controller_shortcuts(controller_toggle_checked=True)
+        p._frame_now += 0.1
+        p._controller_inputs = ({}, {})
+        p._handle_controller_shortcuts(controller_toggle_checked=True)
+        screen_reset = np.asarray(p._filament_screen[0]).copy()
+        preset_before = p._shortcut_screen_preset_index
+        p._frame_now += 2.9
+        p._controller_inputs = ({"y_button": 1.0}, {})
+        p._handle_controller_shortcuts(controller_toggle_checked=True)
+        p._frame_now += 0.1
+        p._controller_inputs = ({}, {})
+        p._handle_controller_shortcuts(controller_toggle_checked=True)
+        for _ in range(2):
+            p._frame_now += 2.9
+            p._controller_inputs = ({"y_button": 1.0}, {})
+            p._handle_controller_shortcuts(controller_toggle_checked=True)
+            p._frame_now += 0.1
+            p._controller_inputs = ({}, {})
+            p._handle_controller_shortcuts(controller_toggle_checked=True)
+        p._dispatch_controller_shortcut = dispatch_shortcut
+        check(
+            "Y first tap recentres and repeated taps cycle sofa seat/screen presets",
+            np.linalg.norm(screen_reset - p._filament_screen_initial[0]) < 1e-5
+            and y_actions == ["reset_screen"] + ["activate_seat_or_screen_preset"] * 3
+            and p._shortcut_screen_preset_index == (
+                preset_before + 3
+            ) % len(p._shortcut_screen_presets),
+        )
+
+        # The bottom navigation panel must stop both beam geometry and screen input.
+        reset()
+        p._navigation_open = True
+        panel_pose = p._navigation_panel_pose(NAVIGATION_WORLD_SIZE)
+        target = panel_pose[:3, 3].copy()
+        p._aim_mat_r[:3, :3] = panel_pose[:3, :3]
+        p._grip_mat_r[:3, :3] = panel_pose[:3, :3]
+        p._grip_mat_r[:3, 3] = target + panel_pose[:3, 2] * 0.3
+        aim(1, target)
+        frames(4)
+        beam = p._projection_laser_model(1)
+        distance = p._foreground_panel_ray_distance(*rays[1])
+        check("navigation surface stops beam", beam is not None and distance is not None and
+              np.dot(beam[:3, 3] + beam[:3, 1] - rays[1][0], rays[1][1]) < distance)
+        check("navigation surface blocks screen input", p._screen_ray_hit_for_hand(1) is None)
+        if args.inspect_seconds > 0 and args.inspect_ray:
+            p._open_settings_menu()
+            deadline = time.monotonic() + args.inspect_seconds
+            while time.monotonic() < deadline:
+                p._laser_last_move_r = time.perf_counter()
+                frames()
+            args.inspect_seconds = 0.0
 
         # Restore runtime input so MCP can independently select menu controls.
         p._sync_controller_inputs, p._update_aim_poses, p._update_grip_poses = real_sync, real_aim, real_grip

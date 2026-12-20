@@ -7975,6 +7975,13 @@ def test_openxr_controls_file_io_is_processed_by_background_worker(
 ) -> None:
     request_file = tmp_path / "openxr-controls.request"
     monkeypatch.setenv("D2S_OPENXR_CONTROLS_REQUEST_FILE", str(request_file))
+    # This test drives the worker synchronously below. Prevent the presenter's
+    # constructor from racing it with its normal background thread.
+    monkeypatch.setattr(
+        OpenXrVulkanPresenter,
+        "_start_openxr_controls_worker",
+        lambda _self: None,
+    )
     presenter = OpenXrVulkanPresenter()
     request_file.write_text(f"{os.getpid()} 17 0", encoding="utf-8")
     stop_event = presenter._openxr_controls_stop
@@ -9632,9 +9639,9 @@ def test_settings_menu_grip_drag_preserves_controller_relative_pose() -> None:
     presenter._settings_menu.visible = True
     presenter._grip_mat_l = np.eye(4, dtype=np.float64)
     inputs = ({"grip": 1.0}, {"grip": 0.0})
-    presenter._handle_settings_menu_grip_drag(inputs, ((0.5, 0.5), None))
+    presenter._handle_settings_menu_grip_drag(inputs, ((0.5, 1.13), None))
     presenter._grip_mat_l[:3, 3] = (0.25, 0.1, -0.2)
-    presenter._handle_settings_menu_grip_drag(inputs, ((0.5, 0.5), None))
+    presenter._handle_settings_menu_grip_drag(inputs, ((0.5, 1.13), None))
     assert presenter._settings_menu_pose[0] == pytest.approx((0.25, 1.1, -1.2))
 
 
@@ -9643,7 +9650,7 @@ def test_settings_menu_grab_keeps_the_initial_local_uv_anchor_during_motion():
     presenter._settings_menu_pose = ((0.0, 0.0, -1.0), (0.0, 0.0, 0.0, 1.0))
     presenter._settings_menu.visible = True
     presenter._grip_mat_l = np.eye(4, dtype=np.float64)
-    initial_uv = (0.23, 0.71)
+    initial_uv = (0.5, 1.13)
     inputs = ({"grip": 1.0}, {"grip": 0.0})
     presenter._handle_settings_menu_grip_drag(inputs, (initial_uv, None))
 
@@ -9702,7 +9709,7 @@ def _start_settings_menu_grab_for_test(*, frame_dt=1.0 / 90.0):
     presenter._grip_mat_l = np.eye(4, dtype=np.float64)
     presenter._last_frame_dt = frame_dt
     presenter._handle_settings_menu_grip_drag(
-        ({"grip": 1.0}, {"grip": 0.0}), ((0.5, 0.5), None)
+        ({"grip": 1.0}, {"grip": 0.0}), ((0.5, 1.13), None)
     )
     return presenter
 
@@ -9713,7 +9720,7 @@ def test_settings_menu_grip_drag_scales_translation_filter_to_frame_time(frame_d
     presenter._grip_mat_l[:3, 3] = (0.01, 0.0, 0.0)
 
     presenter._handle_settings_menu_grip_drag(
-        ({"grip": 1.0}, {"grip": 0.0}), ((0.5, 0.5), None)
+        ({"grip": 1.0}, {"grip": 0.0}), ((0.5, 1.13), None)
     )
 
     follow = 0.3 + 0.01 / 0.04
@@ -9730,7 +9737,7 @@ def test_settings_menu_grip_drag_scales_rotation_filter_to_frame_time(frame_dt):
     )
 
     presenter._handle_settings_menu_grip_drag(
-        ({"grip": 1.0}, {"grip": 0.0}), ((0.5, 0.5), None)
+        ({"grip": 1.0}, {"grip": 0.0}), ((0.5, 1.13), None)
     )
 
     follow = 0.3 + angle / 0.04
@@ -9747,7 +9754,7 @@ def test_settings_menu_grip_drag_suppresses_small_rotation_and_preserves_fast_mo
         np.asarray((0.0, math.sin(jitter_angle / 2.0), 0.0, math.cos(jitter_angle / 2.0)))
     )
     inputs = ({"grip": 1.0}, {"grip": 0.0})
-    hits = ((0.5, 0.5), None)
+    hits = ((0.5, 1.13), None)
 
     presenter._handle_settings_menu_grip_drag(inputs, hits)
     assert presenter._settings_menu_pose[1] == pytest.approx((0.0, 0.0, 0.0, 1.0))
@@ -9765,7 +9772,7 @@ def test_settings_menu_grip_drag_suppresses_small_rotation_and_preserves_fast_mo
 def test_settings_menu_grip_drag_uses_shortest_rotation_across_quaternion_sign_flip():
     presenter = _start_settings_menu_grab_for_test()
     inputs = ({"grip": 1.0}, {"grip": 0.0})
-    hits = ((0.5, 0.5), None)
+    hits = ((0.5, 1.13), None)
 
     presenter._grip_mat_l[:3, :3] = presenter._quat_to_mat3(
         np.asarray((0.0, math.sin(3.13 / 2.0), 0.0, math.cos(3.13 / 2.0)))
@@ -9797,7 +9804,7 @@ def test_settings_menu_grip_drag_resets_on_tracking_loss_and_requires_release():
 
     presenter._grip_mat_l = np.eye(4, dtype=np.float64)
     presenter._handle_settings_menu_grip_drag(
-        ({"grip": 1.0}, {"grip": 0.0}), ((0.5, 0.5), None)
+        ({"grip": 1.0}, {"grip": 0.0}), ((0.5, 1.13), None)
     )
     assert presenter._settings_menu_grab_hand is None
 
@@ -9805,7 +9812,7 @@ def test_settings_menu_grip_drag_resets_on_tracking_loss_and_requires_release():
         ({"grip": 0.0}, {"grip": 0.0}), (None, None)
     )
     presenter._handle_settings_menu_grip_drag(
-        ({"grip": 1.0}, {"grip": 0.0}), ((0.5, 0.5), None)
+        ({"grip": 1.0}, {"grip": 0.0}), ((0.5, 1.13), None)
     )
     assert presenter._settings_menu_grab_hand == 0
     assert presenter._settings_menu_grab_filtered_pose is not None

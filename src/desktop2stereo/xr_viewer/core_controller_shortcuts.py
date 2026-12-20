@@ -7,6 +7,7 @@ class CoreControllerShortcutsMixin:
     """Renderer-independent legacy controller shortcut state machine."""
 
     _SHORTCUT_LONG_SECONDS = 1.0
+    _Y_DOUBLE_TAP_SECONDS = 3.0
     _MENU_SHORT_MAX_SECONDS = 0.6
     _CONTROLLER_TOGGLE_SECONDS = 5.0
     _TRIGGER_PRESS_THRESHOLD = 0.7
@@ -24,6 +25,8 @@ class CoreControllerShortcutsMixin:
         }
         self._shortcut_pressed_at = {name: 0.0 for name in self._shortcut_last}
         self._shortcut_long_fired = {name: False for name in self._shortcut_last}
+        self._shortcut_y_last_short_at = 0.0
+        self._shortcut_y_double_pending = False
         self._controller_input_disabled = False
         self._controller_toggle_started_at: float | None = None
         self._controller_toggle_wait_for_release = False
@@ -121,6 +124,38 @@ class CoreControllerShortcutsMixin:
             self._emit_controller_shortcut("toggle_keyboard")
         self._shortcut_last[name] = pressed
 
+    def _update_y_shortcuts(self, pressed: bool, now: float) -> None:
+        """Reset the screen on one tap; cycle the seat/preset on a double tap."""
+        name = "y"
+        was_pressed = self._shortcut_last[name]
+        if pressed and not was_pressed:
+            self._shortcut_pressed_at[name] = now
+            self._shortcut_long_fired[name] = False
+            self._shortcut_y_double_pending = (
+                self._shortcut_y_last_short_at > 0.0
+                and now - self._shortcut_y_last_short_at <= self._Y_DOUBLE_TAP_SECONDS
+            )
+        if (
+            pressed
+            and not self._shortcut_long_fired[name]
+            and now - self._shortcut_pressed_at[name] >= self._SHORTCUT_LONG_SECONDS
+        ):
+            self._emit_controller_shortcut("reset_all_panel_positions")
+            self._shortcut_long_fired[name] = True
+            self._shortcut_y_last_short_at = 0.0
+            self._shortcut_y_double_pending = False
+        if not pressed and was_pressed:
+            if self._shortcut_long_fired[name]:
+                self._shortcut_y_last_short_at = 0.0
+            elif self._shortcut_y_double_pending:
+                self._emit_controller_shortcut("activate_seat_or_screen_preset")
+                self._shortcut_y_last_short_at = now
+            else:
+                self._emit_controller_shortcut("reset_screen")
+                self._shortcut_y_last_short_at = now
+            self._shortcut_y_double_pending = False
+        self._shortcut_last[name] = pressed
+
     def _update_stick_shortcut(
         self,
         hand: str,
@@ -197,11 +232,7 @@ class CoreControllerShortcutsMixin:
             long_action="toggle_operation_guide",
             enabled=normal_ab,
         )
-        self._update_short_long_button(
-            "y", pressed(left, "y_button"), now,
-            short_action="reset_screen",
-            long_action="reset_all_panel_positions",
-        )
+        self._update_y_shortcuts(pressed(left, "y_button"), now)
         self._update_x_shortcuts(pressed(left, "x_button"), now)
 
         left_stick = pressed(left, "stick_click")

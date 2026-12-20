@@ -795,7 +795,7 @@ class GUIBuilderMixin:
             options=["Auto"] + [str(fps) for fps in range(5, 95, 5)],
             value="Auto", width=S(74))
         self.xr_preview_cb = ft.Checkbox(label="XR Preview Window",
-            value=DEFAULTS.get("XR Preview Window", True))
+            value=DEFAULTS.get("XR Preview Window", False))
         self.advanced_device_cb = ft.Checkbox(scale=SCALE, visual_density=ft.VisualDensity.COMPACT,
             label="Advanced Options", value=False, on_change=self.on_advanced_device_change)
         row5 = ft.Row([self.computing_device_label, self.device_dd,
