@@ -841,7 +841,7 @@ def launcher_text(slug: str, profile: str) -> str:
         'set "SRC_ROOT=%PORTABLE_ROOT%src"',
         'set "APP_DIR=%SRC_ROOT%\\desktop2stereo"',
         'set "PYTHON_ROOT=%SRC_ROOT%\\python3"',
-        'set "PYTHON_EXE=%PYTHON_ROOT%\\python.exe"',
+        'set "PYTHON_EXE=%PYTHON_ROOT%\\pythonw.exe"',
         'set "LOG_DIR=%APP_DIR%\\logs"',
         'if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"',
         'if not exist "%PYTHON_EXE%" (',
@@ -905,8 +905,8 @@ def launcher_text(slug: str, profile: str) -> str:
             'cd /d "%APP_DIR%"',
             'if errorlevel 1 exit /b 1',
             'echo Starting Desktop2Stereo portable (' + slug + ')',
-            '"%PYTHON_EXE%" "%APP_DIR%\\main.py" %* 1>"%LOG_DIR%\\launcher_stdout.log" 2>"%LOG_DIR%\\launcher_stderr.log"',
-            "exit /b %errorlevel%",
+            'start "" "%PYTHON_EXE%" "%APP_DIR%\\main.py" %* 1>"%LOG_DIR%\\launcher_stdout.log" 2>"%LOG_DIR%\\launcher_stderr.log"',
+            "exit /b 0",
             "",
         ]
     )
@@ -947,7 +947,8 @@ Default depth model: Distill-Any-Depth-Base, offline snapshot {model["revision"]
 Default depth resolution: 518
 Default anti-aliasing: 2
 {arch}
-Run Launch Desktop2Stereo.vbs for a hidden startup. Launch Desktop2Stereo.bat remains available for console diagnostics.
+Run Launch Desktop2Stereo.bat for a normal startup. It starts pythonw.exe and closes the command window immediately.
+For console diagnostics, run src/python3/python.exe src/desktop2stereo/main.py from a terminal.
 The package does not install Python or GPU software on Windows.
 The graphics driver is supplied by the target computer. OpenXR also requires a compatible
 headset runtime such as Virtual Desktop VDXR, SteamVR, or Meta Quest Link.
@@ -973,7 +974,8 @@ Python：内置 Python 3.12.10 x64，位于 src/python3
 默认深度分辨率：518
 默认抗锯齿：2
 {arch}
-双击 Launch Desktop2Stereo.vbs 启动，默认不显示 CMD 窗口；需要控制台排障时可运行 Launch Desktop2Stereo.bat。
+双击 Launch Desktop2Stereo.bat 启动。它通过 pythonw.exe 启动 GUI，并在启动后立即关闭 CMD 窗口。
+需要控制台排障时，可从终端运行 src/python3/python.exe src/desktop2stereo/main.py。
 本包不会向 Windows 安装 Python 或 GPU 软件。
 显卡驱动由目标电脑提供。OpenXR 还需要兼容的头显运行时，例如 Virtual Desktop VDXR、
 SteamVR 或 Meta Quest Link。
@@ -1219,8 +1221,9 @@ def verify_package(
 ) -> dict[str, Any]:
     runtime = package_root / "src" / "python3"
     app_root = package_root / "src" / "desktop2stereo"
-    if not (runtime / "python.exe").is_file():
-        raise FileNotFoundError(runtime / "python.exe")
+    for executable in ("python.exe", "pythonw.exe"):
+        if not (runtime / executable).is_file():
+            raise FileNotFoundError(runtime / executable)
     for name in ("Include", "libs", "Lib", "DLLs"):
         if not (runtime / name).is_dir():
             raise FileNotFoundError(f"Bundled Python is missing {name}")
@@ -1509,7 +1512,7 @@ def build_variant(
     (stage / "Launch Desktop2Stereo.bat").write_text(
         launcher_text(slug, variant["profile"]), encoding="utf-8", newline=""
     )
-    (stage / "Launch Desktop2Stereo.vbs").write_text(launcher_vbs_text(), encoding="utf-8", newline="")
+    (stage / "Launch Desktop2Stereo.vbs").unlink(missing_ok=True)
 
     archive.parent.mkdir(parents=True, exist_ok=True)
     run(
