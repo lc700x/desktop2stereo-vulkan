@@ -39,7 +39,7 @@ PyOpenGL==3.1.10
 PyOpenGL-accelerate==3.1.10
 
 # Torch 2.11 requires setuptools<82.
-setuptools==78.1.0
+setuptools==81.0.0
 
 # for da3
 omegaconf==2.3.1

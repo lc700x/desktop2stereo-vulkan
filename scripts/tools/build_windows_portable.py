@@ -18,6 +18,7 @@ APP_SOURCE = ROOT / "src" / "desktop2stereo"
 SOURCE_ROOT = ROOT / "src"
 PYTHON_ARCHIVE_DEFAULT = Path.home() / "Downloads" / "python3.7z"
 ARCHIVE_COMPRESSION_ARGS = ("-m0=LZMA2", "-mx=9", "-mmt=on", "-ms=on")
+CUDA_BUILD_TOOL_PINS = ("setuptools==81.0.0", "wheel==0.45.1", "packaging==26.0")
 PYTHON_VERSION = (3, 12, 10)
 ROCM_VERSION = "10.1.0a20260822"
 BASE_MODEL_CACHE = "models--lc700x--Distill-Any-Depth-Base-hf"
@@ -377,6 +378,8 @@ def app_ignore(source: str, names: list[str]) -> set[str]:
         path = source_path / name
         if source_path == app_path and name in {"runtime-diagnostics", "src"}:
             ignored.add(name)
+        if name in {".tmp", ".scratch", "outputs", "__pycache__"}:
+            ignored.add(name)
         if (
             name in {
                 "__pycache__",
@@ -405,6 +408,16 @@ def app_ignore(source: str, names: list[str]) -> set[str]:
         if source_path == base_cache_path and name.lower().endswith((".mgx", ".onnx", ".trt")):
             ignored.add(name)
     return ignored
+
+
+def sanitize_staged_application(app_root: Path) -> None:
+    """Remove workspace-only diagnostics and interpreter caches from a staged app tree."""
+    generated_directories = {".tmp", ".scratch", "outputs", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+    for path in sorted(app_root.rglob("*"), key=lambda item: len(item.parts), reverse=True):
+        if path.is_dir() and path.name in generated_directories:
+            shutil.rmtree(path)
+        elif path.is_file() and path.suffix.lower() in {".pyc", ".pyo", ".log"}:
+            path.unlink()
 
 
 def moonlight_asset_manifest(server_root: Path) -> dict[str, Any]:
@@ -1360,7 +1373,7 @@ def build_variant(
 
     if variant["profile"] == "cuda":
         run(
-            pip + ["setuptools==78.1.0", "wheel==0.45.1", "packaging==26.0", "--report", str(report_dir / "build-tools.json")],
+            pip + [*CUDA_BUILD_TOOL_PINS, "--report", str(report_dir / "build-tools.json")],
             env=env,
             log_path=log_root / "cuda-build-tools.log",
         )
@@ -1429,6 +1442,7 @@ def build_variant(
     reports = merge_install_reports(report_paths, report_dir / "combined.json")
     write_dependency_files(stage, source_python, reports)
     write_portable_default_settings(source_python, app_root, variant["profile"], slug)
+    sanitize_staged_application(app_root)
     versions = installed_versions(source_python, variant["profile"])
     inventory = device_inventory(versions) if variant["profile"] == "rocm" else {}
     for expected in variant["expected_arches"]:

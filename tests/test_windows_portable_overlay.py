@@ -61,6 +61,10 @@ def test_portable_variants_pin_current_windows_capture_packages() -> None:
     assert portable.VARIANTS["rocm-gfx1200-gfx1201"]["constraints"]["wc-rocm"] == "==0.1.4"
 
 
+def test_cuda_build_tools_match_modelopt_setuptools_constraint() -> None:
+    assert "setuptools==81.0.0" in portable.CUDA_BUILD_TOOL_PINS
+
+
 def test_portable_builder_accepts_reusable_python_environment(monkeypatch) -> None:
     monkeypatch.setattr(
         sys,
@@ -95,6 +99,7 @@ def test_all_windows_archives_use_maximum_7z_compression() -> None:
 def test_capture_runtime_requirements_match_test_environment_versions() -> None:
     install = ROOT / "src" / "env_install"
 
+    assert capture_update.requirement_pin(install / "requirements.txt", "setuptools") == "81.0.0"
     assert capture_update.requirement_pin(install / "requirements.txt", "windows-capture") == "2.0.0"
     assert capture_update.requirement_pin(install / "requirements-cuda.txt", "wc-cuda") == "0.1.4"
     assert capture_update.requirement_pin(install / "requirements-rocm7.txt", "wc-rocm") == "0.1.4"
@@ -144,9 +149,30 @@ def test_portable_app_source_ignores_untracked_diagnostics() -> None:
         "runtime-diagnostics",
         "src",
         "main.py",
+        ".tmp",
+        ".scratch",
+        "outputs",
+        "__pycache__",
     ])
 
-    assert ignored == {"runtime-diagnostics", "src"}
+    assert ignored == {"runtime-diagnostics", "src", ".tmp", ".scratch", "outputs", "__pycache__"}
+
+
+def test_portable_sanitizer_removes_workspace_validation_files(tmp_path: Path) -> None:
+    app_root = tmp_path / "desktop2stereo"
+    _write(app_root / "main.py", "tracked application source")
+    _write(app_root / ".tmp" / "probe.json", "local probe")
+    _write(app_root / "outputs" / "validation.json", "local output")
+    _write(app_root / "viewer" / "__pycache__" / "module.cpython-312.pyc", "bytecode")
+    _write(app_root / "logs" / "run.log", "runtime log")
+
+    portable.sanitize_staged_application(app_root)
+
+    assert (app_root / "main.py").is_file()
+    assert not (app_root / ".tmp").exists()
+    assert not (app_root / "outputs").exists()
+    assert not (app_root / "viewer" / "__pycache__").exists()
+    assert not (app_root / "logs" / "run.log").exists()
 
 
 def test_overlay_files_exclude_python_environment_and_caches(tmp_path: Path) -> None:
