@@ -101,12 +101,14 @@ src\python3\python.exe scripts\tools\build_windows_portable.py `
     --reuse-python-env 'cuda=src\python3_cuda' `
     --staging-root '<staging-root>' `
     --verification-root '<different-drive path with spaces and Chinese characters>' `
-    --output-root 'dist\windows-portable\v3.0beta4-full-current-main-final' `
+    --output-root 'dist\windows-portable\v3.0beta4-full-current-main-bat-pythonw' `
     --resume
 ```
 
 The resulting packages include the full current application and bundled Python
-environment. The builder writes a source SHA256 list for each variant and
+environment. `Launch Desktop2Stereo.bat` starts the GUI with bundled
+`pythonw.exe` and exits the batch process; full packages do not include a VBS
+launcher. The builder writes a source SHA256 list for each variant and
 validates the archive after relocated extraction. `-mx=9 -ms=on -mmt=on`
 selects LZMA2 Ultra solid compression. Generated `.tmp`, `.scratch`, `outputs`,
 Python bytecode/cache directories, and runtime logs are removed from the staged

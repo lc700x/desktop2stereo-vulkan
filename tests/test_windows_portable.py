@@ -80,7 +80,7 @@ def test_portable_launcher_hides_console_by_default_and_keeps_logs(tmp_path):
     assert "MsgBox" in wrapper
 
 
-def test_portable_readme_uses_vbs_as_default_launcher():
+def test_portable_readme_uses_pythonw_batch_as_default_launcher():
     english, chinese = builder.readme_text(
         "cuda",
         {"profile": "cuda", "expected_arches": []},
@@ -88,6 +88,8 @@ def test_portable_readme_uses_vbs_as_default_launcher():
         ["vcruntime140.dll"],
     )
 
-    assert "Run Launch Desktop2Stereo.vbs" in english
+    assert "Run Launch Desktop2Stereo.bat" in english
+    assert "pythonw.exe" in english
     assert "console diagnostics" in english
-    assert "双击 Launch Desktop2Stereo.vbs 启动" in chinese
+    assert "双击 Launch Desktop2Stereo.bat 启动" in chinese
+    assert "pythonw.exe" in chinese

@@ -3,11 +3,11 @@
 ## 2026-12-20 · v3.0beta4（当前 main 完整整合包）
 
 - 以当前 `main`（`d44979e73cc4f3a437aa371f73510e84931973ec`）的应用源码重建 CUDA 12.8、ROCm RDNA1–3、ROCm gfx1200/gfx1201 三个完整便携包；应用源码树与该 main 提交一致，应用内 `VERSION` 仍为 `3.0beta`。
-- 复用现有 ROCm/CUDA Python 环境，并按当前 requirements 对齐依赖：`setuptools==81.0.0`、`windows-capture==2.0.0`，WGC wheel 为 `wc-rocm==0.1.4` / `wc-cuda==0.1.4`。Windows 默认启动脚本隐藏 CMD 窗口。
+- 复用现有 ROCm/CUDA Python 环境，并按当前 requirements 对齐依赖：`setuptools==81.0.0`、`windows-capture==2.0.0`，WGC wheel 为 `wc-rocm==0.1.4` / `wc-cuda==0.1.4`。Windows 默认 BAT 入口使用 `pythonw.exe` 启动 GUI，不再附带 VBS。
 - 完整包使用 7-Zip LZMA2 Ultra（`-mx=9 -ms=on -mmt=on`），并逐项核验 beta3→beta4 文件 SHA256：1,144 个未变、52 个新增、130 个哈希变化、19 个移除。
 - 默认 ZipDepth-Small 下 GUI Local Viewer 屏幕捕获输出 SBS 画面；H.264 本地播放时间戳持续推进；Moonlight 合成客户端提交 1,042 帧并收到 61,654,282 字节编码数据。D3D11VA 解码回退到 FFmpeg 后继续正常播放。
-- RTX 5070 Ti CUDA 编译和 RX 9060 XT ROCm 编译均通过；WGC monitor capture 分别收到 214 / 265 帧。OpenXR-Simulator 在 RX 9060 XT 提交 1,798 帧，runtime 无错误或警告。完整 pytest 为 4,053 passed、99 skipped。
-- 本地完整包、归档 SHA256、文件差异和验收报告见 `dist/windows-portable/v3.0beta4-full-current-main-final/` 与 `docs/release-notes-v3.0beta4.md`。真实头显端 Moonlight 连接仍需设备复核；仅本地生成，不上传 GitHub Release。
+- RTX 5070 Ti CUDA 编译和 RX 9060 XT ROCm 编译均通过；WGC monitor capture 分别收到 214 / 265 帧。OpenXR-Simulator 在 RX 9060 XT 提交 1,798 帧，runtime 无错误或警告。完整 pytest 为 4,054 passed、99 skipped。
+- 本地完整包、归档 SHA256、文件差异和验收报告见 `dist/windows-portable/v3.0beta4-full-current-main-bat-pythonw/` 与 `docs/release-notes-v3.0beta4.md`。RTX 5070 Ti/NVENC 与 RX 9060 XT/ROCm 菜单及硬件验收已记录；真实头显端 Moonlight 连接仍需设备复核。仅本地生成，不上传 GitHub Release。
 
 ## 2026-11-29 · v3.0beta3（对比 2026-11-01 打包版本）
 
