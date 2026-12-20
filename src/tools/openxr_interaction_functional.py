@@ -36,6 +36,7 @@ from xr_viewer.screen_handles import (
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inspect-seconds", type=float, default=0.0)
+    parser.add_argument("--inspect-ray", action="store_true", help="Inspect the navigation-panel beam occlusion scene")
     args = parser.parse_args()
     runtime = os.environ.get("XR_RUNTIME_JSON", "")
     if "openxr_simulator" not in runtime.lower():
@@ -478,6 +479,29 @@ def main() -> int:
             p._settings_menu_values["depth_strength"] == 0.75
             and any(action == "set_runtime_setting" and data.get("value") == 0.75 for action, data in submitted),
         )
+
+        # The bottom navigation panel must stop both beam geometry and screen input.
+        reset()
+        p._navigation_open = True
+        panel_pose = p._navigation_panel_pose(NAVIGATION_WORLD_SIZE)
+        target = panel_pose[:3, 3].copy()
+        p._aim_mat_r[:3, :3] = panel_pose[:3, :3]
+        p._grip_mat_r[:3, :3] = panel_pose[:3, :3]
+        p._grip_mat_r[:3, 3] = target + panel_pose[:3, 2] * 0.3
+        aim(1, target)
+        frames(4)
+        beam = p._projection_laser_model(1)
+        distance = p._foreground_panel_ray_distance(*rays[1])
+        check("navigation surface stops beam", beam is not None and distance is not None and
+              np.dot(beam[:3, 3] + beam[:3, 1] - rays[1][0], rays[1][1]) < distance)
+        check("navigation surface blocks screen input", p._screen_ray_hit_for_hand(1) is None)
+        if args.inspect_seconds > 0 and args.inspect_ray:
+            p._open_settings_menu()
+            deadline = time.monotonic() + args.inspect_seconds
+            while time.monotonic() < deadline:
+                p._laser_last_move_r = time.perf_counter()
+                frames()
+            args.inspect_seconds = 0.0
 
         # Restore runtime input so MCP can independently select menu controls.
         p._sync_controller_inputs, p._update_aim_poses, p._update_grip_poses = real_sync, real_aim, real_grip
