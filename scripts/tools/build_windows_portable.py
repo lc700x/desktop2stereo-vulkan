@@ -38,6 +38,10 @@ NATIVE_PATCH_CRATES = (
     "wc_rocm",
     "windows_capture_exclusion",
 )
+NATIVE_SHARED_CAPTURE_FILES = (
+    "wgc_capture_exclusion.cpp",
+    "wgc_exclusion_control.rs",
+)
 MOONLIGHT_SUNSHINE_VERSION = "2026.914.233613"
 MOONLIGHT_REQUIRED_FILES = (
     "sunshine.exe",
@@ -465,6 +469,11 @@ def copy_application(stage: Path) -> None:
                 destination,
                 ignore=shutil.ignore_patterns("target", "__pycache__", "*.pyc"),
             )
+    for filename in NATIVE_SHARED_CAPTURE_FILES:
+        source = ROOT / "native" / filename
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        shutil.copy2(source, native_root / filename)
     for filename in ("LICENSE", "NOTICE"):
         source = ROOT / filename
         if source.is_file():

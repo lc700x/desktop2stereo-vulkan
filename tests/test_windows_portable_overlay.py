@@ -78,6 +78,10 @@ def test_portable_stages_native_capture_build_inputs() -> None:
         "wc_rocm",
         "windows_capture_exclusion",
     }
+    assert set(portable.NATIVE_SHARED_CAPTURE_FILES) >= {
+        "wgc_capture_exclusion.cpp",
+        "wgc_exclusion_control.rs",
+    }
 
 
 def test_all_windows_archives_use_maximum_7z_compression() -> None:
