@@ -21,6 +21,13 @@ from viewer.vulkan_descriptors import VulkanStorageBuffer
 from .vulkan_glow_source_pass import VulkanGlowSourcePass
 
 
+def _startup_trace(message: str) -> None:
+    if os.environ.get("D2S_OPENXR_STARTUP_TRACE", "").strip().lower() in {
+        "1", "true", "on", "yes",
+    }:
+        print(f"[VulkanGlowSource] {message}", flush=True)
+
+
 def _create_interop_importer():
     """Pick the CUDA or ROCm/HIP external-memory importer for the glow source."""
     try:
@@ -90,7 +97,12 @@ class VulkanGlowSourceComputeBackend:
             )
         self.compute_queue = context.compute_queue
         self.graphics_queue = context.graphics_queue
+        _startup_trace("interop importer construction begin")
         self.importer = None if self._host_input else _create_interop_importer()
+        _startup_trace(
+            "interop importer construction complete "
+            f"type={type(self.importer).__module__ if self.importer is not None else 'host-input'}"
+        )
         # ROCm's stable path synchronizes HIP before Vulkan submission and
         # intentionally does not consume the HIP external semaphore here.
         # CUDA still needs the producer-ready semaphore: the CUDA copy is
@@ -110,21 +122,32 @@ class VulkanGlowSourceComputeBackend:
                 raise VulkanGlowSourceUnavailable(
                     "CUDA external buffer/semaphore interop is unavailable"
                 )
+        _startup_trace("glow effect pass construction begin")
         self.effect_pass = VulkanGlowSourcePass(
             context,
             target_width=self.TARGET_WIDTH,
             target_height=self.TARGET_HEIGHT,
             slot_count=self.slot_count,
         )
+        _startup_trace("glow effect pass construction complete")
+        _startup_trace("history storage buffer creation begin")
         self.history_buffer = VulkanStorageBuffer(
             context, self.TARGET_WIDTH * self.TARGET_HEIGHT * 16
         )
+        _startup_trace("history storage buffer creation complete")
+        _startup_trace("glow command pool creation begin")
         self.command_pool = self._create_command_pool()
+        _startup_trace("glow command pool creation complete")
+        _startup_trace("glow command buffer allocation begin")
         commands = self._allocate_commands(self.slot_count * 2)
+        _startup_trace(
+            f"glow command buffer allocation complete count={len(commands)}"
+        )
         self.slots: list[_GlowSlot] = []
         output_format = self.vk.VK_FORMAT_R8G8B8A8_UNORM
         try:
             for index in range(self.slot_count):
+                _startup_trace(f"glow slot {index} exportable image creation begin")
                 image = VulkanExportableImage(
                     context,
                     self.TARGET_WIDTH,
@@ -132,23 +155,38 @@ class VulkanGlowSourceComputeBackend:
                     format=output_format,
                     label=f"glow-source-{index}",
                 )
+                _startup_trace(f"glow slot {index} exportable image creation complete")
                 context.prepare_external_image_for_producer(image.resource)
+                _startup_trace(f"glow slot {index} producer transition complete")
+                _startup_trace(f"glow slot {index} semaphore creation begin")
+                compute_done = VulkanBinarySemaphore(
+                    context, label=f"glow-compute-done-{index}"
+                )
+                _startup_trace(f"glow slot {index} semaphore creation complete")
+                _startup_trace(f"glow slot {index} fences creation begin")
+                compute_fence = self._create_fence(signaled=True)
+                graphics_fence = self._create_fence(signaled=True)
+                _startup_trace(f"glow slot {index} fences creation complete")
+                _startup_trace(f"glow slot {index} storage buffers creation begin")
+                screen_light_buffer = VulkanStorageBuffer(context, 16)
+                edge_light_buffer = VulkanStorageBuffer(context, 24 * 16)
+                crop_detection_buffer = VulkanStorageBuffer(context, 16)
+                _startup_trace(f"glow slot {index} storage buffers creation complete")
                 self.slots.append(
                     _GlowSlot(
                         index=index,
                         image=image,
-                        compute_done=VulkanBinarySemaphore(
-                            context, label=f"glow-compute-done-{index}"
-                        ),
+                        compute_done=compute_done,
                         compute_command=commands[index * 2],
                         graphics_command=commands[index * 2 + 1],
-                        compute_fence=self._create_fence(signaled=True),
-                        graphics_fence=self._create_fence(signaled=True),
-                        screen_light_buffer=VulkanStorageBuffer(context, 16),
-                        edge_light_buffer=VulkanStorageBuffer(context, 24 * 16),
-                        crop_detection_buffer=VulkanStorageBuffer(context, 16),
+                        compute_fence=compute_fence,
+                        graphics_fence=graphics_fence,
+                        screen_light_buffer=screen_light_buffer,
+                        edge_light_buffer=edge_light_buffer,
+                        crop_detection_buffer=crop_detection_buffer,
                     )
                 )
+                _startup_trace(f"glow slot {index} construction complete")
         except Exception:
             self.close()
             raise
