@@ -1,5 +1,15 @@
 # Project Context
 
+## 2026-12-20 · v3.0beta4 current-main portable release
+
+- Built the full Windows portable set in `dist/windows-portable/v3.0beta4-full-current-main-final/` from app source identical to current `main` commit `d44979e73cc4f3a437aa371f73510e84931973ec`. Packaging/dependency commit: `48d29a9f6e99b3489858fca2962eb1b84cd734eb`; the in-app `VERSION` remains `3.0beta`.
+- Reused the existing `src/python3` ROCm and `src/python3_cuda` CUDA environments, plus the beta3 RDNA Python environment. Public requirements and both local test environments now use `setuptools==81.0.0`; the package wheel versions are `windows-capture==2.0.0`, `wc-rocm==0.1.4`, and `wc-cuda==0.1.4`. No WGC native rebuild was performed.
+- All three archives use 7-Zip LZMA2 Ultra (`-mx=9 -ms=on -mmt=on`). Archive SHA256 values and byte sizes are in `SHA256SUMS.txt`; complete package checks are in `validation-report.json`.
+- Actual GPU checks: RTX 5070 Ti / CUDA 12.8 Torch compile passed; RX 9060 XT / ROCm gfx1200 Torch compile passed. The RDNA1–3 package's compile check skipped on the gfx1200 host because that architecture is outside that package's target set. WGC monitor capture received 214 CUDA frames (~28.3 FPS) and 265 ROCm frames (~34.7 FPS) on monitor 1. Full local evidence is in `hardware-smoke.txt` beside the archives.
+- GUI Local Viewer capture and H.264 playback passed on the RX 9060 XT. D3D11VA playback fell back to FFmpeg and continued. Moonlight synthetic-client validation submitted 1,042 frames and received 61,654,282 encoded bytes; real headset pairing/playback remains unverified. OpenXR-Simulator Vulkan smoke submitted 1,798 frames on the RX 9060 XT with no runtime errors or warnings; its clear-color scene has no geometry for a disparity verdict.
+- Full test suite: 4,053 passed, 99 skipped, with two existing `mss.mss` deprecation warnings. Per-file beta3→beta4 hash comparison is in `SOURCE_DIFF-v3.0beta3-to-v3.0beta4.md` and `.json` (per variant: 1,144 unchanged, 52 added, 130 changed, 19 removed).
+- Earlier trial artifacts are marked `SUPERSEDED.txt`; use only the `...-final` release directory above. The local `settings.yaml` and `.security/` workspace state were left untouched. No public release was uploaded.
+
 ## Functional Changes Since 2026-10-17
 
 Compared with commit `a5eaa747`, the product changes through `322a05208` include:

@@ -1,14 +1,13 @@
 # Desktop2Stereo Vulkan 项目日志
 
-## 2026-12-20 · v3.0beta4（基于 beta3 的本地增量更新）
+## 2026-12-20 · v3.0beta4（当前 main 完整整合包）
 
-- Windows 启动默认改用 `Launch Desktop2Stereo.vbs` / `run_windows.vbs`，启动时隐藏 CMD；对应 `.bat` 入口保留用于控制台诊断，启动输出继续写入包内日志。
-- 便携包内的 Windows Capture 后端扩展与测试环境对齐：`wc-cuda==0.1.4`、`wc-rocm==0.1.4`；`windows-capture==2.0.0` 在 `python3` 与 `python3_cuda` 中一致。增量包同时更新随包 requirements 与解析清单。
-- 复用现有 beta3 三个完整包，仅生成每个变体的捕获运行库与启动器增量补丁；新补丁使用 7-Zip LZMA2 Ultra（`-mx=9 -ms=on`），附 SHA256、备份与回滚脚本。
-- 验收：默认 ZipDepth-Small 的 GUI Local Viewer 屏幕捕获输出了 SBS 首帧；本地 H.264 视频画面与时间戳连续推进；Moonlight 主机合成客户端完成 H.264 握手并接收约 61.7 MB 编码数据、1042 次帧提交。
-- 已知限制：本机另有 Sunshine 占用默认端口，D2S 使用备用端口 48089；真实头显端客户端连接仍需实机复核。测试视频的 D3D11VA 解码尝试回退到 FFmpeg，播放与帧输出继续正常。
-- 增量包 SHA256、应用/回滚方法和完整验收记录见 `docs/release-notes-v3.0beta4.md` 与 `dist/windows-portable/v3.0beta4/README-update.txt`。
-- 发布标签为 `v3.0beta4`，应用内 `VERSION` 仍为 `3.0beta`；本次仅本地更新，不上传 GitHub Release。
+- 以当前 `main`（`d44979e73cc4f3a437aa371f73510e84931973ec`）的应用源码重建 CUDA 12.8、ROCm RDNA1–3、ROCm gfx1200/gfx1201 三个完整便携包；应用源码树与该 main 提交一致，应用内 `VERSION` 仍为 `3.0beta`。
+- 复用现有 ROCm/CUDA Python 环境，并按当前 requirements 对齐依赖：`setuptools==81.0.0`、`windows-capture==2.0.0`，WGC wheel 为 `wc-rocm==0.1.4` / `wc-cuda==0.1.4`。Windows 默认启动脚本隐藏 CMD 窗口。
+- 完整包使用 7-Zip LZMA2 Ultra（`-mx=9 -ms=on -mmt=on`），并逐项核验 beta3→beta4 文件 SHA256：1,144 个未变、52 个新增、130 个哈希变化、19 个移除。
+- 默认 ZipDepth-Small 下 GUI Local Viewer 屏幕捕获输出 SBS 画面；H.264 本地播放时间戳持续推进；Moonlight 合成客户端提交 1,042 帧并收到 61,654,282 字节编码数据。D3D11VA 解码回退到 FFmpeg 后继续正常播放。
+- RTX 5070 Ti CUDA 编译和 RX 9060 XT ROCm 编译均通过；WGC monitor capture 分别收到 214 / 265 帧。OpenXR-Simulator 在 RX 9060 XT 提交 1,798 帧，runtime 无错误或警告。完整 pytest 为 4,053 passed、99 skipped。
+- 本地完整包、归档 SHA256、文件差异和验收报告见 `dist/windows-portable/v3.0beta4-full-current-main-final/` 与 `docs/release-notes-v3.0beta4.md`。真实头显端 Moonlight 连接仍需设备复核；仅本地生成，不上传 GitHub Release。
 
 ## 2026-11-29 · v3.0beta3（对比 2026-11-01 打包版本）
 

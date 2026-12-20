@@ -84,24 +84,46 @@ portable package root before running `apply-overlay-<variant>.bat`.
 The package workflow, current build scope, and verified release record are in
 the repository root `CONTEXT.md`.
 
-### Beta3 to beta4 Windows Capture update
+### v3.0beta4 current-main full packages
 
-`scripts/tools/build_windows_capture_incremental.py` reuses the existing local
-beta3 package records and the installed test environments (`src/python3` and
-`src/python3_cuda`) to build only the WGC runtime and launcher updates:
+`build_windows_portable.py` generates complete v3.0beta4 packages from the
+current application source. Existing Python environments can be copied into
+isolated staging directories and reconciled with the staged requirements; WGC
+reuses the tested `wc-rocm==0.1.4` and `wc-cuda==0.1.4` wheel payloads instead
+of rebuilding native extensions:
+
+```powershell
+src\python3\python.exe scripts\tools\build_windows_portable.py `
+    --release-label v3.0beta4 `
+    --variants rocm-gfx1200-gfx1201 rocm-rdna1-3 cuda `
+    --reuse-python-env 'rocm-gfx1200-gfx1201=src\python3' `
+    --reuse-python-env 'rocm-rdna1-3=<existing-rocm-python>' `
+    --reuse-python-env 'cuda=src\python3_cuda' `
+    --staging-root '<staging-root>' `
+    --verification-root '<different-drive path with spaces and Chinese characters>' `
+    --output-root 'dist\windows-portable\v3.0beta4-full-current-main-final' `
+    --resume
+```
+
+The resulting packages include the full current application and bundled Python
+environment. The builder writes a source SHA256 list for each variant and
+validates the archive after relocated extraction. `-mx=9 -ms=on -mmt=on`
+selects LZMA2 Ultra solid compression. Generated `.tmp`, `.scratch`, `outputs`,
+Python bytecode/cache directories, and runtime logs are removed from the staged
+application so ignored local diagnostics cannot enter a release.
+
+`scripts/tools/build_windows_capture_incremental.py` is a separate tool for
+creating a WGC-only patch from the validated beta3 base. Its earlier beta4
+artifacts are superseded by the full current-main packages; use the full package
+output above for v3.0beta4. The tool can still be used to prepare a separate
+beta3 overlay when explicitly needed:
 
 ```powershell
 src\python3\python.exe scripts\tools\build_windows_capture_incremental.py
 ```
 
 The update copies `wc-rocm==0.1.4` or `wc-cuda==0.1.4` into the matching
-portable package and replaces its official requirements and resolved dependency
-list. The shared `windows-capture==2.0.0` package is identical in both test
-environments and already matches the beta3 package. It emits three variant
-`.7z` updates in `dist\windows-portable\v3.0beta4\` using LZMA2 Ultra
-(`-mx=9 -ms=on`), with SHA256 manifests, apply wrappers, and rollback support.
-Copy the matching update files into the root of an extracted v3.0beta3 package,
-close Desktop2Stereo, then run `apply-wgc-update-<variant>.bat`. The tool does
-not rebuild or replace the complete beta3 archives.
+portable package and replaces its official requirements. The full v3.0beta4
+release is the validated current-main package set above.
 
 Keep root-level `scripts/` empty except for this README and category folders.

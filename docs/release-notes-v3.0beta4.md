@@ -1,41 +1,36 @@
-# Desktop2Stereo v3.0beta4 Windows 增量更新
+# Desktop2Stereo v3.0beta4 Windows 当前主线整合包
 
-v3.0beta4 在现有 v3.0beta3 Windows 便携包上更新 Windows Capture 运行库和启动入口。本次复用 beta3 完整包，仅提供按 GPU 变体选择的增量补丁；应用内 `VERSION` 仍为 `3.0beta`。beta3 基线提交为 `956a7b820ee3791b5ac7f9466a6e667fbc5c7913`，增量构建工具提交为 `56861fc9a6e9198d98efbee71077a8856dbbcad1`。补丁仅在本地生成，没有上传公开 Release。
+v3.0beta4 是以当前 `main` 为应用源码基线重新生成的完整 Windows 便携版，不依赖 beta3 安装目录中的旧应用文件。beta3 发行包记录的应用提交为 `956a7b820ee3791b5ac7f9466a6e667fbc5c7913`；当前 `main` 为 `d44979e73cc4f3a437aa371f73510e84931973ec`。整合包所含应用源码与当前 `main` 相同。发布构建与依赖修正提交为 `48d29a9f6e99b3489858fca2962eb1b84cd734eb`。应用内 `VERSION` 仍显示 `3.0beta`，`v3.0beta4` 是发行标签。本次仅生成本地文件，不上传公开 Release。
 
 ## 更新内容
 
-- **隐藏 CMD 启动**：安装补丁后双击 `Launch Desktop2Stereo.vbs`，启动过程不显示 CMD 窗口；`Launch Desktop2Stereo.bat` 保留用于控制台诊断。启动输出记录到 `src/desktop2stereo/logs/launcher_stdout.log` 和 `launcher_stderr.log`。
-- **Windows Capture 运行库**：CUDA 变体更新到 `wc-cuda==0.1.4`，两个 ROCm 变体更新到 `wc-rocm==0.1.4`，对应 `src/python3_cuda` 与 `src/python3` 测试环境。共同的 `windows-capture==2.0.0` 在两个测试环境中一致，beta3 包也已是该版本。补丁同步放入对应 requirements 和解析依赖清单，并删除旧 `0.1.3` dist-info 元数据。
-- **最大压缩**：beta4 增量归档使用 7-Zip LZMA2 Ultra，参数为 `-mx=9 -ms=on -mmt=on`。beta3 的完整便携包保持原样。
+- **🖥️ Viewer 与视频**：改进播放帧率与桌面捕获帧率的解耦、自动帧率选择、GPU 解码回退和延迟 seek；对齐 SBS 光标叠加区域与媒体交互，修复拖动进度时等待下一帧的行为。
+- **🕶️ OpenXR**：继续完善空间屏幕移动、缩放、裁剪和房间校准控制；改进屏幕边缘、投影采样、桌面预览和会话退出。保留 beta3 的单 SBS Projection 路径。
+- **🧠 深度与精度**：扩展并校准 GPU Base/Large 精度组合，加入 TensorRT/MIGraphX INT8、FP8 与自动选择；量化路径按硬件支持、速度和深度图噪声门控，修复 FP16 输出和 FlashDepth 精度回归。
+- **🎬 串流**：修复 AMD 串流与延迟状态，增加 Vulkan GPU JPEG 的 MJPEG 路径，并补充 macOS VideoToolbox RTMP sink。
+- **🪟 Windows 便携启动与 WGC**：默认通过 `Launch Desktop2Stereo.vbs` 隐藏 CMD 窗口，`.bat` 入口保留用于诊断。完整包内 `windows-capture==2.0.0`，ROCm 环境复用 `wc-rocm==0.1.4` wheel，CUDA 环境复用 `wc-cuda==0.1.4` wheel；公共 requirements 与两个测试环境的 `setuptools==81.0.0` 约束已同步。
+- **📦 三种完整包**：重新整合 CUDA 12.8、ROCm RDNA1–3、ROCm gfx1200/gfx1201 当前源码、离线模型、运行依赖和复用后的 Python 环境。归档使用 7-Zip LZMA2 Ultra，参数 `-mx=9 -ms=on -mmt=on`。
 
-## 增量包
+## 完整包与 SHA256
 
-| 变体 | 文件 | 大小 | SHA256 |
+完整包位于 `dist/windows-portable/v3.0beta4-full-current-main-final/`。每个归档都经过 7-Zip 解压完整性检查、跨盘符 relocation、依赖检查、应用 probe、Sunshine 运行检查和 GPU 编译冒烟；具体报告在同目录 `validation-report.json`，文件哈希在 `SHA256SUMS.txt`，两张本机 GPU 的实际硬件验收记录在 `hardware-smoke.txt`。
+
+| 变体 | 归档 | 大小 | SHA256 |
 |---|---|---:|---|
-| NVIDIA CUDA 12.8 | [下载补丁](F:/desktop2stereo-vulkan/dist/windows-portable/v3.0beta4/Desktop2Stereo-v3.0beta4-cuda-wgc-update.7z) | 171,099 bytes | `8d919d1f641604ddd977848f88ef20ae49f5c90d8aea3a752976006e88de5c5e` |
-| AMD ROCm RDNA1–3 | [下载补丁](F:/desktop2stereo-vulkan/dist/windows-portable/v3.0beta4/Desktop2Stereo-v3.0beta4-rocm-rdna1-3-wgc-update.7z) | 175,492 bytes | `1754ce0fc7ae2207600269e31ef9c198b571f3aba0d015b28a3247f4bec3ff67` |
-| AMD ROCm gfx1200/gfx1201 | [下载补丁](F:/desktop2stereo-vulkan/dist/windows-portable/v3.0beta4/Desktop2Stereo-v3.0beta4-rocm-gfx1200-gfx1201-wgc-update.7z) | 175,354 bytes | `0d92fa8c8e95548eb7e2d92ae88fe5f6677254a211bd1e9b0c99e56976d26397` |
+| NVIDIA CUDA 12.8 | `Desktop2Stereo-v3.0beta4-cuda.7z` | 4,446,852,769 bytes | `d047a5da644def77d6f1420e799fe6c4570aed879282f51a2628a24db02797a1` |
+| AMD ROCm RDNA1–3 | `Desktop2Stereo-v3.0beta4-rocm-rdna1-3.7z` | 5,791,366,676 bytes | `d0059a5c35bcde7605a1f5b6dcfe9cd44bdb99192501bd5405e7ddddaf91fa7f` |
+| AMD ROCm gfx1200/gfx1201 | `Desktop2Stereo-v3.0beta4-rocm-gfx1200-gfx1201.7z` | 4,084,886,076 bytes | `b146b558b889d4cbf489ad9608c6f2458f2f04f089057d334f535b5716801882` |
 
-SHA256 清单：[UPDATE_SHA256SUMS.txt](F:/desktop2stereo-vulkan/dist/windows-portable/v3.0beta4/UPDATE_SHA256SUMS.txt)。每个变体另有 `UPDATE_MANIFEST-<variant>.json`，记录更新文件哈希、测试 Python 环境及版本。
-
-## 应用与回滚
-
-先退出 Desktop2Stereo，并解压对应的 v3.0beta3 完整包。将 beta4 目录中的 `apply-wgc-update.ps1`、`rollback-wgc-update.ps1`、对应的 `.bat`、`.7z`、`.sha256`、`hotfix-files-<variant>.txt`、`UPDATE_MANIFEST-<variant>.json` 和 `tools/7z` 复制到便携包根目录，再运行 `apply-wgc-update-<variant>.bat`。脚本校验 SHA256 和 beta3 变体，在覆盖前备份文件，并确认更新后的文件哈希。
-
-回滚时运行：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass `
-  -File .\rollback-wgc-update.ps1 `
-  -RollbackDirectory .\rollback\beta4-wgc-<variant>-<timestamp> `
-  -Variant <variant>
-```
+beta3 → beta4 的应用文件逐项 SHA256 对比见 `SOURCE_DIFF-v3.0beta3-to-v3.0beta4.md` 和 `.json`；每个变体另有 `SOURCE_SHA256SUMS-<variant>.txt`。三个变体均为 beta3 1,293 个文件对 beta4 1,326 个文件：1,144 个未变、52 个新增、130 个哈希变化、19 个移除。beta4 源树排除了本机 `.tmp`、`.scratch`、`outputs`、日志和 Python bytecode。
 
 ## 验收
 
-- **GUI Local Viewer 屏幕捕获**：使用默认 `ZipDepth-Small`、分辨率 512、RX 9060 XT 与 `WindowsCaptureROCm`，输入主屏幕并在 VITURE 输出屏看到 SBS 桌面画面。状态显示 MIGraphX ROCm、ROCm Triton、无 CPU 回读、无 GPU 拷贝和无运行时回退。
-- **GUI 本地视频播放**：H.264 测试视频在 SBS 查看器中显示，帧号和视频时间持续推进。D3D11VA 解码未返回预期纹理格式，播放器自动回退到 FFmpeg 后继续播放；默认的视频解码回退路径正常工作。
-- **Moonlight**：GUI 成功启动 Sunshine；合成客户端测试完成 H.264、1920×1080、30 Mbps 握手，捕获约 30 FPS，提交 1,042 帧并读取 61,654,282 字节编码数据，持续主机测试通过。
-- 三个 beta4 归档均通过 `7z t`；三个变体都完成了基于 beta3 文件的补丁应用、文件哈希检查和回滚演练。另对 beta3 RDNA1–3 完整包做了解压更新实测：包内 `python.exe` 导入 `windows-capture==2.0.0` 与 `wc-rocm==0.1.4`，`main.py --probe` 返回 0，随后回滚恢复了 beta3 元数据。
+- 默认 `ZipDepth-Small`、512 分辨率下，GUI Local Viewer 捕获主显示器并向 SBS 输出屏显示画面；使用 ROCm/MIGraphX，运行遥测无 CPU 回读、无 GPU 拷贝、无运行时回退。
+- H.264 本地视频在 SBS 查看器中正常显示且时间戳持续推进。D3D11VA 解码未返回目标纹理格式，播放器自动回退到 FFmpeg 后继续播放。
+- Moonlight GUI 模式启动 Sunshine；本地合成客户端完成 H.264 1920×1080、30 Mbps 握手，提交 1,042 帧并接收 61,654,282 字节编码数据。真实头显端发现、配对和播放仍需在设备上确认。
+- CUDA 包在 RTX 5070 Ti 上通过 CUDA 12.8/Torch 编译冒烟；gfx1200/gfx1201 包在 RX 9060 XT 上通过 ROCm 编译冒烟。RDNA1–3 包完成依赖、应用 probe 与 Sunshine 验证；因测试主机 gfx1200 不属于该变体，RDNA GPU 编译冒烟按构建器策略跳过。
+- 直接 WGC 屏幕捕获冒烟：RTX 5070 Ti / `wc_cuda==0.1.4` 在 monitor 1 收到 214 帧（约 28.3 FPS）；RX 9060 XT / `wc_rocm==0.1.4` 收到 265 帧（约 34.7 FPS）。
+- 使用 `XR_RUNTIME_JSON` 指向本机 OpenXR-Simulator，Vulkan smoke 在 RX 9060 XT 上提交 1,798 帧；runtime diagnostics 没有 errors 或 warnings。该 smoke 提交 clear-color 投影，没有立体场景几何，因此 simulator 的视差分析按预期为 inconclusive。
+- 完整测试集：`src/python3/python.exe -m pytest -q`，4,053 passed、99 skipped、2 个既有 `mss.mss` deprecation warnings。
 
-本机已有另一个 Sunshine 服务占用默认端口，D2S 自动选择 `48089`。合成客户端验证了主机侧编码桥，真实 Moonlight 头显客户端的发现、配对和播放仍需目标设备复核。
+本机已有另一个 Sunshine 服务占用默认端口，因此 D2S 使用备用端口 `48089`。测试视频的 D3D11VA 回退已如实记录，播放路径继续正常。
