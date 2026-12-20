@@ -1,5 +1,15 @@
 # Project Context
 
+## 2026-12-20 · v3.0beta4 current-main portable release
+
+- Built the full Windows portable set in `dist/windows-portable/v3.0beta4-full-current-main-bat-pythonw/` from app source identical to current `main` commit `d44979e73cc4f3a437aa371f73510e84931973ec`. Packaging/dependency commit: `989f4ccff40eaa2e795ae2b0611ad68c4b971d5d`; the in-app `VERSION` remains `3.0beta`.
+- Reused the existing `src/python3` ROCm and `src/python3_cuda` CUDA environments, plus the beta3 RDNA Python environment. Public requirements and both local test environments now use `setuptools==81.0.0`; the package wheel versions are `windows-capture==2.0.0`, `wc-rocm==0.1.4`, and `wc-cuda==0.1.4`. No WGC native rebuild was performed.
+- All three archives use 7-Zip LZMA2 Ultra (`-mx=9 -ms=on -mmt=on`). The only package launcher is `Launch Desktop2Stereo.bat`, which starts bundled `pythonw.exe`; no VBS file is included. Archive SHA256 values and byte sizes are in `SHA256SUMS.txt`; complete package checks are in `validation-report.json`.
+- Actual GPU checks: RTX 5070 Ti / CUDA 12.8 Torch compile passed; RX 9060 XT / ROCm gfx1200 Torch compile passed. The RDNA1–3 package's compile check skipped on the gfx1200 host because that architecture is outside that package's target set. WGC monitor capture received 214 CUDA frames (~28.3 FPS) and 265 ROCm frames (~34.7 FPS) on monitor 1. Full local evidence is in `hardware-smoke.txt` beside the archives.
+- GUI Local Viewer capture and H.264 playback passed on the RX 9060 XT. RTX 5070 Ti Local Viewer/H.264 returned rc=0 with 451 captures and 424 presents using NVDEC. CUDA Moonlight synthetic-client validation submitted 2,683 frames and received 165,316,557 bytes at about 30 FPS with zero dropped frames; the ROCm run submitted 1,042 frames and received 61,654,282 bytes. Real headset pairing/playback remains unverified. OpenXR-Simulator Vulkan smoke submitted 1,798 frames on the RX 9060 XT with no runtime errors or warnings. The user's active AMD/VDXR run reported `screen_quad_requested=1`, `screen_quad_active=0`, `projection_layout=per_eye`, and two eye swapchains, so that VDXR session used the Projection path.
+- Full test suite: 4,054 passed, 99 skipped, with two existing `mss.mss` deprecation warnings. Per-file beta3→beta4 hash comparison is in `SOURCE_DIFF-v3.0beta3-to-v3.0beta4.md` and `.json` (per variant: 1,144 unchanged, 52 added, 130 changed, 19 removed).
+- Earlier trial artifacts are marked `SUPERSEDED.txt`; use only the BAT/pythonw release directory above. The local `settings.yaml` and `.security/` workspace state were left untouched. No public release was uploaded.
+
 ## Functional Changes Since 2026-10-17
 
 Compared with commit `a5eaa747`, the product changes through `322a05208` include:
@@ -97,6 +107,35 @@ English and Chinese usage notes, and relocation validation results alongside
 the `.7z` archives.
 
 Latest local release: `v3.0beta3`, built from clean commit `956a7b820ee3791b5ac7f9466a6e667fbc5c7913` into `dist/windows-portable/v3.0beta3/` with CUDA 12.8, ROCm RDNA1–3, and ROCm gfx1200/gfx1201. A later repack replaced the WGC native extension with one that supports `cursor_capture` and added the app-level legacy binding fallback. Archives use `Desktop2Stereo-v3.0beta3-<variant>.7z`; overlay patches use `Desktop2Stereo-v3.0beta3-<variant>-no-python.7z`. The user-facing announcement is `docs/release-notes-v3.0beta3.md` and the same summary is prepended to `changelog.md`. The app version constant remains `3.0beta`; `v3.0beta3` is the release label only. This release is local-only; no GitHub Release or upload was created.
+
+Latest local update: `v3.0beta4` is a targeted delta over the existing beta3 packages,
+built from tested `src/python3` and `src/python3_cuda` Windows Capture environments.
+It updates the ROCm/CUDA native capture packages to `wc-rocm==0.1.4` /
+`wc-cuda==0.1.4` and copies the matching official requirements and resolved
+dependency list. The shared `windows-capture==2.0.0` package is identical in both
+test environments and the beta3 archive. The delta adds a hidden-CMD VBS launcher,
+keeps BAT files for console diagnostics, and uses 7-Zip LZMA2 Ultra (`-mx=9`,
+`-ms=on`). Build it with `scripts/tools/build_windows_capture_incremental.py`;
+artifacts, manifests, hashes, apply/rollback scripts, and validation notes are in
+`dist/windows-portable/v3.0beta4/`. The update builder commit is
+`56861fc9a6e9198d98efbee71077a8856dbbcad1`; archive hashes are in
+`dist/windows-portable/v3.0beta4/UPDATE_SHA256SUMS.txt`. The app `VERSION` remains
+`3.0beta`; `v3.0beta4` is the update label. This update is local-only and was not
+uploaded.
+
+Default-profile acceptance on RX 9060 XT used `ZipDepth-Small` at resolution 512.
+GUI Local Viewer screen capture produced SBS frames and reported ROCm/MIGraphX
+with zero CPU readback. Local H.264 video playback advanced in the SBS viewer;
+the D3D11VA attempt fell back to FFmpeg. Moonlight GUI startup launched Sunshine
+on alternate port 48089 because another local Sunshine service owns the default
+port. The synthetic Moonlight client negotiated H.264 and received 61,654,282
+encoded bytes across 1,042 submissions; real headset-side discovery and playback
+still need device confirmation.
+
+The beta3 RDNA1–3 full archive was also extracted to a temporary validation copy;
+after applying the beta4 update, its bundled Python imported `windows-capture`
+2.0.0 and `wc-rocm` 0.1.4, and `main.py --probe` exited 0. The patch was rolled
+back afterward and the old package metadata was restored.
 
 Small incremental cursor-capture hotfix patches also exist: `Desktop2Stereo-v3.0beta3-cursor-hotfix-<variant>.7z` replaces only the capture backend and the matching native WGC module; `apply-hotfix-<variant>.bat` verifies SHA256 and backs up overwritten files before applying them.
 

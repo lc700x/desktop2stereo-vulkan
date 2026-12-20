@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+ARCHIVE_COMPRESSION_ARGS = ("-m0=LZMA2", "-mx=9", "-mmt=on", "-ms=on")
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -281,10 +283,7 @@ def build_overlay_variant(
             "-t7z",
             str(archive),
             f"@{list_path}",
-            "-m0=LZMA2",
-            "-mx=1",
-            "-mmt=on",
-            "-ms=off",
+            *ARCHIVE_COMPRESSION_ARGS,
         ],
         cwd=overlay_stage,
     )

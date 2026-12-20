@@ -210,6 +210,7 @@ def main():
     media_sessions = {}
     scenario_errors = []
     moonlight_submissions = []
+    moonlight_output_owner = [None]
     moonlight_handshake = {}
     moonlight_sink_bytes = [0]
     first_presented = threading.Event()
@@ -217,12 +218,18 @@ def main():
     started = time.perf_counter()
 
     def connect_synthetic_moonlight_client():
-        deadline = time.monotonic() + min(30.0, max(10.0, args.seconds * 0.5))
+        # The Moonlight output starts only after model/provider warmup. A
+        # first-run ROCm compile can exceed the old 30-second handshake window,
+        # so let the runtime finish preparing its output before declaring the
+        # synthetic client unavailable.
+        deadline = time.monotonic() + min(180.0, max(90.0, args.seconds * 0.5))
         connection = None
         try:
             while not scenario_stop.is_set() and time.monotonic() < deadline:
                 owner = callback_owner[0]
-                output_owner = getattr(owner, "stream_output", None) if owner is not None else None
+                output_owner = moonlight_output_owner[0]
+                if output_owner is None and owner is not None:
+                    output_owner = getattr(owner, "stream_output", None)
                 bridge = getattr(output_owner, "_bridge", None)
                 if bridge is None:
                     scenario_stop.wait(0.1)
@@ -284,9 +291,18 @@ def main():
     if args.mode == "moonlight":
         from streaming.moonlight_output import MoonlightSbsOutput
 
+        original_moonlight_start = MoonlightSbsOutput.start
+
+        def start_moonlight_output(output_owner):
+            result = original_moonlight_start(output_owner)
+            moonlight_output_owner[0] = output_owner
+            return result
+
+        MoonlightSbsOutput.start = start_moonlight_output
         original_moonlight_submit = MoonlightSbsOutput.submit_runtime_result
 
         def record_moonlight_submit(output_owner, runtime_result, capture_timestamp, **kwargs):
+            moonlight_output_owner[0] = output_owner
             before = int(getattr(output_owner, "_frame_index", 0))
             result = original_moonlight_submit(
                 output_owner, runtime_result, capture_timestamp, **kwargs

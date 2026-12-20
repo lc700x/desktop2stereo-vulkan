@@ -1,5 +1,19 @@
 # Desktop2Stereo Vulkan 项目日志
 
+## 开发版修复（尚未并入 v3.0beta4 归档）
+
+- 修复 OpenXR 手柄射线穿透底部主面板：按可见设置面板和底部导航面板的最近交点截断射线，面板空白区域同样阻挡后方屏幕交互；面板命中时关闭屏幕边缘吸附。Filament 与 Quad 射线使用同一截断结果。
+- 本地 OpenXR-Simulator 实跑 49/49 交互检查通过；双眼捕获确认底部面板和主菜单均可见，射线提交长度为 0.188 米，在距原点 0.3 米的面板前 2 毫米结束。完整 pytest：4,058 passed、99 skipped。
+
+## 2026-12-20 · v3.0beta4（当前 main 完整整合包）
+
+- 以当前 `main`（`d44979e73cc4f3a437aa371f73510e84931973ec`）的应用源码重建 CUDA 12.8、ROCm RDNA1–3、ROCm gfx1200/gfx1201 三个完整便携包；应用源码树与该 main 提交一致，应用内 `VERSION` 仍为 `3.0beta`。
+- 复用现有 ROCm/CUDA Python 环境，并按当前 requirements 对齐依赖：`setuptools==81.0.0`、`windows-capture==2.0.0`，WGC wheel 为 `wc-rocm==0.1.4` / `wc-cuda==0.1.4`。Windows 默认 BAT 入口使用 `pythonw.exe` 启动 GUI，不再附带 VBS。
+- 完整包使用 7-Zip LZMA2 Ultra（`-mx=9 -ms=on -mmt=on`），并逐项核验 beta3→beta4 文件 SHA256：1,144 个未变、52 个新增、130 个哈希变化、19 个移除。
+- 默认 ZipDepth-Small 下 GUI Local Viewer 屏幕捕获输出 SBS 画面；H.264 本地播放时间戳持续推进；Moonlight 合成客户端提交 1,042 帧并收到 61,654,282 字节编码数据。D3D11VA 解码回退到 FFmpeg 后继续正常播放。
+- RTX 5070 Ti CUDA 编译和 RX 9060 XT ROCm 编译均通过；WGC monitor capture 分别收到 214 / 265 帧。Quad Reprojection 默认被请求；用户当前 AMD/VDXR 实跑的遥测是 `screen_quad_active=0`、`projection_layout=per_eye`、两张 swapchain，因此实际虚拟屏幕仍由 Projection layer 提交。完整 pytest 为 4,054 passed、99 skipped。
+- 本地完整包、归档 SHA256、文件差异和验收报告见 `dist/windows-portable/v3.0beta4-full-current-main-bat-pythonw/` 与 `docs/release-notes-v3.0beta4.md`。RTX 5070 Ti/NVENC 与 RX 9060 XT/ROCm 菜单及硬件验收已记录；真实头显端 Moonlight 连接仍需设备复核。仅本地生成，不上传 GitHub Release。
+
 ## 2026-11-29 · v3.0beta3（对比 2026-11-01 打包版本）
 
 - 本地 Viewer 新增缓冲式 HDR 3D 播放器、媒体浏览器、绝对进度/音量控制与音画同步；补齐 40/120 FPS 节奏策略、精确深度复用与端到端 cadence 观测，减少卡顿和撕裂。

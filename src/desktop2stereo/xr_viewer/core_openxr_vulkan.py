@@ -4408,6 +4408,7 @@ class OpenXrVulkanPresenter(
             snap_to_screen and has_smoothed_ray and not self._screen_crop_editing
             and not self._keyboard_visible
             and not self._window_handle_hover and self._window_handle_grab is None
+            and self._foreground_panel_ray_distance(origin, direction) is None
         ):
             # The smoothed ray may leave the finite screen by a small amount
             # while the unsmoothed hand pose is still close to an edge. Copy
@@ -4454,7 +4455,32 @@ class OpenXrVulkanPresenter(
     def _controller_visual_ray(self, hand: int):
         if self._window_cursor_hits[hand] is not None:
             return self._controller_interaction_ray(hand, snap_to_screen=False)
+        if self._settings_menu.visible or self._navigation_open:
+            origin, direction = self._controller_interaction_ray(hand, snap_to_screen=False)
+            if origin is not None and direction is not None and self._foreground_panel_ray_distance(
+                origin, direction
+            ) is not None:
+                return origin, direction
         return self._controller_interaction_ray(hand)
+
+    def _foreground_panel_ray_distance(self, origin, direction) -> float | None:
+        """Intersect visible panel surfaces, including blank space between buttons."""
+        panels = []
+        if self._settings_menu.visible:
+            pose = self._settings_menu_matrix()
+            if pose is not None:
+                panels.append((pose, self._settings_menu_world_size))
+        if self._navigation_open and self._head_position_w is not None and self._head_model_matrix is not None:
+            panels.append((self._navigation_panel_pose(NAVIGATION_WORLD_SIZE), NAVIGATION_WORLD_SIZE))
+        distances = []
+        for pose, size in panels:
+            hit = self._keyboard_ray_local(origin, direction, pose)
+            if hit is None:
+                continue
+            distance, x, y = hit
+            if distance > 0.0 and abs(x) <= size[0] * 0.5 and abs(y) <= size[1] * 0.5:
+                distances.append(float(distance))
+        return min(distances) if distances else None
 
     def _settings_menu_grab_ray_direction(
         self, hand: int, origin: np.ndarray, fallback: np.ndarray
@@ -4512,6 +4538,11 @@ class OpenXrVulkanPresenter(
         if hit is None:
             return None
         point = self._screen_uv_to_world(*hit)
+        panel_distance = self._foreground_panel_ray_distance(origin, direction)
+        if point is not None and panel_distance is not None and panel_distance < float(
+            np.dot(point - origin, direction)
+        ):
+            return None
         if point is not None and self._keyboard_blocks_ray_before(
             origin, direction, float(np.dot(point - origin, direction))
         ):
@@ -13128,13 +13159,19 @@ class OpenXrVulkanPresenter(
         right_axis = aim_matrix[:3, 0].astype(np.float64)
         right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
         beam_origin = origin.astype(np.float64) + direction * 0.11
+        length = 0.4
+        panel_distance = self._foreground_panel_ray_distance(origin, direction)
+        if panel_distance is not None:
+            length = min(length, panel_distance - 0.11 - 0.002)
+        if length <= 0.0:
+            return None
         normal_axis = np.cross(right_axis, direction)
         normal_axis /= max(float(np.linalg.norm(normal_axis)), 1e-8)
         right_axis = np.cross(direction, normal_axis)
         right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
         laser_matrix = np.eye(4, dtype=np.float32)
         laser_matrix[:3, 0] = (right_axis * 0.006).astype(np.float32)
-        laser_matrix[:3, 1] = (direction * 0.4).astype(np.float32)
+        laser_matrix[:3, 1] = (direction * length).astype(np.float32)
         laser_matrix[:3, 2] = (normal_axis * 0.006).astype(np.float32)
         laser_matrix[:3, 3] = beam_origin.astype(np.float32)
         return laser_matrix
@@ -14581,22 +14618,12 @@ class OpenXrVulkanPresenter(
                             hand, np.eye(4, dtype=np.float32), visible=False
                         )
                         continue
-                    right_axis = aim_matrix[:3, 0].astype(np.float64)
-                    right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
-                    # Start the beam just beyond the grip shell.
-                    beam_origin = (
-                        smoothed_origin.astype(np.float64) + direction * 0.11
+                    laser_matrix = self._projection_laser_model(hand)
+                    bridge.set_controller_laser(
+                        hand,
+                        laser_matrix if laser_matrix is not None else np.eye(4, dtype=np.float32),
+                        visible=laser_matrix is not None,
                     )
-                    normal_axis = np.cross(right_axis, direction)
-                    normal_axis /= max(float(np.linalg.norm(normal_axis)), 1e-8)
-                    right_axis = np.cross(direction, normal_axis)
-                    right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
-                    laser_matrix = np.eye(4, dtype=np.float32)
-                    laser_matrix[:3, 0] = (right_axis * 0.006).astype(np.float32)
-                    laser_matrix[:3, 1] = (direction * 0.4).astype(np.float32)
-                    laser_matrix[:3, 2] = (normal_axis * 0.006).astype(np.float32)
-                    laser_matrix[:3, 3] = beam_origin.astype(np.float32)
-                    bridge.set_controller_laser(hand, laser_matrix, visible=True)
         self._filament_controller_overlay_empty = bool(
             not any_controller_visible
             and getattr(bridge, "controller_visibility_abi_available", False)

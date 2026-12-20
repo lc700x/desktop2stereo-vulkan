@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 APP_SOURCE = ROOT / "src" / "desktop2stereo"
 SOURCE_ROOT = ROOT / "src"
 PYTHON_ARCHIVE_DEFAULT = Path.home() / "Downloads" / "python3.7z"
+ARCHIVE_COMPRESSION_ARGS = ("-m0=LZMA2", "-mx=9", "-mmt=on", "-ms=on")
+CUDA_BUILD_TOOL_PINS = ("setuptools==81.0.0", "wheel==0.45.1", "packaging==26.0")
 PYTHON_VERSION = (3, 12, 10)
 ROCM_VERSION = "10.1.0a20260822"
 BASE_MODEL_CACHE = "models--lc700x--Distill-Any-Depth-Base-hf"
@@ -37,6 +39,14 @@ NATIVE_PATCH_CRATES = (
     "wc_rocm",
     "windows_capture_exclusion",
 )
+NATIVE_SHARED_CAPTURE_FILES = (
+    "wgc_capture_exclusion.cpp",
+    "wgc_exclusion_control.rs",
+)
+WGC_TEST_ENVIRONMENTS = {
+    "cuda": ROOT / "src" / "python3_cuda",
+    "rocm": ROOT / "src" / "python3",
+}
 MOONLIGHT_SUNSHINE_VERSION = "2026.914.233613"
 MOONLIGHT_REQUIRED_FILES = (
     "sunshine.exe",
@@ -60,7 +70,7 @@ VARIANTS: dict[str, dict[str, Any]] = {
             "torch": f"==2.11.0+rocm{ROCM_VERSION}",
             "torchvision": f"==0.26.0+rocm{ROCM_VERSION}",
             "triton-windows": "==3.8.0.post29",
-            "wc-rocm": "==0.1.3.post1",
+            "wc-rocm": "==0.1.4",
         },
         "expected_arches": ("gfx1200", "gfx1201"),
     },
@@ -73,7 +83,7 @@ VARIANTS: dict[str, dict[str, Any]] = {
             "torch": f"==2.11.0+rocm{ROCM_VERSION}",
             "torchvision": f"==0.26.0+rocm{ROCM_VERSION}",
             "triton-windows": "==3.8.0.post29",
-            "wc-rocm": "==0.1.3.post1",
+            "wc-rocm": "==0.1.4",
         },
         "expected_arches": (
             "gfx1152",
@@ -106,6 +116,7 @@ VARIANTS: dict[str, dict[str, Any]] = {
             "tensorrt-cu12": "==10.14.1.48.post1",
             "tensorrt-cu12-bindings": "==10.14.1.48.post1",
             "tensorrt-cu12-libs": "==10.14.1.48.post1",
+            "wc-cuda": "==0.1.4",
             "packaging": "==26.0",
             "wheel": "==0.45.1",
             "pygltflib": "==1.16.5",
@@ -367,6 +378,8 @@ def app_ignore(source: str, names: list[str]) -> set[str]:
         path = source_path / name
         if source_path == app_path and name in {"runtime-diagnostics", "src"}:
             ignored.add(name)
+        if name in {".tmp", ".scratch", "outputs", "__pycache__"}:
+            ignored.add(name)
         if (
             name in {
                 "__pycache__",
@@ -395,6 +408,16 @@ def app_ignore(source: str, names: list[str]) -> set[str]:
         if source_path == base_cache_path and name.lower().endswith((".mgx", ".onnx", ".trt")):
             ignored.add(name)
     return ignored
+
+
+def sanitize_staged_application(app_root: Path) -> None:
+    """Remove workspace-only diagnostics and interpreter caches from a staged app tree."""
+    generated_directories = {".tmp", ".scratch", "outputs", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+    for path in sorted(app_root.rglob("*"), key=lambda item: len(item.parts), reverse=True):
+        if path.is_dir() and path.name in generated_directories:
+            shutil.rmtree(path)
+        elif path.is_file() and path.suffix.lower() in {".pyc", ".pyo", ".log"}:
+            path.unlink()
 
 
 def moonlight_asset_manifest(server_root: Path) -> dict[str, Any]:
@@ -463,6 +486,11 @@ def copy_application(stage: Path) -> None:
                 destination,
                 ignore=shutil.ignore_patterns("target", "__pycache__", "*.pyc"),
             )
+    for filename in NATIVE_SHARED_CAPTURE_FILES:
+        source = ROOT / "native" / filename
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        shutil.copy2(source, native_root / filename)
     for filename in ("LICENSE", "NOTICE"):
         source = ROOT / filename
         if source.is_file():
@@ -743,6 +771,68 @@ def device_inventory(versions: dict[str, str]) -> dict[str, list[str]]:
     }
 
 
+def wgc_runtime_manifest(runtime: Path, profile: str, source: str) -> dict[str, Any]:
+    package = "wc_rocm" if profile == "rocm" else "wc_cuda"
+    expected_version = "0.1.4"
+    site = runtime / "Lib" / "site-packages"
+    package_dir = site / package
+    dist_info_dirs = sorted(site.glob(f"{package}-*.dist-info"))
+    if not package_dir.is_dir() or len(dist_info_dirs) != 1:
+        raise RuntimeError(f"Expected {package} and one dist-info directory under {site}")
+    metadata = dist_info_dirs[0] / "METADATA"
+    version = next(
+        (line.partition(":")[2].strip() for line in metadata.read_text(encoding="utf-8").splitlines() if line.startswith("Version:")),
+        None,
+    )
+    if version != expected_version:
+        raise RuntimeError(f"Expected {package}=={expected_version}, found {version}")
+    hashes = {}
+    for directory in (package_dir, dist_info_dirs[0]):
+        for path in sorted(directory.rglob("*")):
+            if not path.is_file() or "__pycache__" in path.parts or path.suffix.lower() == ".pyc":
+                continue
+            relative = path.relative_to(site).as_posix()
+            hashes[relative] = sha256_file(path)
+    digest_input = "".join(f"{name}  {digest}\n" for name, digest in sorted(hashes.items()))
+    return {
+        "distribution": package.replace("_", "-"),
+        "version": version,
+        "source": source,
+        "file_count": len(hashes),
+        "sha256": hashlib.sha256(digest_input.encode("utf-8")).hexdigest(),
+        "files": hashes,
+    }
+
+
+def copy_reused_wgc_runtime(
+    runtime: Path,
+    profile: str,
+    source_environment: Path | None = None,
+) -> dict[str, Any]:
+    """Reuse the tested WGC wheel payload instead of rebuilding its native extension."""
+    package = "wc_rocm" if profile == "rocm" else "wc_cuda"
+    source_environment = (source_environment or WGC_TEST_ENVIRONMENTS[profile]).resolve()
+    source_site = source_environment / "Lib" / "site-packages"
+    target_site = runtime / "Lib" / "site-packages"
+    source_package = source_site / package
+    source_dist_info = sorted(source_site.glob(f"{package}-*.dist-info"))
+    if not source_package.is_dir() or len(source_dist_info) != 1:
+        raise RuntimeError(f"Test environment does not have one installed {package} wheel")
+    if wgc_runtime_manifest(source_environment, profile, f"{source_environment.name}")["version"] != "0.1.4":
+        raise RuntimeError(f"Test environment must provide {package}==0.1.4")
+    target_site.mkdir(parents=True, exist_ok=True)
+    package_target = target_site / package
+    if package_target.exists():
+        shutil.rmtree(package_target)
+    for old_dist_info in target_site.glob(f"{package}-*.dist-info"):
+        shutil.rmtree(old_dist_info)
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.new")
+    shutil.copytree(source_package, package_target, ignore=ignore)
+    dist_info_target = target_site / source_dist_info[0].name
+    shutil.copytree(source_dist_info[0], dist_info_target, ignore=ignore)
+    return wgc_runtime_manifest(runtime, profile, f"tested-environment:{source_environment.name}")
+
+
 def launcher_text(slug: str, profile: str) -> str:
     lines = [
         "@echo off",
@@ -751,10 +841,12 @@ def launcher_text(slug: str, profile: str) -> str:
         'set "SRC_ROOT=%PORTABLE_ROOT%src"',
         'set "APP_DIR=%SRC_ROOT%\\desktop2stereo"',
         'set "PYTHON_ROOT=%SRC_ROOT%\\python3"',
-        'set "PYTHON_EXE=%PYTHON_ROOT%\\python.exe"',
+        'set "PYTHON_EXE=%PYTHON_ROOT%\\pythonw.exe"',
+        'set "LOG_DIR=%APP_DIR%\\logs"',
+        'if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"',
         'if not exist "%PYTHON_EXE%" (',
         '    echo Bundled Python was not found: "%PYTHON_EXE%"',
-        "    pause",
+        '    if not defined D2S_LAUNCH_HIDDEN pause',
         "    exit /b 1",
         ")",
         "for %%V in (PYTHONPATH PYTHONHOME PYTHONUSERBASE VIRTUAL_ENV CONDA_PREFIX PIP_TARGET PIP_PREFIX PIP_USER PIP_CONFIG_FILE CC CXX HIP_PATH HIP_CLANG_PATH ROCM_PATH ROCM_HOME CUDA_PATH CUDA_HOME INCLUDE LIB LIBPATH VCINSTALLDIR VCToolsInstallDir WindowsSdkDir WindowsSDKVersion TRITON_CACHE_DIR TORCHINDUCTOR_CACHE_DIR) do set \"%%V=\"",
@@ -772,6 +864,8 @@ def launcher_text(slug: str, profile: str) -> str:
         'set "TRITON_CACHE_DIR=%D2S_PORTABLE_CACHE%\\triton"',
         'set "TORCHINDUCTOR_CACHE_DIR=%D2S_PORTABLE_CACHE%\\inductor"',
         'if not exist "%D2S_PORTABLE_CACHE%" mkdir "%D2S_PORTABLE_CACHE%"',
+        'if exist "%LOG_DIR%\\launcher_stdout.log" del /f /q "%LOG_DIR%\\launcher_stdout.log" >nul 2>nul',
+        'if exist "%LOG_DIR%\\launcher_stderr.log" del /f /q "%LOG_DIR%\\launcher_stderr.log" >nul 2>nul',
     ]
     path_entries = [
         "%PYTHON_ROOT%",
@@ -811,12 +905,32 @@ def launcher_text(slug: str, profile: str) -> str:
             'cd /d "%APP_DIR%"',
             'if errorlevel 1 exit /b 1',
             'echo Starting Desktop2Stereo portable (' + slug + ')',
-            '"%PYTHON_EXE%" "%APP_DIR%\\main.py" %*',
-            "exit /b %errorlevel%",
+            'start "" "%PYTHON_EXE%" "%APP_DIR%\\main.py" %* 1>"%LOG_DIR%\\launcher_stdout.log" 2>"%LOG_DIR%\\launcher_stderr.log"',
+            "exit /b 0",
             "",
         ]
     )
     return "\r\n".join(lines)
+
+
+def launcher_vbs_text() -> str:
+    script = r'''Option Explicit
+Dim shell, fso, root, launcher, exitCode
+Set shell = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+root = fso.GetParentFolderName(WScript.ScriptFullName)
+launcher = fso.BuildPath(root, "Launch Desktop2Stereo.bat")
+shell.CurrentDirectory = root
+shell.Environment("PROCESS")("D2S_LAUNCH_HIDDEN") = "1"
+exitCode = shell.Run(Chr(34) & launcher & Chr(34), 0, True)
+If exitCode <> 0 Then
+    MsgBox "Desktop2Stereo could not start. Check src\desktop2stereo\logs\launcher_stderr.log.", _
+        vbExclamation, "Desktop2Stereo startup"
+End If
+WScript.Quit exitCode
+'''
+    normalized = script.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    return normalized.replace("\n", "\r\n") + "\r\n"
 
 
 def readme_text(slug: str, variant: dict[str, Any], model: dict[str, Any], vc_files: list[str]) -> tuple[str, str]:
@@ -833,7 +947,9 @@ Default depth model: Distill-Any-Depth-Base, offline snapshot {model["revision"]
 Default depth resolution: 518
 Default anti-aliasing: 2
 {arch}
-Run Launch Desktop2Stereo.bat. The package does not install Python or GPU software on Windows.
+Run Launch Desktop2Stereo.bat for a normal startup. It starts pythonw.exe and closes the command window immediately.
+For console diagnostics, run src/python3/python.exe src/desktop2stereo/main.py from a terminal.
+The package does not install Python or GPU software on Windows.
 The graphics driver is supplied by the target computer. OpenXR also requires a compatible
 headset runtime such as Virtual Desktop VDXR, SteamVR, or Meta Quest Link.
 
@@ -858,7 +974,9 @@ Python：内置 Python 3.12.10 x64，位于 src/python3
 默认深度分辨率：518
 默认抗锯齿：2
 {arch}
-双击 Launch Desktop2Stereo.bat 启动。本包不会向 Windows 安装 Python 或 GPU 软件。
+双击 Launch Desktop2Stereo.bat 启动。它通过 pythonw.exe 启动 GUI，并在启动后立即关闭 CMD 窗口。
+需要控制台排障时，可从终端运行 src/python3/python.exe src/desktop2stereo/main.py。
+本包不会向 Windows 安装 Python 或 GPU 软件。
 显卡驱动由目标电脑提供。OpenXR 还需要兼容的头显运行时，例如 Virtual Desktop VDXR、
 SteamVR 或 Meta Quest Link。
 
@@ -1103,8 +1221,9 @@ def verify_package(
 ) -> dict[str, Any]:
     runtime = package_root / "src" / "python3"
     app_root = package_root / "src" / "desktop2stereo"
-    if not (runtime / "python.exe").is_file():
-        raise FileNotFoundError(runtime / "python.exe")
+    for executable in ("python.exe", "pythonw.exe"):
+        if not (runtime / executable).is_file():
+            raise FileNotFoundError(runtime / executable)
     for name in ("Include", "libs", "Lib", "DLLs"):
         if not (runtime / name).is_dir():
             raise FileNotFoundError(f"Bundled Python is missing {name}")
@@ -1175,6 +1294,7 @@ def build_variant(
     seven_zip: Path,
     build_id: str,
     resume: bool,
+    reuse_python_env: Path | None,
     log_root: Path,
     verification_root: Path,
 ) -> dict[str, Any]:
@@ -1186,7 +1306,13 @@ def build_variant(
     if not stage.exists():
         stage.mkdir(parents=True)
         source_root.mkdir()
-        run([str(seven_zip), "x", str(python_archive), f"-o{source_python}", "-y"], log_path=log_root / "python-extract.log")
+        if reuse_python_env is not None:
+            if not (reuse_python_env / "python.exe").is_file():
+                raise FileNotFoundError(f"Reusable Python environment is incomplete: {reuse_python_env}")
+            shutil.copytree(reuse_python_env, source_python)
+            print(f"[{slug}] Reusing installed Python environment: {reuse_python_env}", flush=True)
+        else:
+            run([str(seven_zip), "x", str(python_archive), f"-o{source_python}", "-y"], log_path=log_root / "python-extract.log")
         copy_application(stage)
         vc_files = copy_vc_runtime(source_python)
     else:
@@ -1252,7 +1378,7 @@ def build_variant(
 
     if variant["profile"] == "cuda":
         run(
-            pip + ["setuptools==78.1.0", "wheel==0.45.1", "packaging==26.0", "--report", str(report_dir / "build-tools.json")],
+            pip + [*CUDA_BUILD_TOOL_PINS, "--report", str(report_dir / "build-tools.json")],
             env=env,
             log_path=log_root / "cuda-build-tools.log",
         )
@@ -1272,16 +1398,29 @@ def build_variant(
         log_path=log_root / "common-dependencies.log",
     )
 
+    capture_distribution = "wc_rocm" if variant["profile"] == "rocm" else "wc_cuda"
+    capture_version = installed_versions(source_python, variant["profile"]).get(capture_distribution)
+    if capture_version != "0.1.4":
+        raise RuntimeError(
+            f"The portable {slug} environment must contain {capture_distribution}==0.1.4; "
+            f"found {capture_version or 'not installed'}."
+        )
+    print(
+        f"[{slug}] Using installed {capture_distribution}=={capture_version} wheel; "
+        "skipping native WGC rebuild.",
+        flush=True,
+    )
+    windows_capture_runtime = (
+        copy_reused_wgc_runtime(source_python, variant["profile"])
+        if reuse_python_env is not None
+        else wgc_runtime_manifest(source_python, variant["profile"], "installed-wheel")
+    )
+
     if variant["profile"] == "rocm":
         run(
             [str(source_python / "python.exe"), "-m", "rocm_sdk", "init"],
             env=env,
             log_path=log_root / "rocm-sdk-init.log",
-        )
-        run(
-            [str(source_python / "python.exe"), str(source_root / "env_install" / "apply-wc-rocm-patches.py")],
-            env=env,
-            log_path=log_root / "wc-rocm-patch.log",
         )
         run(
             [
@@ -1293,11 +1432,6 @@ def build_variant(
             log_path=log_root / "triton-portable-patch.log",
         )
     else:
-        run(
-            [str(source_python / "python.exe"), str(source_root / "env_install" / "apply-wc-cuda-patches.py")],
-            env=env,
-            log_path=log_root / "wc-cuda-patch.log",
-        )
         run(
             [
                 str(source_python / "python.exe"),
@@ -1313,6 +1447,7 @@ def build_variant(
     reports = merge_install_reports(report_paths, report_dir / "combined.json")
     write_dependency_files(stage, source_python, reports)
     write_portable_default_settings(source_python, app_root, variant["profile"], slug)
+    sanitize_staged_application(app_root)
     versions = installed_versions(source_python, variant["profile"])
     inventory = device_inventory(versions) if variant["profile"] == "rocm" else {}
     for expected in variant["expected_arches"]:
@@ -1346,6 +1481,12 @@ def build_variant(
             "name": python_archive.name,
             "sha256": sha256_file(python_archive),
         },
+        "python_environment_source": (
+            "official-python-archive"
+            if reuse_python_env is None
+            else f"reused-installed-environment:{reuse_python_env.name}"
+        ),
+        "windows_capture_runtime": windows_capture_runtime,
         "wheel_source_sha256_file": wheel_hash_file.relative_to(stage).as_posix(),
         "package_download_policy": {
             "indexes": [OFFICIAL_PACKAGE_INDEXES["pypi"]]
@@ -1368,7 +1509,10 @@ def build_variant(
         "Microsoft Visual C++ runtime files are redistributed app-locally from the Visual Studio x64 CRT redist.\n",
         encoding="utf-8",
     )
-    (stage / "Launch Desktop2Stereo.bat").write_text(launcher_text(slug, variant["profile"]), encoding="utf-8")
+    (stage / "Launch Desktop2Stereo.bat").write_text(
+        launcher_text(slug, variant["profile"]), encoding="utf-8", newline=""
+    )
+    (stage / "Launch Desktop2Stereo.vbs").unlink(missing_ok=True)
 
     archive.parent.mkdir(parents=True, exist_ok=True)
     run(
@@ -1378,10 +1522,7 @@ def build_variant(
             "-t7z",
             str(archive),
             ".",
-            "-m0=LZMA2",
-            "-mx=1",
-            "-mmt=on",
-            "-ms=off",
+            *ARCHIVE_COMPRESSION_ARGS,
         ],
         cwd=stage,
         log_path=log_root / "archive.log",
@@ -1409,6 +1550,7 @@ def build_variant(
         "verification_dir": verify_root,
         "validation": validation,
         "manifest": manifest,
+        "python_environment_source": manifest["python_environment_source"],
     }
 
 
@@ -1424,6 +1566,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verification-root", type=Path)
     parser.add_argument("--7z", dest="seven_zip")
     parser.add_argument("--variants", nargs="+", choices=tuple(VARIANTS), default=list(VARIANTS))
+    parser.add_argument(
+        "--reuse-python-env",
+        action="append",
+        default=[],
+        metavar="VARIANT=PATH",
+        help="Copy an existing Python environment into a package stage before applying current requirements.",
+    )
     parser.add_argument("--resume", action="store_true", help="Continue an existing staging folder created by this builder.")
     return parser.parse_args()
 
@@ -1432,6 +1581,14 @@ def main() -> int:
     if os.name != "nt":
         raise SystemExit("This builder is only supported on Windows.")
     args = parse_args()
+    reused_python_envs: dict[str, Path] = {}
+    for value in args.reuse_python_env:
+        slug, separator, raw_path = value.partition("=")
+        if not separator or slug not in VARIANTS or not raw_path.strip():
+            raise ValueError(f"Invalid --reuse-python-env value: {value!r}; use VARIANT=PATH")
+        if slug in reused_python_envs:
+            raise ValueError(f"A reusable Python environment is already set for {slug}")
+        reused_python_envs[slug] = Path(raw_path).expanduser().resolve()
     python_archive = args.python_archive.expanduser().resolve()
     if not python_archive.is_file():
         raise FileNotFoundError(f"Python runtime archive not found: {python_archive}")
@@ -1477,6 +1634,7 @@ def main() -> int:
             seven_zip=seven_zip,
             build_id=build_id,
             resume=args.resume,
+            reuse_python_env=reused_python_envs.get(slug),
             log_root=staging_root / "build-logs" / slug,
             verification_root=verification_root,
         )
@@ -1491,6 +1649,10 @@ def main() -> int:
         "source_commit": commit,
         "python_archive_sha256": archive_digest,
         "packages": [result["slug"] for result in results],
+        "python_environments_reused": {
+            result["slug"]: result["python_environment_source"]
+            for result in results
+        },
         "note": "Per-package file hashes and resolved dependency hashes are inside each portable archive.",
     }
     (output_root / "SOURCE_MANIFEST.json").write_text(

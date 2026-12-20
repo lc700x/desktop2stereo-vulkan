@@ -36,26 +36,33 @@ set "D2S_ENABLE_CUDA_EXTERNAL_SEMAPHORE="
 if not exist "%PYTHON_EXE%" (
     echo [Error] [EN] Python not found at %PYTHON_EXE%
     echo [Error] [CN] 初始化 Python 环境 ...失败，未找到 %PYTHON_EXE%
-    pause
+    if not defined D2S_LAUNCH_HIDDEN pause
     exit /b 1
 )
 
 if not exist "%APP_DIR%\gui\gui.py" (
     echo [Error] [EN] %APP_DIR%\gui\gui.py not found.
     echo [Error] [CN] 初始化 Python 环境 ...失败，未找到 %APP_DIR%\gui\gui.py
-    pause
+    if not defined D2S_LAUNCH_HIDDEN pause
     exit /b 1
 )
 
 if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 
+set "PREFLIGHT_STDOUT=%LOG_DIR%\launcher_preflight_stdout.log"
+set "PREFLIGHT_STDERR=%LOG_DIR%\launcher_preflight_stderr.log"
+if exist "%PREFLIGHT_STDOUT%" del /f /q "%PREFLIGHT_STDOUT%" >nul 2>nul
+if exist "%PREFLIGHT_STDERR%" del /f /q "%PREFLIGHT_STDERR%" >nul 2>nul
 set "PYTHONPATH=%APP_DIR%"
-"%PYTHON_EXE%" -c "import sys; from gui.paths import GUI_LOCK_FILE, GUI_PID_FILE, GUI_ACTIVATION_FILE; from gui.single_instance import GUIInstanceLock, request_gui_activation; lock=GUIInstanceLock.acquire(GUI_LOCK_FILE, GUI_PID_FILE, mutex_scope='GUI'); (lock.close(), sys.exit(0)) if lock else (request_gui_activation(GUI_ACTIVATION_FILE), sys.exit(75))"
+"%PYTHON_EXE%" -c "import sys; from gui.paths import GUI_LOCK_FILE, GUI_PID_FILE, GUI_ACTIVATION_FILE; from gui.single_instance import GUIInstanceLock, request_gui_activation; lock=GUIInstanceLock.acquire(GUI_LOCK_FILE, GUI_PID_FILE, mutex_scope='GUI'); (lock.close(), sys.exit(0)) if lock else (request_gui_activation(GUI_ACTIVATION_FILE), sys.exit(75))" 1>"%PREFLIGHT_STDOUT%" 2>"%PREFLIGHT_STDERR%"
 if "%ERRORLEVEL%"=="75" (
+    del /f /q "%PREFLIGHT_STDOUT%" "%PREFLIGHT_STDERR%" >nul 2>nul
     echo [Desktop2Stereo] GUI is already running; requested it to come to the front.
     exit /b 0
 )
+if errorlevel 1 goto preflight_failed
 
+del /f /q "%PREFLIGHT_STDOUT%" "%PREFLIGHT_STDERR%" >nul 2>nul
 if exist "%GUI_READY_FILE%" del /f /q "%GUI_READY_FILE%" >nul 2>nul
 if exist "%LAUNCH_STDOUT%" del /f /q "%LAUNCH_STDOUT%" >nul 2>nul
 if exist "%LAUNCH_STDERR%" del /f /q "%LAUNCH_STDERR%" >nul 2>nul
@@ -74,6 +81,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:PYTHONPATH='%APP_DI
 if errorlevel 2 goto launch_timeout
 if errorlevel 1 goto launch_failed
 exit /b 0
+
+:preflight_failed
+if exist "%PREFLIGHT_STDERR%" copy /y "%PREFLIGHT_STDERR%" "%LAUNCH_STDERR%" >nul
+goto show_logs
 
 :launch_timeout
 echo.
@@ -97,5 +108,6 @@ if exist "%LAUNCH_STDERR%" (
     echo ===== launcher_stderr.log =====
     type "%LAUNCH_STDERR%"
 )
+if defined D2S_LAUNCH_HIDDEN exit /b 1
 pause
 exit /b 1

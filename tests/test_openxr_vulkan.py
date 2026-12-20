@@ -6929,6 +6929,42 @@ def test_projection_laser_packs_legacy_beam_transform_and_animation() -> None:
     assert values[16] == pytest.approx(12.0)
 
 
+@pytest.mark.parametrize("hand", (0, 1))
+@pytest.mark.parametrize("panel", ("navigation", "settings"))
+def test_foreground_panel_stops_laser_and_screen_hit(hand, panel):
+    presenter = OpenXrVulkanPresenter()
+    presenter._frame_now = 12.0
+    presenter._laser_last_move_l = presenter._laser_last_move_r = 11.0
+    presenter._grip_mat_l = presenter._grip_mat_r = np.eye(4)
+    presenter._aim_mat_l = presenter._aim_mat_r = np.eye(4)
+    origin = np.zeros(3)
+    direction = np.asarray((0.0, 0.0, -1.0))
+    presenter._controller_interaction_ray = lambda _hand, **_: (origin.copy(), direction.copy())
+    pose = np.eye(4)
+    pose[2, 3] = -0.3
+    if panel == "navigation":
+        presenter._navigation_open = True
+        presenter._head_position_w = np.zeros(3)
+        presenter._head_model_matrix = np.eye(4)
+        presenter._navigation_panel_pose = lambda _: pose.copy()
+    else:
+        presenter._settings_menu.open()
+        presenter._settings_menu_matrix = lambda: pose.copy()
+    presenter._screen_ray_hit = lambda *a, **kw: (0.5, 0.5)
+    presenter._screen_uv_to_world = lambda *a: np.asarray((0.0, 0.0, -2.0))
+
+    beam = presenter._projection_laser_model(hand)
+
+    assert beam is not None
+    endpoint = beam[:3, 3] + beam[:3, 1]
+    assert endpoint[2] == pytest.approx(-0.298)
+    assert presenter._screen_ray_hit_for_hand(hand) is None
+    # A finite panel blocks its surface, not the entire plane outside it.
+    pose[0, 3] = 10.0
+    assert presenter._foreground_panel_ray_distance(origin, direction) is None
+    assert np.linalg.norm(presenter._projection_laser_model(hand)[:3, 1]) == pytest.approx(0.4)
+
+
 def test_screen_resolution_log_reports_source_and_projected_pixels(capsys) -> None:
     presenter = OpenXrVulkanPresenter()
     presenter._filament_screen = ((0.0, 0.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
