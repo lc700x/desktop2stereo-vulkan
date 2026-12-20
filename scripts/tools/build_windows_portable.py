@@ -42,6 +42,10 @@ NATIVE_SHARED_CAPTURE_FILES = (
     "wgc_capture_exclusion.cpp",
     "wgc_exclusion_control.rs",
 )
+WGC_TEST_ENVIRONMENTS = {
+    "cuda": ROOT / "src" / "python3_cuda",
+    "rocm": ROOT / "src" / "python3",
+}
 MOONLIGHT_SUNSHINE_VERSION = "2026.914.233613"
 MOONLIGHT_REQUIRED_FILES = (
     "sunshine.exe",
@@ -754,6 +758,68 @@ def device_inventory(versions: dict[str, str]) -> dict[str, list[str]]:
     }
 
 
+def wgc_runtime_manifest(runtime: Path, profile: str, source: str) -> dict[str, Any]:
+    package = "wc_rocm" if profile == "rocm" else "wc_cuda"
+    expected_version = "0.1.4"
+    site = runtime / "Lib" / "site-packages"
+    package_dir = site / package
+    dist_info_dirs = sorted(site.glob(f"{package}-*.dist-info"))
+    if not package_dir.is_dir() or len(dist_info_dirs) != 1:
+        raise RuntimeError(f"Expected {package} and one dist-info directory under {site}")
+    metadata = dist_info_dirs[0] / "METADATA"
+    version = next(
+        (line.partition(":")[2].strip() for line in metadata.read_text(encoding="utf-8").splitlines() if line.startswith("Version:")),
+        None,
+    )
+    if version != expected_version:
+        raise RuntimeError(f"Expected {package}=={expected_version}, found {version}")
+    hashes = {}
+    for directory in (package_dir, dist_info_dirs[0]):
+        for path in sorted(directory.rglob("*")):
+            if not path.is_file() or "__pycache__" in path.parts or path.suffix.lower() == ".pyc":
+                continue
+            relative = path.relative_to(site).as_posix()
+            hashes[relative] = sha256_file(path)
+    digest_input = "".join(f"{name}  {digest}\n" for name, digest in sorted(hashes.items()))
+    return {
+        "distribution": package.replace("_", "-"),
+        "version": version,
+        "source": source,
+        "file_count": len(hashes),
+        "sha256": hashlib.sha256(digest_input.encode("utf-8")).hexdigest(),
+        "files": hashes,
+    }
+
+
+def copy_reused_wgc_runtime(
+    runtime: Path,
+    profile: str,
+    source_environment: Path | None = None,
+) -> dict[str, Any]:
+    """Reuse the tested WGC wheel payload instead of rebuilding its native extension."""
+    package = "wc_rocm" if profile == "rocm" else "wc_cuda"
+    source_environment = (source_environment or WGC_TEST_ENVIRONMENTS[profile]).resolve()
+    source_site = source_environment / "Lib" / "site-packages"
+    target_site = runtime / "Lib" / "site-packages"
+    source_package = source_site / package
+    source_dist_info = sorted(source_site.glob(f"{package}-*.dist-info"))
+    if not source_package.is_dir() or len(source_dist_info) != 1:
+        raise RuntimeError(f"Test environment does not have one installed {package} wheel")
+    if wgc_runtime_manifest(source_environment, profile, f"{source_environment.name}")["version"] != "0.1.4":
+        raise RuntimeError(f"Test environment must provide {package}==0.1.4")
+    target_site.mkdir(parents=True, exist_ok=True)
+    package_target = target_site / package
+    if package_target.exists():
+        shutil.rmtree(package_target)
+    for old_dist_info in target_site.glob(f"{package}-*.dist-info"):
+        shutil.rmtree(old_dist_info)
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.new")
+    shutil.copytree(source_package, package_target, ignore=ignore)
+    dist_info_target = target_site / source_dist_info[0].name
+    shutil.copytree(source_dist_info[0], dist_info_target, ignore=ignore)
+    return wgc_runtime_manifest(runtime, profile, f"tested-environment:{source_environment.name}")
+
+
 def launcher_text(slug: str, profile: str) -> str:
     lines = [
         "@echo off",
@@ -1314,16 +1380,29 @@ def build_variant(
         log_path=log_root / "common-dependencies.log",
     )
 
+    capture_distribution = "wc_rocm" if variant["profile"] == "rocm" else "wc_cuda"
+    capture_version = installed_versions(source_python, variant["profile"]).get(capture_distribution)
+    if capture_version != "0.1.4":
+        raise RuntimeError(
+            f"The portable {slug} environment must contain {capture_distribution}==0.1.4; "
+            f"found {capture_version or 'not installed'}."
+        )
+    print(
+        f"[{slug}] Using installed {capture_distribution}=={capture_version} wheel; "
+        "skipping native WGC rebuild.",
+        flush=True,
+    )
+    windows_capture_runtime = (
+        copy_reused_wgc_runtime(source_python, variant["profile"])
+        if reuse_python_env is not None
+        else wgc_runtime_manifest(source_python, variant["profile"], "installed-wheel")
+    )
+
     if variant["profile"] == "rocm":
         run(
             [str(source_python / "python.exe"), "-m", "rocm_sdk", "init"],
             env=env,
             log_path=log_root / "rocm-sdk-init.log",
-        )
-        run(
-            [str(source_python / "python.exe"), str(source_root / "env_install" / "apply-wc-rocm-patches.py")],
-            env=env,
-            log_path=log_root / "wc-rocm-patch.log",
         )
         run(
             [
@@ -1335,11 +1414,6 @@ def build_variant(
             log_path=log_root / "triton-portable-patch.log",
         )
     else:
-        run(
-            [str(source_python / "python.exe"), str(source_root / "env_install" / "apply-wc-cuda-patches.py")],
-            env=env,
-            log_path=log_root / "wc-cuda-patch.log",
-        )
         run(
             [
                 str(source_python / "python.exe"),
@@ -1393,6 +1467,7 @@ def build_variant(
             if reuse_python_env is None
             else f"reused-installed-environment:{reuse_python_env.name}"
         ),
+        "windows_capture_runtime": windows_capture_runtime,
         "wheel_source_sha256_file": wheel_hash_file.relative_to(stage).as_posix(),
         "package_download_policy": {
             "indexes": [OFFICIAL_PACKAGE_INDEXES["pypi"]]

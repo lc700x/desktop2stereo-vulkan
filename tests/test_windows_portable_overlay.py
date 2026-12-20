@@ -113,6 +113,32 @@ def test_capture_update_scripts_clean_old_metadata_and_support_rollback() -> Non
     assert "-Encoding UTF8" in rollback_script
 
 
+def test_reused_wgc_package_copies_wheel_payload_and_removes_old_metadata(tmp_path: Path) -> None:
+    source = tmp_path / "tested-python"
+    source_site = source / "Lib" / "site-packages"
+    _write(source_site / "wc_rocm" / "__init__.py", "wheel-runtime")
+    (source_site / "wc_rocm" / "_wc_rocm.pyd").write_bytes(b"tested extension")
+    _write(source_site / "wc_rocm" / "__pycache__" / "module.pyc", "bytecode")
+    _write(source_site / "wc_rocm" / "_wc_rocm.pyd.new", "temporary")
+    _write(source_site / "wc_rocm-0.1.4.dist-info" / "METADATA", "Name: wc_rocm\nVersion: 0.1.4\n\n")
+    _write(source_site / "wc_rocm-0.1.4.dist-info" / "RECORD", "wc_rocm/__init__.py,,\n")
+
+    target_runtime = tmp_path / "package-runtime"
+    target_site = target_runtime / "Lib" / "site-packages"
+    _write(target_site / "wc_rocm" / "old.py", "old")
+    _write(target_site / "wc_rocm-0.1.3.post1.dist-info" / "METADATA", "Name: wc_rocm\nVersion: 0.1.3.post1\n\n")
+
+    manifest = portable.copy_reused_wgc_runtime(target_runtime, "rocm", source_environment=source)
+
+    assert manifest["distribution"] == "wc-rocm"
+    assert manifest["version"] == "0.1.4"
+    assert manifest["source"] == "tested-environment:tested-python"
+    assert (target_site / "wc_rocm" / "_wc_rocm.pyd").read_bytes() == b"tested extension"
+    assert not (target_site / "wc_rocm" / "old.py").exists()
+    assert not (target_site / "wc_rocm" / "_wc_rocm.pyd.new").exists()
+    assert not (target_site / "wc_rocm-0.1.3.post1.dist-info").exists()
+
+
 def test_portable_app_source_ignores_untracked_diagnostics() -> None:
     ignored = portable.app_ignore(str(portable.APP_SOURCE), [
         "runtime-diagnostics",
