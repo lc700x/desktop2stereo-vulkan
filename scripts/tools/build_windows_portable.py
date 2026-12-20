@@ -914,7 +914,7 @@ def launcher_text(slug: str, profile: str) -> str:
 
 
 def launcher_vbs_text() -> str:
-    return r'''Option Explicit
+    script = r'''Option Explicit
 Dim shell, fso, root, launcher, exitCode
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -928,7 +928,9 @@ If exitCode <> 0 Then
         vbExclamation, "Desktop2Stereo startup"
 End If
 WScript.Quit exitCode
-'''.replace("\n", "\r\n")
+'''
+    normalized = script.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    return normalized.replace("\n", "\r\n") + "\r\n"
 
 
 def readme_text(slug: str, variant: dict[str, Any], model: dict[str, Any], vc_files: list[str]) -> tuple[str, str]:
@@ -1504,8 +1506,10 @@ def build_variant(
         "Microsoft Visual C++ runtime files are redistributed app-locally from the Visual Studio x64 CRT redist.\n",
         encoding="utf-8",
     )
-    (stage / "Launch Desktop2Stereo.bat").write_text(launcher_text(slug, variant["profile"]), encoding="utf-8")
-    (stage / "Launch Desktop2Stereo.vbs").write_text(launcher_vbs_text(), encoding="utf-8")
+    (stage / "Launch Desktop2Stereo.bat").write_text(
+        launcher_text(slug, variant["profile"]), encoding="utf-8", newline=""
+    )
+    (stage / "Launch Desktop2Stereo.vbs").write_text(launcher_vbs_text(), encoding="utf-8", newline="")
 
     archive.parent.mkdir(parents=True, exist_ok=True)
     run(

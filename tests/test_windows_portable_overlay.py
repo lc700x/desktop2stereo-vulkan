@@ -96,6 +96,16 @@ def test_all_windows_archives_use_maximum_7z_compression() -> None:
     assert capture_update.ARCHIVE_COMPRESSION_ARGS == expected
 
 
+def test_portable_launchers_keep_single_crlf_and_vbs_continuation() -> None:
+    batch = portable.launcher_text("cuda", "cuda")
+    vbs = portable.launcher_vbs_text()
+
+    assert "\r\r\n" not in batch + vbs
+    assert "\r\n\r\n" not in batch + vbs
+    assert "MsgBox \"Desktop2Stereo could not start. Check src\\desktop2stereo\\logs\\launcher_stderr.log.\", _\r\n" in vbs
+    assert "        vbExclamation, \"Desktop2Stereo startup\"" in vbs
+
+
 def test_capture_runtime_requirements_match_test_environment_versions() -> None:
     install = ROOT / "src" / "env_install"
 
