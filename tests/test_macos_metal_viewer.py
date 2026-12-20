@@ -113,6 +113,87 @@ def test_metal_viewer_shows_virtual_cursor_only_for_media_capture() -> None:
     assert rects[1] != (0.0, 0.0, 0.0, 0.0)
 
 
+def test_metal_viewer_draws_native_cursor_in_both_same_monitor_eyes(monkeypatch) -> None:
+    monkeypatch.setattr(metal_viewer.sys, "platform", "darwin")
+    viewer = object.__new__(metal_viewer.MetalLocalViewer)
+    viewer.config = SimpleNamespace(
+        capture_mode="Monitor",
+        display_mode="Half-SBS",
+        pointer_mapping_enabled=False,
+        cursor_passthrough=True,
+        hide_cursor_overlay=True,
+        cursor_overlay_uses_source_uv=True,
+    )
+    viewer._ns_window = object()
+    viewer._cursor_texture = object()
+    viewer._native_cursor_snapshot = None
+    viewer._native_cursor_snapshot_key = None
+    textures = []
+    viewer._new_cursor_texture = lambda width, height, rgba: (
+        textures.append((width, height, rgba)) or object()
+    )
+    snapshot = SimpleNamespace(
+        rgba=b"native-rgba",
+        width=24,
+        height=48,
+        hotspot_x=2,
+        hotspot_y=3,
+    )
+    captured = []
+    mapped = []
+    monkeypatch.setattr(metal_viewer, "cursor_snapshot_key", lambda _mode: (7, "shape"))
+    monkeypatch.setattr(
+        metal_viewer,
+        "capture_cursor_snapshot",
+        lambda _mode: captured.append(True) or snapshot,
+    )
+    monkeypatch.setattr(metal_viewer, "cursor_screen_position", lambda: (40, 50))
+    monkeypatch.setattr(
+        metal_viewer,
+        "cursor_overlay_rects",
+        lambda owner, eyes, snap, position, mode, source_uv: mapped.append(
+            (owner, eyes, snap, position, mode, source_uv)
+        )
+        or ((10, 20, 24, 48), (110, 20, 24, 48)),
+    )
+    eyes = ((0, 0, 100, 200), (100, 0, 200, 200))
+
+    assert viewer._cursor_overlay_rects(eyes) == (
+        (10, 20, 24, 48),
+        (110, 20, 24, 48),
+    )
+    native_texture = viewer._cursor_texture_for_present()
+    assert native_texture is viewer._native_cursor_texture
+    assert viewer._cursor_overlay_rects(eyes) == (
+        (10, 20, 24, 48),
+        (110, 20, 24, 48),
+    )
+
+    assert len(captured) == 1
+    assert textures == [(24, 48, b"native-rgba")]
+    assert mapped == [
+        (viewer._ns_window, eyes, snapshot, (40, 50), "Half-SBS", True),
+        (viewer._ns_window, eyes, snapshot, (40, 50), "Half-SBS", True),
+    ]
+
+
+def test_metal_viewer_native_cursor_requires_same_monitor_gate(monkeypatch) -> None:
+    monkeypatch.setattr(metal_viewer.sys, "platform", "darwin")
+    viewer = object.__new__(metal_viewer.MetalLocalViewer)
+    viewer.config = SimpleNamespace(
+        capture_mode="Monitor",
+        cursor_passthrough=True,
+        hide_cursor_overlay=True,
+        cursor_overlay_uses_source_uv=False,
+    )
+
+    assert viewer._native_cursor_overlay_enabled() is False
+
+    viewer.config.capture_mode = "Window"
+    viewer.config.cursor_overlay_uses_source_uv = True
+    assert viewer._native_cursor_overlay_enabled() is False
+
+
 def test_metal_viewer_stops_host_packer_before_closing(monkeypatch) -> None:
     events = []
 

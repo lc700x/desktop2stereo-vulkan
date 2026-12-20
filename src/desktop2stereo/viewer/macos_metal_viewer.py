@@ -71,6 +71,10 @@ from viewer.vulkan_fps_overlay import (
     overlay_size_for_display_mode,
 )
 from viewer.window_control import (
+    capture_cursor_snapshot,
+    cursor_overlay_rects,
+    cursor_screen_position,
+    cursor_snapshot_key,
     pin_macos_viewer_window,
     set_window_mouse_passthrough,
     update_native_cursor_suppression,
@@ -373,6 +377,9 @@ class MetalLocalViewer:
         self._ns_view = None
         self._capture_window_registered = False
         self._cursor_texture = None
+        self._native_cursor_texture = None
+        self._native_cursor_snapshot = None
+        self._native_cursor_snapshot_key = None
         self._virtual_pointer_texture = None
         self._virtual_pointer_uv: tuple[float, float] | None = (
             (0.5, 0.5)
@@ -1364,7 +1371,46 @@ class MetalLocalViewer:
             and bool(getattr(self.config, "pointer_mapping_enabled", False))
         ):
             return self._virtual_cursor_rects(eye_rects)
-        return (empty, empty)
+        if not self._native_cursor_overlay_enabled():
+            return (empty, empty)
+        key = cursor_snapshot_key(self.config.display_mode)
+        if key is None:
+            return (empty, empty)
+        snapshot = getattr(self, "_native_cursor_snapshot", None)
+        if key != getattr(self, "_native_cursor_snapshot_key", None) or snapshot is None:
+            snapshot = capture_cursor_snapshot(self.config.display_mode)
+            if snapshot is None:
+                self._native_cursor_snapshot = None
+                self._native_cursor_snapshot_key = None
+                self._native_cursor_texture = None
+                return (empty, empty)
+            self._native_cursor_snapshot = snapshot
+            self._native_cursor_snapshot_key = key
+            self._native_cursor_texture = self._new_cursor_texture(
+                snapshot.width, snapshot.height, snapshot.rgba
+            )
+        owner_window = getattr(self, "_ns_window", None)
+        if owner_window is None:
+            return (empty, empty)
+        rects = cursor_overlay_rects(
+            owner_window,
+            eye_rects,
+            snapshot,
+            cursor_screen_position(),
+            self.config.display_mode,
+            True,
+        )
+        return rects if len(rects) >= 2 else (empty, empty)
+
+    def _native_cursor_overlay_enabled(self) -> bool:
+        capture_mode = str(getattr(self.config, "capture_mode", "")).strip().casefold()
+        return bool(
+            sys.platform == "darwin"
+            and capture_mode == "monitor"
+            and bool(getattr(self.config, "cursor_passthrough", False))
+            and bool(getattr(self.config, "hide_cursor_overlay", False))
+            and bool(getattr(self.config, "cursor_overlay_uses_source_uv", False))
+        )
 
     def _virtual_cursor_rects(
         self, eye_rects: tuple[tuple[int, int, int, int], ...]
@@ -1398,6 +1444,10 @@ class MetalLocalViewer:
         if bool(getattr(self.config, "pointer_mapping_enabled", False)):
             if self._virtual_pointer_texture is not None:
                 return self._virtual_pointer_texture
+        if self._native_cursor_overlay_enabled():
+            native_texture = getattr(self, "_native_cursor_texture", None)
+            if native_texture is not None:
+                return native_texture
         return self._cursor_texture
 
     def _pack_native_coreml_frame(self, frame: Any):
@@ -2755,6 +2805,9 @@ class MetalLocalViewer:
             self._fps_overlay_texture = None
             self._fps_overlay_size = (0, 0)
             self._fps_overlay_visible = False
+            self._native_cursor_texture = None
+            self._native_cursor_snapshot = None
+            self._native_cursor_snapshot_key = None
             self._virtual_pointer_texture = None
             self._virtual_pointer_uv = None
             self.pipeline = None
