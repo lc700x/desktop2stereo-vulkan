@@ -16,6 +16,7 @@ layout(push_constant) uniform ScreenParams {
     vec4 right;
     vec4 up;
     vec4 size_curve;
+    vec4 curve_info;
 } params;
 
 layout(location = 0) in vec2 texture_uv;

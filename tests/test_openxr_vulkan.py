@@ -29,6 +29,7 @@ from app_runtime.output_contract import VulkanStereoOutputFrame
 from xr_viewer import core_input_helpers
 from xr_viewer import core_openxr_vulkan
 from xr_viewer.core_input_helpers import CoreInputHelpersMixin
+from xr_viewer.core_screen_control import CoreScreenControlMixin
 from viewer.vulkan_context import (
     ImageState,
     ImageStateTracker,
@@ -58,6 +59,7 @@ from xr_viewer.core_openxr_vulkan import (
     OpenXrVulkanPresenter,
     OpenXrVulkanUnavailableError,
     _EyeSwapchain,
+    _SCREEN_HANDLE_KEY,
     _xr_view_pose_to_model_mat4,
     _layout_msdf_osd_runs,
     _build_msdf_help_panel,
@@ -6716,10 +6718,10 @@ def test_projection_screen_keeps_eye_plane_crossing_for_gpu_clipping() -> None:
 
     payload = presenter._projection_screen_push_constants(view)
 
-    assert len(payload) == 128
-    assert np.frombuffer(payload, dtype="<f4")[-4:] == pytest.approx(
-        (1.0, 0.5, 0.0, 0.0)
-    )
+    assert len(payload) == 144
+    values = np.frombuffer(payload, dtype="<f4")
+    assert values[-8:-4] == pytest.approx((1.0, 0.5, 0.0, 0.0))
+    assert values[-4:] == pytest.approx((0.0, 0.0, 0.0, 0.0))
 
 
 def test_projection_glow_state_preserves_legacy_screen_glow_parameters() -> None:
@@ -6906,41 +6908,348 @@ def test_projection_glow_matches_beta3_producer_orientation() -> None:
     ).read_text(encoding="utf-8")
 
     assert "vec2 content_uv = vec2(raw.x, 1.0 - raw.y);" in shader
-    assert "vec2 sample_uv = uv;" in shader
     assert "q.y = 1.0 - q.y;" not in shader
 
 
-def test_veil_glow_restores_ab924_ray_falloff_and_front_geometry() -> None:
+def test_veil_front_geometry_and_true_border_color() -> None:
     fragment = (APP_ROOT / "shaders" / "d2s_projection_glow_frag.frag").read_text(encoding="utf-8")
     vertex = (APP_ROOT / "shaders" / "d2s_projection_glow_vert.vert").read_text(encoding="utf-8")
     veil_fragment = fragment.split("void veil_glow() {", 1)[1].split("void surround_glow() {", 1)[0]
+    veil_color = fragment.split("vec3 veil_edge_color(vec2 uv) {", 1)[1].split("void veil_glow() {", 1)[0]
     veil_front = vertex.split("vec3 veil_front(float u, float v) {", 1)[1].split("void quad_corner(", 1)[0]
+    screen_fragment = fragment.split("void screen_glow() {", 1)[1].split("// Veil reads the exact screen border", 1)[0]
 
-    assert "const float beam = 1.0;" in veil_fragment
-    assert "textureLod(glow_texture, sample_uv, 0.0).rgb" in veil_fragment
+    assert "vec3 color = glow_edge_color(texture_uv, screen_half, edge_t);" in screen_fragment
+    assert "vec3 source = veil_edge_color(uv);" in veil_fragment
+    assert "float falloff = pow(max(1.0 - smoothstep(0.0, 1.0, depth), 0.0), 0.58);" in veil_fragment
+    # With Soft Screen Edges the support surface box is inset; the border
+    # sample follows the same 0.062 inset to the inner screen border.
+    assert "vec2 inset = 0.062 * min(half_size.x, half_size.y) / half_size;" in vertex
+    assert "if (state.reserved.x > 0.5) {" in veil_color
+    assert "vec2 half_size = max(state.geometry.zw, vec2(0.00001));" in veil_color
+    assert "inset = 0.062 * min(half_size.x, half_size.y) / half_size;" in veil_color
+    assert "vec2 edge_uv = clamp(mix(box_min, box_max, uv), box_min, box_max);" in veil_color
+    assert "clamp(edge_uv + tangent, box_min, box_max)" in veil_color
+    assert "clamp(edge_uv - tangent, box_min, box_max)" in veil_color
+    assert "clamp(edge_uv + inward, box_min, box_max)" in veil_color
+    # The Veil samples the bottom-up glow image directly, so the band above the
+    # screen keeps the source image's top border and the band below it keeps
+    # the source image's bottom border.
+    assert "textureLod(glow_texture, edge_uv, 0.0).rgb" in veil_color
+    assert "1.0 - raw.y" not in veil_color
+    assert "1.0 - uv.y" not in veil_color
+    assert "sample_region_average" not in veil_color
+    assert "source_luma > neighborhood_luma" not in veil_fragment
+    # The Veil is a hood from the screen border to a head-facing front plane.
     assert "float front_depth = max(max(head_z + 0.55, screen_distance + 0.35), 0.75);" in veil_front
-    assert "abs(head_x) + 0.65" in veil_front
-    assert "abs(head_y) + 0.65" in veil_front
-    assert "front_half_width + screen.size_curve.w" in veil_front
-    assert "source_luma > neighborhood_luma * 1.8 + 0.08" in veil_fragment
-    assert "source = mix(source, neighborhood, 0.65);" in veil_fragment
+    assert "float front_half_width = max(screen.size_curve.x, abs(head_x) + 0.65);" in veil_front
+    assert "float front_half_height = max(screen.size_curve.y, abs(head_y) + 0.65);" in veil_front
+    assert "size_curve.w" not in veil_front
+    assert "veil_front_curved" not in vertex
+    # Both the flat quads and the curved cylinder walls span from the screen
+    # rim (rear) to the front plane (front); the rear keeps the soft-edge
+    # support surface so the feathering logic stays behind the image edge.
+    assert "vec3 rear = soft_edge_support_surface(vec2(u, v));" in vertex
+    assert "vec3 front = veil_front(u, v);" in vertex
+    assert "position = mix(rear, front, depth);" in vertex
+    # Curved screens keep the 64-segment top/bottom rim walls with 8 depth
+    # steps so colour rows stay straight, and one quad per side wall. The
+    # fragment shader rebuilds side-wall and flat-wall UVs from world position.
+    assert "const int VEIL_CURVED_DEPTH_STEPS = 8;" in vertex
+    assert "int wall_quads = GLOW_SEGMENTS * VEIL_CURVED_DEPTH_STEPS;" in vertex
+    assert "v = top_wall ? 1.0 : 0.0;" in vertex
+    assert "u = right_wall ? 1.0 : 0.0;" in vertex
+    assert "layout(location = 2) out vec3 world_position;" in vertex
+    assert "layout(location = 3) flat out int veil_wall;" in vertex
+    assert "world_position = position;" in vertex
+    assert "veil_wall = top_wall ? 2 : 1;" in vertex
+    assert "veil_wall = right_wall ? 4 : 3;" in vertex
+    assert "layout(location = 2) in vec3 world_position;" in fragment
+    assert "layout(location = 3) flat in int veil_wall;" in fragment
+    assert "vec2 veil_side_uv(int wall, float depth) {" in fragment
+    assert "vec2 veil_flat_horizontal_uv(int wall, out float depth) {" in fragment
+    assert "uv = veil_side_uv(veil_wall, depth);" in veil_fragment
+    assert "uv = veil_flat_horizontal_uv(veil_wall, depth);" in veil_fragment
+    assert not hasattr(OpenXrVulkanPresenter, "_veil_eye_alignment_push_constants")
 
 
-def test_veil_per_eye_horizontal_offsets_align_ray_extensions() -> None:
-    presenter = OpenXrVulkanPresenter()
-    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
-    presenter._filament_glow_mode = "veil"
-    push = np.zeros(32, dtype="<f4").tobytes()
-    views = [
-        SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(x=-0.032, y=1.7, z=0.0))),
-        SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(x=0.032, y=1.7, z=0.0))),
-    ]
+def test_veil_curved_walls_share_rim_and_front_corners() -> None:
+    """The curved Veil walls must meet at the screen rim and the front plane."""
+    half_width = 1.2
+    half_height = 0.675
+    curve = 0.72
+    head = np.array([0.0, 0.0, -1.4])
+    right = np.array([1.0, 0.0, 0.0])
+    up = np.array([0.0, 1.0, 0.0])
+    forward = np.array([0.0, 0.0, 1.0])
+    radius = half_width / curve
 
-    left = np.frombuffer(presenter._veil_eye_alignment_push_constants(push, views, 0), dtype="<f4")
-    right = np.frombuffer(presenter._veil_eye_alignment_push_constants(push, views, 1), dtype="<f4")
+    def screen_surface(u: float, v: float) -> np.ndarray:
+        angle = curve * (2.0 * u - 1.0)
+        return (
+            right * (radius * np.sin(angle))
+            + up * ((v - 0.5) * 2.0 * half_height)
+            + forward * (radius * (1.0 - np.cos(angle)))
+        )
 
-    assert left[31] == pytest.approx(-0.032)
-    assert right[31] == pytest.approx(0.032)
+    def veil_front(u: float, v: float) -> np.ndarray:
+        head_x = float(np.dot(head, right))
+        head_y = float(np.dot(head, up))
+        head_z = float(np.dot(head, forward))
+        screen_distance = abs(head_z)
+        front_depth = max(max(head_z + 0.55, screen_distance + 0.35), 0.75)
+        front_half_width = max(half_width, abs(head_x) + 0.65)
+        front_half_height = max(half_height, abs(head_y) + 0.65)
+        return (
+            right * ((u * 2.0 - 1.0) * front_half_width)
+            + up * ((v * 2.0 - 1.0) * front_half_height)
+            + forward * front_depth
+        )
+
+    depth_steps = 8
+    wall_quads = 64 * depth_steps
+    left_wall_quad = wall_quads * 2
+    right_wall_quad = wall_quads * 2 + 1
+
+    def wall_vertex(quad: int, high_s: bool, high_t: bool) -> tuple[np.ndarray, np.ndarray]:
+        if quad < wall_quads * 2:
+            top_wall = quad >= wall_quads
+            within = quad - wall_quads if top_wall else quad
+            segment = within // depth_steps
+            depth_step = within % depth_steps
+            u = (float(segment) + (1.0 if high_s else 0.0)) / 64.0
+            v = 1.0 if top_wall else 0.0
+            depth = (float(depth_step) + (1.0 if high_t else 0.0)) / float(depth_steps)
+        else:
+            right_wall = quad == right_wall_quad
+            u = 1.0 if right_wall else 0.0
+            v = 1.0 if high_s else 0.0
+            depth = 1.0 if high_t else 0.0
+        rear = screen_surface(u, v)
+        front = veil_front(u, v)
+        return rear, rear * (1.0 - depth) + front * depth
+
+    # Top wall front corner of the first segment (quad 512 + 7) and left wall
+    # (quad 1024) share u=0, v=1, depth=1.
+    top_left_front = wall_vertex(512 + 7, False, True)
+    left_top_front = wall_vertex(left_wall_quad, True, True)
+    assert top_left_front[1] == pytest.approx(left_top_front[1], abs=1e-9)
+    # Top-right front corner (last segment quad 512 + 63*8 + 7) shares u=1,
+    # v=1, depth=1 with the right wall (quad 1025).
+    top_right_front = wall_vertex(512 + 63 * depth_steps + 7, True, True)
+    right_top_front = wall_vertex(right_wall_quad, True, True)
+    assert top_right_front[1] == pytest.approx(right_top_front[1], abs=1e-9)
+    # Rear rim corners are shared at depth=0 as well.
+    top_left_rear = wall_vertex(512, False, False)
+    left_top_rear = wall_vertex(left_wall_quad, True, False)
+    assert top_left_rear[0] == pytest.approx(left_top_rear[0], abs=1e-9)
+    assert top_left_rear[0] == pytest.approx(top_left_rear[1], abs=1e-9)
+    bottom_left_rear = wall_vertex(0, False, False)
+    left_bottom_rear = wall_vertex(left_wall_quad, False, False)
+    assert bottom_left_rear[0] == pytest.approx(left_bottom_rear[0], abs=1e-9)
+    top_right_rear = wall_vertex(512 + 63 * depth_steps, True, False)
+    right_top_rear = wall_vertex(right_wall_quad, True, False)
+    assert top_right_rear[0] == pytest.approx(right_top_rear[0], abs=1e-9)
+    # Bottom wall front corners meet the side walls at depth=1.
+    bottom_right_front = wall_vertex(63 * depth_steps + 7, True, True)
+    right_bottom_front = wall_vertex(right_wall_quad, False, True)
+    assert bottom_right_front[1] == pytest.approx(right_bottom_front[1], abs=1e-9)
+    # The rim follows the cylinder arc while the front plane faces the head.
+    middle_rim = wall_vertex(512 + 32 * depth_steps, False, False)[0]
+    assert abs(float(middle_rim[0])) < 1e-6
+    assert abs(float(middle_rim[2])) < 1e-6
+    assert abs(float(top_left_rear[0][1]) - half_height) < 1e-6
+    assert float(top_left_rear[0][0]) == pytest.approx(radius * np.sin(-curve), abs=1e-9)
+    assert float(top_left_rear[0][2]) == pytest.approx(radius * (1.0 - np.cos(curve)), abs=1e-9)
+    assert top_left_front[1] == pytest.approx(
+        np.array([-half_width, half_height, abs(-1.4) + 0.35]), abs=1e-6
+    )
+
+
+def test_veil_curved_side_wall_ray_reconstruction_is_straight() -> None:
+    """A constant side-wall v must map to one straight 3D ray across depth."""
+    half_width = 1.2
+    half_height = 0.675
+    curve = 0.72
+    center = np.array([0.3, 0.2, -1.1])
+    right = np.array([1.0, 0.0, 0.0])
+    up = np.array([0.0, 1.0, 0.0])
+    forward = np.array([0.0, 0.0, 1.0])
+    head = center + np.array([0.12, -0.18, 1.45])
+    radius = half_width / curve
+    half_size = np.array([half_width, half_height])
+    inset = 0.062 * min(half_size) / half_size
+
+    def screen_surface(u: float, v: float) -> np.ndarray:
+        angle = curve * (2.0 * u - 1.0)
+        return (
+            center
+            + right * (radius * np.sin(angle))
+            + up * ((v - 0.5) * 2.0 * half_height)
+            + forward * (radius * (1.0 - np.cos(angle)))
+        )
+
+    def support_surface(u: float, v: float) -> np.ndarray:
+        return screen_surface(
+            inset[0] + (1.0 - 2.0 * inset[0]) * u,
+            inset[1] + (1.0 - 2.0 * inset[1]) * v,
+        )
+
+    def veil_front(u: float, v: float) -> np.ndarray:
+        local_head = head - center
+        head_x = float(np.dot(local_head, right))
+        head_y = float(np.dot(local_head, up))
+        head_z = float(np.dot(local_head, forward))
+        screen_distance = abs(head_z)
+        front_depth = max(max(head_z + 0.55, screen_distance + 0.35), 0.75)
+        front_half_width = max(half_width, abs(head_x) + 0.65)
+        front_half_height = max(half_height, abs(head_y) + 0.65)
+        return (
+            center
+            + right * ((u * 2.0 - 1.0) * front_half_width)
+            + up * ((v * 2.0 - 1.0) * front_half_height)
+            + forward * front_depth
+        )
+
+    local_head = head - center
+    head_y = float(np.dot(local_head, up))
+    front_half_height = max(half_height, abs(head_y) + 0.65)
+
+    def veil_side_uv(world_position: np.ndarray, depth: float) -> np.ndarray:
+        local = world_position - center
+        rear_half_height = (1.0 - 2.0 * inset[1]) * half_height
+        wall_half_height = (
+            rear_half_height * (1.0 - depth) + front_half_height * depth
+        )
+        wall_v = 0.5 + 0.5 * float(np.dot(local, up)) / max(wall_half_height, 1e-5)
+        return np.clip(np.array([0.0, wall_v]), 0.0, 1.0)
+
+    # For every constant-v ray, the fragment reconstruction returns exactly v
+    # for all depths, so the sampled texture row is a straight 3D line.
+    ray_points = []
+    for wall in (3, 4):
+        u = 0.0 if wall == 3 else 1.0
+        for v0 in (0.15, 0.5, 0.85):
+            sampled = []
+            for d in np.linspace(0.05, 0.95, 19):
+                rear = support_surface(u, v0)
+                front = veil_front(u, v0)
+                p = rear * (1.0 - d) + front * d
+                ray_points.append(p)
+                sampled.append(veil_side_uv(p, float(d))[1])
+            assert sampled == pytest.approx([v0] * len(sampled), abs=1e-9)
+            # The ray is the exact straight segment rear->front.
+            rear_point = support_surface(u, v0)
+            front_point = veil_front(u, v0)
+            for d in (0.2, 0.8):
+                p = rear_point * (1.0 - d) + front_point * d
+                assert veil_side_uv(p, float(d))[1] == pytest.approx(v0, abs=1e-9)
+    # Collinearity of sampled points along a ray.
+    p0, p1, p2 = ray_points[0], ray_points[9], ray_points[18]
+    cross = np.cross(p1 - p0, p2 - p0)
+    assert np.linalg.norm(cross) < 1e-9
+
+
+def test_veil_flat_horizontal_wall_ray_reconstruction_is_straight() -> None:
+    """Flat top/bottom walls recover u and depth exactly from world position."""
+    half_width = 1.2
+    half_height = 0.675
+    center = np.array([-0.2, 0.1, -1.0])
+    right = np.array([1.0, 0.0, 0.0])
+    up = np.array([0.0, 1.0, 0.0])
+    forward = np.array([0.0, 0.0, 1.0])
+    head = center + np.array([0.25, 0.35, 1.3])
+    inset = 0.062 * np.array([half_height, half_height]) / np.array([half_width, half_height])
+
+    local_head = head - center
+    head_x = float(np.dot(local_head, right))
+    head_y = float(np.dot(local_head, up))
+    head_z = float(np.dot(local_head, forward))
+    screen_distance = abs(head_z)
+    front_depth = max(max(head_z + 0.55, screen_distance + 0.35), 0.75)
+    front_half_width = max(half_width, abs(head_x) + 0.65)
+    front_half_height = max(half_height, abs(head_y) + 0.65)
+    rear_half_width = (1.0 - 2.0 * inset[0]) * half_width
+
+    def veil_flat_horizontal_uv(wall: int, p: np.ndarray, depth: float) -> tuple[np.ndarray, float]:
+        local = p - center
+        depth_est = float(np.dot(local, forward)) / max(front_depth, 1e-5)
+        wall_half_width = rear_half_width * (1.0 - depth) + front_half_width * depth
+        wall_u = 0.5 + 0.5 * float(np.dot(local, right)) / max(wall_half_width, 1e-5)
+        return np.clip(np.array([wall_u, 1.0 if wall == 2 else 0.0]), 0.0, 1.0), depth_est
+
+    for wall in (1, 2):
+        v = 0.0 if wall == 1 else 1.0
+        for u0 in (0.2, 0.5, 0.8):
+            for depth in (0.15, 0.5, 0.85):
+                rear = center + right * ((2.0 * u0 - 1.0) * rear_half_width) + up * (
+                    (2.0 * v - 1.0) * (1.0 - 2.0 * inset[1]) * half_height
+                )
+                front = center + right * ((2.0 * u0 - 1.0) * front_half_width) + up * (
+                    (2.0 * v - 1.0) * front_half_height
+                ) + forward * front_depth
+                p = rear * (1.0 - depth) + front * depth
+                uv, depth_est = veil_flat_horizontal_uv(wall, p, depth)
+                assert uv[0] == pytest.approx(u0, abs=1e-9)
+                assert uv[1] == pytest.approx(v, abs=1e-9)
+                assert depth_est == pytest.approx(depth, abs=1e-9)
+
+
+def test_veil_edge_uv_maps_all_four_sides_to_border_pixels() -> None:
+    """Replicate veil_edge_color's UV mapping on a 4-colour border image."""
+    border = {
+        "top": np.array([0.9, 0.1, 0.1], dtype=np.float64),
+        "right": np.array([0.1, 0.9, 0.2], dtype=np.float64),
+        "bottom": np.array([0.1, 0.3, 0.95], dtype=np.float64),
+        "left": np.array([0.95, 0.85, 0.1], dtype=np.float64),
+    }
+    # Glow texture is stored in bottom-left convention: row 0 is bottom.
+    image = np.zeros((16, 24, 3), dtype=np.float64)
+    # Two-texel bands so both the outer border and the soft-edge inner border
+    # fall inside their side's colour.
+    image[-2:, :, :] = border["top"]
+    image[:2, :, :] = border["bottom"]
+    image[:, -2:, :] = border["right"]
+    image[:, :2, :] = border["left"]
+
+    half_size = np.array([1.2, 0.675], dtype=np.float64)
+
+    def edge_uv(uv: tuple[float, float], *, soft: bool) -> np.ndarray:
+        inset = (
+            0.062 * min(half_size) / half_size
+            if soft
+            else np.zeros(2, dtype=np.float64)
+        )
+        box_min = inset
+        box_max = 1.0 - inset
+        return np.clip(
+            box_min + (box_max - box_min) * np.array(uv, dtype=np.float64),
+            box_min,
+            box_max,
+        )
+
+    def sample(edge: np.ndarray) -> np.ndarray:
+        x = min(image.shape[1] - 1, int(edge[0] * (image.shape[1] - 1) + 0.5))
+        y = min(image.shape[0] - 1, int(edge[1] * (image.shape[0] - 1) + 0.5))
+        return image[y, x]
+
+    # The Veil band above the screen carries the source image's top border and
+    # the band below it carries the source image's bottom border.
+    probes = {
+        "top": (0.37, 1.0),
+        "right": (1.0, 0.42),
+        "bottom": (0.63, 0.0),
+        "left": (0.0, 0.58),
+    }
+    for side, uv in probes.items():
+        # Without soft edges the outer texture border is sampled.
+        assert edge_uv(uv, soft=False) == pytest.approx(uv, abs=1e-9)
+        assert sample(edge_uv(uv, soft=False)) == pytest.approx(border[side], abs=1e-6)
+        # With soft edges the geometry box is inset, so the same wall parameter
+        # must sample the matching inner border instead of the outer border.
+        inner = edge_uv(uv, soft=True)
+        assert inner != pytest.approx(np.array(uv, dtype=np.float64), abs=1e-4)
+        assert sample(inner) == pytest.approx(border[side], abs=1e-6)
 
 
 def test_projection_glow_shader_applies_shared_opacity_to_all_modes() -> None:
@@ -7589,6 +7898,116 @@ def test_presenter_invalid_optional_layer_recovery_keeps_primary_layers() -> Non
     )
 
     assert calls == [[projection, optional_quad], [projection]]
+
+
+def test_presenter_recovers_from_layer_limit_exceeded_and_caps_future_frames(capsys) -> None:
+    class LayerLimitExceededError(RuntimeError):
+        pass
+
+    calls = []
+
+    class FakeXr:
+        FrameEndInfo = staticmethod(lambda **kwargs: kwargs)
+
+        def end_frame(self, _session, info):
+            calls.append(info["layers"])
+            if info["layer_count"] > 3:
+                raise LayerLimitExceededError("too many layers")
+
+    primary = object()
+    screen = object()
+    controller = object()
+    tool = object()
+    presenter = OpenXrVulkanPresenter()
+    presenter.xr = FakeXr()
+    presenter.session = object()
+    presenter._end_openxr_frame(
+        42,
+        [primary, screen, controller, tool],
+        fallback_layer_pointers=[primary],
+    )
+
+    assert calls == [[primary, screen, controller, tool], [primary, screen, controller]]
+    assert presenter._openxr_layer_limit == 3
+    assert "capping at 3 layers" in capsys.readouterr().out
+    assert presenter._trim_composition_layers(
+        [primary, screen, controller, tool], [primary], presenter._openxr_layer_limit
+    ) == [primary, screen, controller]
+
+
+def test_quad_swapchains_reuse_extent_during_rapid_orientation_toggle(monkeypatch) -> None:
+    class UsageFlags:
+        COLOR_ATTACHMENT_BIT = 1
+        SAMPLED_BIT = 2
+        TRANSFER_DST_BIT = 4
+
+    class _SwapchainCreateInfo:
+        def __init__(self, **values):
+            self.__dict__.update(values)
+
+    class FakeXr:
+        SwapchainCreateInfo = _SwapchainCreateInfo
+        SwapchainUsageFlags = UsageFlags
+        SwapchainImageVulkan2KHR = object
+
+        def __init__(self):
+            self.created = []
+            self.destroyed = []
+
+        def enumerate_swapchain_formats(self, _session):
+            return [43]
+
+        def create_swapchain(self, _session, info):
+            self.created.append((info.width, info.height))
+            return (info.width, info.height)
+
+        def enumerate_swapchain_images(self, _swapchain, _image_type):
+            return [SimpleNamespace(image=object())]
+
+        def destroy_swapchain(self, handle):
+            self.destroyed.append(handle)
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.xr = FakeXr()
+    presenter.session = object()
+    presenter.vulkan = SimpleNamespace(
+        vk=SimpleNamespace(
+            VK_FORMAT_R8G8B8A8_SRGB=43,
+            VK_FORMAT_B8G8R8A8_SRGB=44,
+            VK_FORMAT_R8G8B8A8_UNORM=37,
+            VK_FORMAT_B8G8R8A8_UNORM=38,
+        )
+    )
+    presenter._register_swapchain_images = lambda *_args: []
+    clock = [100.0]
+    monkeypatch.setattr(core_openxr_vulkan.time, "monotonic", lambda: clock[0])
+
+    presenter._ensure_quad_swapchains(3840, 2160)
+    presenter._ensure_quad_swapchains(2160, 3840)
+    presenter._ensure_quad_swapchains(3840, 2160)
+
+    assert presenter.xr.created == [(3840, 2160), (3840, 2160), (2160, 3840), (2160, 3840)]
+    assert presenter.xr.destroyed == []
+    assert presenter._quad_swapchain_extent == (3840, 2160)
+    assert (2160, 3840) in presenter._quad_swapchain_retired
+
+    presenter._ensure_glow_quad_swapchains(3840, 2160)
+    presenter._ensure_glow_quad_swapchains(2160, 3840)
+    presenter._ensure_glow_quad_swapchains(3840, 2160)
+    assert len(presenter.xr.created) == 8
+    assert presenter.xr.destroyed == []
+    assert (2160, 3840) in presenter._glow_quad_swapchain_retired
+
+    clock[0] += core_openxr_vulkan._QUAD_SWAPCHAIN_CACHE_SECONDS + 1.0
+    presenter._prune_retired_quad_swapchains()
+    assert len(presenter.xr.destroyed) == 4
+    assert presenter._quad_swapchain_retired == {}
+    assert presenter._glow_quad_swapchain_retired == {}
+
+    presenter._destroy_quad_swapchains()
+    assert len(presenter.xr.destroyed) == 8
+    assert presenter._quad_swapchains == []
+    assert presenter._glow_quad_swapchains == []
 
 
 def test_presenter_waits_for_headset_and_retries_initialization(capsys) -> None:
@@ -12803,3 +13222,1218 @@ def test_settings_menu_is_promoted_above_environment_and_projection_layers():
     source = inspect.getsource(OpenXrVulkanPresenter._render_tool_quad_layers)
     assert 'foreground_order["settings_menu"] = 3' in source
     assert 'foreground_order.update((key, 4) for key in _WINDOW_CURSOR_QUAD_KEYS)' in source
+
+
+def test_vertical_curve_shader_branches_match_cpu_geometry():
+    shaders = APP_ROOT / "shaders"
+    screen_vert = (shaders / "d2s_projection_screen_vert.vert").read_text(encoding="utf-8")
+    assert "return params.size_curve.z > 0.0 && params.curve_info.x > 0.5;" in screen_vert
+    assert "float radius = params.size_curve.y / half_angle;" in screen_vert
+    assert "local_y = -radius * sin(angle);" in screen_vert
+    assert "vec2(high ? 1.0 : 0.0, float(index) / float(SEGMENTS))" in screen_vert
+    assert "tangent_v = 2.0 * params.size_curve.y" in screen_vert
+
+    glow_vert = (shaders / "d2s_projection_glow_vert.vert").read_text(encoding="utf-8")
+    assert "float radius = half_height / screen.size_curve.z;" in glow_vert
+    assert "result += tangent * (local_y - clamped_y);" in glow_vert
+    assert "along_u = screen.curve_info.x > 0.5" in glow_vert
+    assert "bool right_wall = quad >= wall_quads;" in glow_vert
+    assert "veil_wall = right_wall ? 4 : 3;" in glow_vert
+    assert "bool top_wall = quad == wall_quads * 2 + 1;" in glow_vert
+
+    glow_frag = (shaders / "d2s_projection_glow_frag.frag").read_text(encoding="utf-8")
+    assert "if (screen.size_curve.z > 0.0 && screen.curve_info.x > 0.5) {" in glow_frag
+    assert "float rear_v = wall == 2 ? 1.0 - inset.y : inset.y;" in glow_frag
+    assert "if (screen.curve_info.x > 0.5) {" in glow_frag
+    assert "if (veil_wall == 1 || veil_wall == 2) {" in glow_frag
+
+    copy = (shaders / "d2s_projection_copy_frag.frag").read_text(encoding="utf-8")
+    assert "vec2 source_uv_for(vec2 uv, float mode)" in copy
+    assert "if (mode < 2.5) return vec2(uv.y, 1.0 - uv.x);" in copy
+    assert "vec2 source_uv = source_uv_for(texture_uv, params.extent_edge.w);" in copy
+    assert "screen_quad_light_curtain(" in copy
+
+
+def test_curve_axis_normalization_payload_signature_and_flat_memory():
+    assert OpenXrVulkanPresenter._normalize_curve_axis("vertical") == "vertical"
+    assert OpenXrVulkanPresenter._normalize_curve_axis(" V ") == "vertical"
+    assert OpenXrVulkanPresenter._normalize_curve_axis("portrait") == "vertical"
+    assert OpenXrVulkanPresenter._normalize_curve_axis("horizontal") == "horizontal"
+    assert OpenXrVulkanPresenter._normalize_curve_axis(None) == "horizontal"
+    assert OpenXrVulkanPresenter._normalize_curve_axis(3) == "horizontal"
+
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 1.2, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._screen_curved = True
+    presenter._screen_curve_half_angle = 0.72
+    presenter._screen_curve_axis = "horizontal"
+    horizontal_signature = presenter._screen_state_signature()
+    assert presenter._screen_state_payload()["curve_axis"] == "horizontal"
+    assert presenter._screen_curve_is_vertical() is False
+    assert presenter._screen_quad_transpose_mode() == 0
+    assert presenter._screen_quad_swapchain_extent(1280, 720) == (1280, 720)
+
+    presenter._screen_curve_axis = "vertical"
+    assert presenter._screen_curve_is_vertical() is True
+    assert presenter._screen_quad_transpose_mode() == 2
+    assert presenter._screen_quad_swapchain_extent(1280, 720) == (720, 1280)
+    assert presenter._screen_state_payload()["curve_axis"] == "vertical"
+    assert presenter._screen_state_signature() != horizontal_signature
+
+    presenter._screen_curved = False
+    assert presenter._screen_curve_is_vertical() is False
+    assert presenter._screen_quad_transpose_mode() == 0
+    assert presenter._screen_state_payload()["curve_axis"] == "vertical"
+
+
+def test_normalized_and_persisted_screen_state_restores_curve_axis():
+    raw = {
+        "position": [0.0, 1.2, -2.0],
+        "width": 2.4,
+        "height": 1.35,
+        "rotation_deg": [0.0, 0.0, 0.0],
+        "curved": True,
+        "curve_half_angle_rad": 0.72,
+        "curve_axis": "Vertical",
+    }
+    normalized = OpenXrVulkanPresenter._normalize_screen_state(raw)
+    assert normalized is not None
+    assert normalized["curve_axis"] == "vertical"
+    without_axis = OpenXrVulkanPresenter._normalize_screen_state(
+        {key: value for key, value in raw.items() if key != "curve_axis"}
+    )
+    assert without_axis["curve_axis"] == "horizontal"
+    invalid_axis = OpenXrVulkanPresenter._normalize_screen_state(
+        {**raw, "curve_axis": "sideways"}
+    )
+    assert invalid_axis["curve_axis"] == "horizontal"
+
+    restored = OpenXrVulkanPresenter()
+    restored._filament_screen = ((0.0, 1.2, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    restored._settings_menu_allow_curve = True
+    restored._filament_screen_persisted_state = normalized
+    restored._apply_persisted_screen_state()
+    assert restored._screen_curved is True
+    assert restored._screen_curve_axis == "vertical"
+    assert restored._screen_curve_is_vertical() is True
+
+    locked = OpenXrVulkanPresenter()
+    locked._filament_screen = ((0.0, 1.2, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    locked._settings_menu_allow_curve = False
+    locked._filament_screen_persisted_state = normalized
+    locked._apply_persisted_screen_state()
+    assert locked._screen_curved is False
+    assert locked._screen_curve_axis == "horizontal"
+
+    flat = OpenXrVulkanPresenter()
+    flat._filament_screen = ((0.0, 1.2, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    flat._settings_menu_allow_curve = True
+    flat._filament_screen_persisted_state = OpenXrVulkanPresenter._normalize_screen_state(
+        {**raw, "curved": False}
+    )
+    flat._apply_persisted_screen_state()
+    assert flat._screen_curved is False
+    assert flat._screen_curve_axis == "vertical"
+    assert flat._screen_curve_is_vertical() is False
+
+
+def test_set_screen_curve_vertical_toggles_persists_and_respects_flat_and_lock():
+    calls = []
+    presenter = OpenXrVulkanPresenter(
+        on_controller_shortcut=lambda action, **values: calls.append(
+            (action, values)
+        ) or True
+    )
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._filament_screen_initial = presenter._filament_screen
+    presenter._screen_curved = True
+    presenter._screen_curve_half_angle = 0.72
+    presenter._settings_menu_allow_curve = True
+
+    presenter._set_screen_curve_vertical(True)
+    assert presenter._screen_curve_axis == "vertical"
+    assert presenter._screen_curve_is_vertical() is True
+    assert presenter._settings_menu_values["screen:curve_axis"] == "vertical"
+    assert presenter._settings_menu_values["screen:curve_vertical"] is True
+    assert calls[-1][0] == "persist_openxr_screen_state"
+    assert calls[-1][1]["state"]["curve_axis"] == "vertical"
+    count = len(calls)
+    presenter._set_screen_curve_vertical(True)
+    assert len(calls) == count
+
+    presenter._screen_curved = False
+    presenter._set_screen_curve_vertical(False)
+    assert presenter._screen_curve_axis == "vertical"
+    assert len(calls) == count
+
+    presenter._screen_curved = True
+    presenter._settings_menu_allow_curve = False
+    presenter._set_screen_curve_vertical(False)
+    assert presenter._screen_curve_axis == "vertical"
+    assert len(calls) == count
+
+    presenter._settings_menu_allow_curve = True
+    presenter._set_screen_curve_vertical(False)
+    assert presenter._screen_curve_axis == "horizontal"
+    assert calls[-1][1]["state"]["curve_axis"] == "horizontal"
+
+
+def test_settings_menu_vertical_toggle_headset_desktop_and_reset_paths():
+    calls = []
+    presenter = OpenXrVulkanPresenter(
+        on_controller_shortcut=lambda action, **values: calls.append(
+            (action, values)
+        ) or True
+    )
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._filament_screen_initial = presenter._filament_screen
+    presenter._screen_curved = True
+    presenter._screen_curve_half_angle = 0.72
+    presenter._screen_initial_curve_half_angle = 0.72
+    presenter._screen_curve_axis = "vertical"
+    presenter._refresh_settings_menu_values()
+    assert presenter._settings_menu_values["screen:curve_axis"] == "vertical"
+    assert presenter._settings_menu_values["screen:curve_vertical"] is True
+    controls = {
+        control.key: control
+        for control in presenter._settings_menu.controls(
+            allow_curve=presenter._settings_menu_allow_curve,
+            values=presenter._settings_menu_values,
+        )
+    }
+    assert controls["screen:curve_vertical"].enabled is True
+
+    presenter._apply_settings_menu_control(controls["screen:curve_vertical"], None)
+    assert presenter._screen_curve_axis == "horizontal"
+    assert presenter._settings_menu_values["screen:curve_vertical"] is False
+
+    presenter._apply_desktop_settings_action("screen:curve_vertical", True)
+    assert presenter._screen_curve_axis == "vertical"
+    assert calls[-1][1]["state"]["curve_axis"] == "vertical"
+
+    presenter._apply_settings_menu_control(controls["screen:type:flat"], None)
+    assert presenter._screen_curved is False
+    assert presenter._screen_curve_axis == "vertical"
+    presenter._apply_settings_menu_control(controls["screen:type:deep"], None)
+    assert presenter._screen_curved is True
+    assert presenter._screen_curve_is_vertical() is True
+
+    presenter._apply_settings_menu_control(controls["reset:screen_shape"], None)
+    assert presenter._screen_curve_axis == "horizontal"
+    assert presenter._screen_curved is True
+    assert presenter._settings_menu_values["screen:curve_axis"] == "horizontal"
+
+    presenter._screen_curved = False
+    presenter._refresh_settings_menu_values()
+    flat_controls = {
+        control.key: control
+        for control in presenter._settings_menu.controls(
+            allow_curve=True, values=presenter._settings_menu_values
+        )
+    }
+    assert flat_controls["screen:curve_vertical"].enabled is False
+
+
+@pytest.mark.parametrize(
+    ("screen", "expected_curved", "expected_axis", "expected_half_angle"),
+    (
+        (
+            {"curve_axis": "vertical", "curve_half_angle_rad": math.radians(30.0)},
+            True, "vertical", math.radians(30.0),
+        ),
+        (
+            {"curve_axis": "horizontal", "curve_half_angle_rad": 0.72},
+            True, "horizontal", 0.72,
+        ),
+        (
+            {"curve_axis": "vertical"},
+            True, "vertical", 0.72,
+        ),
+        (
+            {"curved": True, "curve_half_angle_rad": math.radians(20.0)},
+            True, "horizontal", math.radians(20.0),
+        ),
+        (
+            {"curved": False},
+            False, "horizontal", 0.0,
+        ),
+        (
+            {"curve_axis": "none", "curve_half_angle_rad": 0.72, "curved": True},
+            False, "horizontal", 0.0,
+        ),
+        (
+            {"curve_axis": "vertical", "allow_curve": False},
+            False, "horizontal", 0.0,
+        ),
+    ),
+)
+def test_filament_profile_curve_axis_variants(
+    tmp_path, screen, expected_curved, expected_axis, expected_half_angle
+) -> None:
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(json.dumps({
+        "screen": {"position": [0.0, 1.2, -2.0], **screen},
+    }), encoding="utf-8")
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+        filament_profile_path=str(profile_path),
+    ))
+
+    presenter._load_filament_profile()
+
+    assert presenter._screen_curved is expected_curved
+    assert presenter._screen_curve_axis == expected_axis
+    assert presenter._screen_curve_half_angle == pytest.approx(expected_half_angle)
+
+
+def test_profile_vertical_curve_and_saved_state_restore_direction(tmp_path) -> None:
+    room = tmp_path / "Room"
+    room.mkdir()
+    profile_path = room / "profile.json"
+    profile_path.write_text(json.dumps({
+        "glb": None,
+        "screen": {
+            "position": [0.0, 1.2, -2.0],
+            "width": 2.4,
+            "height": 1.35,
+            "curve_axis": "vertical",
+            "curve_half_angle_rad": 0.72,
+        },
+    }), encoding="utf-8")
+    saved_vertical = {
+        "Room": {
+            "position": [0.0, 1.2, -2.0],
+            "width": 2.4,
+            "height": 1.35,
+            "rotation_deg": [0.0, 0.0, 0.0],
+            "curved": True,
+            "curve_axis": "vertical",
+            "curve_half_angle_rad": 0.72,
+        }
+    }
+
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+        filament_profile_path=str(profile_path),
+        filament_screen_states=saved_vertical,
+    ))
+    presenter._load_filament_profile()
+    assert presenter._screen_curve_axis == "vertical"
+    assert presenter._screen_curve_is_vertical() is True
+
+    saved_horizontal = {
+        "Room": {**saved_vertical["Room"], "curve_axis": "horizontal"}
+    }
+    horizontal = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+        filament_profile_path=str(profile_path),
+        filament_screen_states=saved_horizontal,
+    ))
+    horizontal._load_filament_profile()
+    assert horizontal._screen_curve_axis == "horizontal"
+
+    legacy_saved = {
+        "Room": {
+            key: value for key, value in saved_vertical["Room"].items()
+            if key != "curve_axis"
+        }
+    }
+    legacy = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+        filament_profile_path=str(profile_path),
+        filament_screen_states=legacy_saved,
+    ))
+    legacy._load_filament_profile()
+    assert legacy._screen_curve_axis == "horizontal"
+
+    locked_room = tmp_path / "Locked"
+    locked_room.mkdir()
+    locked_path = locked_room / "profile.json"
+    locked_path.write_text(json.dumps({
+        "glb": None,
+        "screen": {
+            "position": [0.0, 1.2, -2.0],
+            "width": 2.4,
+            "height": 1.35,
+            "curve_axis": "none",
+            "allow_curve": False,
+        },
+    }), encoding="utf-8")
+    locked = OpenXrVulkanPresenter(OpenXrVulkanConfig(
+        filament_profile_path=str(locked_path),
+        filament_screen_states={"Locked": {**saved_vertical["Room"]}},
+    ))
+    locked._load_filament_profile()
+    assert locked._screen_curved is False
+    assert locked._screen_curve_axis == "horizontal"
+
+
+def test_save_view_pose_writes_curve_axis_to_profile(tmp_path) -> None:
+    environment_root = tmp_path / "environments"
+    room = environment_root / "Room"
+    room.mkdir(parents=True)
+    profile_path = room / "profile.json"
+    profile_path.write_text(json.dumps({
+        "screen": {"curved": False, "curve_axis": "none"},
+    }), encoding="utf-8")
+    presenter = OpenXrVulkanPresenter()
+    presenter._environment_root = str(environment_root)
+    presenter._active_environment = "Room"
+    presenter._view_pose_profile = {
+        "x": 0.0, "y": 1.6, "z": -2.0, "angle": 0.0,
+    }
+    presenter._env_model_pos = (0.0, 0.0, 0.0)
+    presenter._screen_curved = True
+    presenter._screen_curve_axis = "vertical"
+
+    CoreScreenControlMixin._save_view_pose_to_profile(presenter)
+
+    saved = json.loads(profile_path.read_text(encoding="utf-8"))
+    assert saved["screen"]["curved"] is True
+    assert saved["screen"]["curve_axis"] == "vertical"
+
+    presenter._screen_curved = False
+    CoreScreenControlMixin._save_view_pose_to_profile(presenter)
+    saved = json.loads(profile_path.read_text(encoding="utf-8"))
+    assert saved["screen"]["curved"] is False
+    assert saved["screen"]["curve_axis"] == "none"
+
+
+def test_projection_screen_push_constants_mark_vertical_curve():
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._screen_curved = True
+    presenter._screen_curve_half_angle = 0.72
+    view = SimpleNamespace(
+        pose=SimpleNamespace(
+            position=SimpleNamespace(x=0.0, y=0.0, z=0.0),
+            orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+        ),
+        fov=SimpleNamespace(
+            angle_left=-math.pi / 4.0,
+            angle_right=math.pi / 4.0,
+            angle_down=-math.pi / 4.0,
+            angle_up=math.pi / 4.0,
+        ),
+    )
+
+    horizontal = np.frombuffer(
+        presenter._projection_screen_push_constants(view), dtype="<f4"
+    )
+    assert len(horizontal) == 36
+    assert horizontal[28:32] == pytest.approx((1.2, 0.675, 0.72, 0.0))
+    assert horizontal[32:36] == pytest.approx((0.0, 0.0, 0.0, 0.0))
+
+    presenter._screen_curve_axis = "vertical"
+    vertical = np.frombuffer(
+        presenter._projection_screen_push_constants(view), dtype="<f4"
+    )
+    assert vertical[28:32] == pytest.approx((1.2, 0.675, 0.72, 0.0))
+    assert vertical[32:36] == pytest.approx((1.0, 0.0, 0.0, 0.0))
+
+
+def test_projection_sampling_policy_uses_vertical_footprint_for_vertical_curve():
+    frame = VulkanStereoOutputFrame(
+        frame_id=1,
+        timestamp=0.0,
+        left_eye=SimpleNamespace(width=3840, height=2160),
+        right_eye=SimpleNamespace(width=3840, height=2160),
+        metadata={},
+    )
+    vertical = OpenXrVulkanPresenter(OpenXrVulkanConfig(screen_oversample=1.0))
+    vertical._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    vertical._screen_curved = True
+    vertical._screen_curve_axis = "vertical"
+    vertical._screen_curve_half_angle = 0.72
+    vertical._projection_eye_extents = lambda: ((3000, 1688), (3000, 1688))
+    vertical._screen_footprint_pixels = lambda _view, _target: (3000.0, 800.0)
+
+    plan = vertical._apply_screen_sampling_policy(frame, [object(), object()])
+    assert plan is not None
+    assert plan.quality_size == (1364, 768)
+    assert plan.mode == "downsample_lanczos_rcas"
+
+    horizontal = OpenXrVulkanPresenter(OpenXrVulkanConfig(screen_oversample=1.0))
+    horizontal._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    horizontal._screen_curved = True
+    horizontal._screen_curve_axis = "horizontal"
+    horizontal._screen_curve_half_angle = 0.72
+    horizontal._projection_eye_extents = lambda: ((3000, 1688), (3000, 1688))
+    horizontal._screen_footprint_pixels = lambda _view, _target: (3000.0, 800.0)
+
+    flat_plan = horizontal._apply_screen_sampling_policy(frame, [object(), object()])
+    assert flat_plan is not None
+    assert flat_plan.quality_size == (3008, 1692)
+    assert flat_plan.mode == "downsample_lanczos_rcas"
+
+
+def test_vertical_curve_crop_offsets_half_angle_and_rotation() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 4.0, 2.0, (0.0, 0.0, 0.0))
+    presenter._screen_crop_enabled = True
+    presenter._screen_crop_edges = (10.0, 20.0, 0.0, 10.0)
+    presenter._screen_curved = True
+    presenter._screen_curve_half_angle = 0.5
+    presenter._screen_curve_axis = "vertical"
+
+    effective = presenter._effective_filament_screen()
+    assert effective is not None
+    radius = 2.0 / (2.0 * 0.5)
+    mid = 2.0 * 0.5 * (0.5 - 0.2 - 0.7 * 0.5)
+    assert effective[0] == pytest.approx((
+        0.05 * 4.0,
+        radius * math.sin(mid),
+        -2.0 + radius * (1.0 - math.cos(mid)),
+    ))
+    assert effective[1:3] == pytest.approx((4.0 * 0.9, 2.0 * 0.7))
+    assert effective[3] == pytest.approx((0.0, math.degrees(mid), 0.0))
+    assert presenter._effective_screen_curve_half_angle() == pytest.approx(0.5 * 0.7)
+
+    presenter._screen_curve_axis = "horizontal"
+    horizontal = presenter._effective_filament_screen()
+    assert horizontal is not None
+    horizontal_mid = 2.0 * 0.5 * 0.05
+    horizontal_radius = 4.0 / (2.0 * 0.5)
+    assert horizontal[0] == pytest.approx((
+        horizontal_radius * math.sin(horizontal_mid),
+        (0.5 - 0.2 - 0.7 * 0.5) * 2.0,
+        -2.0 + horizontal_radius * (1.0 - math.cos(horizontal_mid)),
+    ))
+    assert horizontal[1:3] == pytest.approx((4.0 * 0.9, 2.0 * 0.7))
+    assert horizontal[3] == pytest.approx((
+        -math.degrees(horizontal_mid), 0.0, 0.0,
+    ))
+    assert presenter._effective_screen_curve_half_angle() == pytest.approx(0.5 * 0.9)
+
+
+def test_vertical_curve_ray_hit_uv_round_trip_and_straight_sides() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 1.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._screen_curved = True
+    presenter._screen_curve_half_angle = 0.72
+    presenter._screen_curve_axis = "vertical"
+    half_angle = 0.72
+    radius = 1.35 / (2.0 * half_angle)
+    origin = np.asarray((0.0, 1.0, 0.0))
+    identity = np.eye(4, dtype=np.float64)
+
+    for u, v in ((0.2, 0.1), (0.5, 0.5), (0.8, 0.9)):
+        world = presenter._screen_uv_to_world(u, v)
+        angle = -half_angle + 2.0 * half_angle * v
+        assert world == pytest.approx((
+            (u - 0.5) * 2.4,
+            1.0 + radius * math.sin(angle),
+            -2.0 + radius * (1.0 - math.cos(angle)),
+        ))
+        hit = presenter._screen_ray_hit(
+            identity, ray_origin=origin, ray_direction=world - origin
+        )
+        assert hit == pytest.approx((u, v))
+
+    left_top = presenter._screen_uv_to_world(0.0, 1.0)
+    left_bottom = presenter._screen_uv_to_world(0.0, 0.0)
+    center = presenter._screen_uv_to_world(0.5, 0.5)
+    assert left_top[0] == pytest.approx(-1.2)
+    assert left_bottom[0] == pytest.approx(-1.2)
+    assert left_top[2] > center[2]
+    assert left_bottom[2] > center[2]
+    assert left_top[1] > center[1] > left_bottom[1]
+
+    beyond_width = np.asarray((1.3, 1.0, -2.0))
+    assert presenter._screen_ray_hit(
+        identity, ray_origin=origin, ray_direction=beyond_width - origin
+    ) is None
+
+
+def test_vertical_curve_projection_points_and_cursor_pose() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._screen_curved = True
+    presenter._screen_curve_half_angle = 0.72
+    presenter._screen_curve_axis = "vertical"
+    radius = 1.35 / (2.0 * 0.72)
+    edge_y = radius * math.sin(0.72)
+    edge_z = -2.0 + radius * (1.0 - math.cos(0.72))
+
+    points = presenter._screen_projection_world_points()
+    assert points is not None
+    assert points.shape == (98, 3)
+    assert points[0] == pytest.approx((-1.2, -edge_y, edge_z))
+    assert points[1] == pytest.approx((1.2, -edge_y, edge_z))
+    assert points[-2] == pytest.approx((-1.2, edge_y, edge_z))
+    assert points[-1] == pytest.approx((1.2, edge_y, edge_z))
+    for index in range(0, len(points), 2):
+        assert points[index, 1] == pytest.approx(points[index + 1, 1])
+        assert points[index, 2] == pytest.approx(points[index + 1, 2])
+        assert points[index + 1, 0] - points[index, 0] == pytest.approx(2.4)
+
+    u, v = 0.3, 0.7
+    angle = (2.0 * v - 1.0) * 0.72
+    tangent = np.asarray((0.0, math.cos(angle), math.sin(angle)))
+    normal = np.asarray((0.0, -math.sin(angle), math.cos(angle)))
+    hit = presenter._screen_uv_to_world(u, v)
+    matrix = presenter._window_cursor_matrix((u, v), "screen")
+    assert matrix is not None
+    assert matrix[:3, 0] == pytest.approx((1.0, 0.0, 0.0))
+    assert matrix[:3, 1] == pytest.approx(tangent)
+    assert matrix[:3, 2] == pytest.approx(normal)
+    assert matrix[:3, 3] == pytest.approx(hit + normal * 0.011)
+    assert matrix[:3, :3].T @ matrix[:3, :3] == pytest.approx(np.eye(3))
+
+
+def test_vertical_curve_fps_overlay_and_preview_segments_follow_rows() -> None:
+    presenter = OpenXrVulkanPresenter()
+
+    class FakeXr:
+        CompositionLayerFlags = SimpleNamespace(
+            BLEND_TEXTURE_SOURCE_ALPHA_BIT=1,
+            UNPREMULTIPLIED_ALPHA_BIT=2,
+        )
+        EyeVisibility = SimpleNamespace(BOTH="both")
+        CompositionLayerCylinderKHR = staticmethod(
+            lambda **kwargs: {"layer_type": "cylinder", **kwargs}
+        )
+        CompositionLayerQuad = staticmethod(
+            lambda **kwargs: {"layer_type": "quad", **kwargs}
+        )
+        SwapchainSubImage = staticmethod(lambda **kwargs: kwargs)
+        Rect2Di = staticmethod(lambda **kwargs: kwargs)
+        Offset2Di = staticmethod(lambda **kwargs: kwargs)
+        Extent2Di = staticmethod(lambda **kwargs: kwargs)
+        Posef = staticmethod(lambda **kwargs: kwargs)
+        Quaternionf = staticmethod(lambda **kwargs: kwargs)
+        Vector3f = staticmethod(lambda **kwargs: kwargs)
+        Extent2Df = staticmethod(lambda **kwargs: kwargs)
+
+    presenter.xr = FakeXr()
+    presenter.reference_space = "reference"
+    presenter._screen_curved = True
+    presenter._screen_curve_axis = "vertical"
+    presenter._screen_curve_half_angle = 0.72
+    presenter._screen_crop_width_percent = 0.0
+    presenter._screen_crop_height_percent = 0.0
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    local = np.eye(4, dtype=np.float64)
+    local[:3, 3] = (-0.2, -0.25, 0.0)
+    position, _rotation = presenter._screen_overlay_pose(local)
+    entry = {"swapchain": "fps-swapchain"}
+
+    layers = presenter._make_tool_quad_layer(
+        entry, 640, 96, position, (0.8, 0.16), (0.0, 0.0, 0.0, 1.0),
+        key="screen_fps",
+    )
+    assert isinstance(layers, list)
+    assert 4 <= len(layers) <= 8
+    assert all(layer["layer_type"] == "quad" for layer in layers)
+    rectangles = [item["sub_image"]["image_rect"] for item in layers]
+    assert rectangles[0]["offset"]["x"] == 0
+    assert rectangles[0]["offset"]["y"] == 0
+    assert rectangles[-1]["offset"]["y"] + rectangles[-1]["extent"]["height"] == 96
+    assert all(
+        item["offset"]["x"] == 0 and item["extent"]["width"] == 640
+        for item in rectangles
+    )
+    assert all(
+        left["offset"]["y"] + left["extent"]["height"] == right["offset"]["y"]
+        for left, right in zip(rectangles, rectangles[1:])
+    )
+    assert max(item["extent"]["height"] for item in rectangles) < 96
+    sizes = [
+        (item["size"]["width"], item["size"]["height"]) for item in layers
+    ]
+    assert all(size[0] == pytest.approx(0.8) for size in sizes)
+    assert sum(size[1] for size in sizes) == pytest.approx(0.16, abs=1e-3)
+    rotations = [item["pose"]["orientation"] for item in layers]
+    assert rotations[0] != rotations[-1]
+
+    handle_layers = presenter._make_tool_quad_layer(
+        entry, 640, 96, position, (0.8, 0.16), (0.0, 0.0, 0.0),
+        key=_SCREEN_HANDLE_KEY,
+    )
+    assert isinstance(handle_layers, list)
+    assert handle_layers
+    assert all(layer["layer_type"] == "quad" for layer in handle_layers)
+
+    segments = presenter._preview_curved_fps_segments(
+        position, (0.8, 0.16), (0.0, 0.0, 0.0), 640, 96
+    )
+    assert len(segments) == len(layers)
+    crops = [segment[3] for segment in segments]
+    assert crops[0] == pytest.approx((0.0, 0.0, 1.0, 0.25))
+    assert all(crop[0] == 0.0 and crop[2] == 1.0 for crop in crops)
+    assert all(
+        left[3][1] + left[3][3] == pytest.approx(right[3][1])
+        for left, right in zip(segments, segments[1:])
+    )
+    assert sum(segment[1][1] for segment in segments) == pytest.approx(
+        0.16, abs=1e-3
+    )
+    fallback = presenter._preview_curved_fps_segments(
+        position, (0.8, 0.16), (0.0, 0.0, 0.0), 96
+    )
+    assert [item[3] for item in fallback] == [item[3] for item in segments]
+
+
+def test_vertical_curve_cylinder_layer_rolls_pose_and_uses_height_radius() -> None:
+    presenter = OpenXrVulkanPresenter()
+
+    class FakeXr:
+        CompositionLayerFlags = SimpleNamespace(
+            BLEND_TEXTURE_SOURCE_ALPHA_BIT=1,
+            UNPREMULTIPLIED_ALPHA_BIT=2,
+        )
+        EyeVisibility = SimpleNamespace(BOTH="both", LEFT="left", RIGHT="right")
+        CompositionLayerCylinderKHR = staticmethod(
+            lambda **kwargs: {"layer_type": "cylinder", **kwargs}
+        )
+        SwapchainSubImage = staticmethod(lambda **kwargs: kwargs)
+        Rect2Di = staticmethod(lambda **kwargs: kwargs)
+        Offset2Di = staticmethod(lambda **kwargs: kwargs)
+        Extent2Di = staticmethod(lambda **kwargs: kwargs)
+        Posef = staticmethod(lambda **kwargs: kwargs)
+        Quaternionf = staticmethod(lambda **kwargs: kwargs)
+        Vector3f = staticmethod(lambda **kwargs: kwargs)
+
+    presenter.xr = FakeXr()
+    presenter.reference_space = "reference"
+    presenter._openxr_cylinder_supported = True
+    presenter._screen_curved = True
+    presenter._screen_curve_axis = "vertical"
+    presenter._screen_curve_half_angle = 0.72
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+
+    left = presenter._screen_fps_cylinder_layer(
+        {"swapchain": "left-screen"}, 240, 320, (0.0, 0.0, -2.0),
+        (2.4, 1.35), eye_index=0,
+    )
+    right = presenter._screen_fps_cylinder_layer(
+        {"swapchain": "right-screen"}, 240, 320, (0.0, 0.0, -2.0),
+        (2.4, 1.35), eye_index=1,
+    )
+    radius = 1.35 / (2.0 * 0.72)
+    assert left["layer_type"] == "cylinder"
+    assert left["eye_visibility"] == "left"
+    assert right["eye_visibility"] == "right"
+    assert left["radius"] == pytest.approx(radius)
+    assert right["radius"] == pytest.approx(radius)
+    assert left["central_angle"] == pytest.approx(min(1.35 / radius, 2.0 * 0.72))
+    assert left["aspect_ratio"] == pytest.approx(
+        radius * left["central_angle"] / 2.4
+    )
+    assert left["pose"]["position"]["x"] == pytest.approx(0.0)
+    assert left["pose"]["position"]["y"] == pytest.approx(0.0)
+    assert left["pose"]["position"]["z"] == pytest.approx(-2.0 + radius + 0.003)
+    orientation = left["pose"]["orientation"]
+    expected_orientation = presenter._overlay_pose_from_matrix(
+        euler_to_mat4(0.0, 0.0, 0.0) @ euler_to_mat4(0.0, 0.0, math.pi * 0.5)
+    )[1]
+    assert (
+        orientation["x"], orientation["y"], orientation["z"], orientation["w"],
+    ) == pytest.approx(expected_orientation)
+    rectangle = left["sub_image"]["image_rect"]
+    assert (
+        rectangle["offset"]["x"], rectangle["offset"]["y"],
+        rectangle["extent"]["width"], rectangle["extent"]["height"],
+    ) == (0, 0, 240, 320)
+    assert presenter._screen_fps_cylinder_layer(
+        {"swapchain": "exterior"}, 240, 320, (0.0, 0.0, -2.0),
+        (2.4, 1.35), eye_index=0, exterior=True,
+    ) is None
+
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (30.0, 0.0, 0.0))
+    rotated = presenter._screen_fps_cylinder_layer(
+        {"swapchain": "rotated"}, 240, 320, (0.0, 0.0, -2.0),
+        (2.4, 1.35), eye_index=0,
+    )
+    rotated_orientation = rotated["pose"]["orientation"]
+    expected_rotated = presenter._overlay_pose_from_matrix(
+        euler_to_mat4(math.radians(30.0), 0.0, 0.0)
+        @ euler_to_mat4(0.0, 0.0, math.pi * 0.5)
+    )[1]
+    assert (
+        rotated_orientation["x"], rotated_orientation["y"],
+        rotated_orientation["z"], rotated_orientation["w"],
+    ) == pytest.approx(expected_rotated)
+
+
+def test_screen_swapchain_rect_for_crop_maps_all_transpose_modes() -> None:
+    crop = (0.1, 0.1, 0.5, 0.3)
+    assert OpenXrVulkanPresenter._screen_swapchain_rect_for_crop(
+        (0.0, 0.0, 1.0, 1.0), 200, 100, 2
+    ) is None
+    assert OpenXrVulkanPresenter._screen_swapchain_rect_for_crop(
+        crop, 200, 100, 0
+    ) == (20, 10, 100, 30)
+    assert OpenXrVulkanPresenter._screen_swapchain_rect_for_crop(
+        crop, 200, 100, 1
+    ) == (20, 10, 60, 50)
+    assert OpenXrVulkanPresenter._screen_swapchain_rect_for_crop(
+        crop, 200, 100, 2
+    ) == (120, 10, 60, 50)
+    assert OpenXrVulkanPresenter._screen_swapchain_rect_for_crop(
+        crop, 200, 100, 3
+    ) == (20, 40, 60, 50)
+    assert OpenXrVulkanPresenter._screen_swapchain_rect_for_crop(
+        crop, 200, 100, 4
+    ) == (120, 40, 60, 50)
+
+
+def test_build_screen_quad_layers_vertical_maps_crop_into_transposed_swapchain() -> None:
+    presenter = OpenXrVulkanPresenter()
+
+    class FakeXr:
+        CompositionLayerFlags = SimpleNamespace(
+            BLEND_TEXTURE_SOURCE_ALPHA_BIT=1,
+            UNPREMULTIPLIED_ALPHA_BIT=2,
+        )
+        EyeVisibility = SimpleNamespace(BOTH="both", LEFT="left", RIGHT="right")
+        CompositionLayerCylinderKHR = staticmethod(
+            lambda **kwargs: {"layer_type": "cylinder", **kwargs}
+        )
+        SwapchainSubImage = staticmethod(lambda **kwargs: kwargs)
+        Rect2Di = staticmethod(lambda **kwargs: kwargs)
+        Offset2Di = staticmethod(lambda **kwargs: kwargs)
+        Extent2Di = staticmethod(lambda **kwargs: kwargs)
+        Posef = staticmethod(lambda **kwargs: kwargs)
+        Quaternionf = staticmethod(lambda **kwargs: kwargs)
+        Vector3f = staticmethod(lambda **kwargs: kwargs)
+
+    presenter.xr = FakeXr()
+    presenter.reference_space = "reference"
+    presenter._openxr_cylinder_supported = True
+    presenter._screen_curved = True
+    presenter._screen_curve_axis = "vertical"
+    presenter._screen_curve_half_angle = 0.72
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._screen_crop_enabled = True
+    presenter._screen_crop_edges = (10.0, 20.0, 0.0, 10.0)
+    presenter._screen_quad_edge_alpha = False
+    presenter._quad_swapchains = [
+        SimpleNamespace(handle=f"eye-{eye}", width=240, height=320)
+        for eye in (0, 1)
+    ]
+
+    layers, layer_types = presenter._build_screen_quad_layers()
+
+    assert layer_types == ["CylinderKHR", "CylinderKHR"]
+    for layer in layers:
+        assert layer["layer_type"] == "cylinder"
+        assert layer["radius"] == pytest.approx(0.9375)
+        assert layer["central_angle"] == pytest.approx(1.008)
+        assert layer["aspect_ratio"] == pytest.approx(0.945 / 2.16)
+        rectangle = layer["sub_image"]["image_rect"]
+        assert (
+            rectangle["offset"]["x"], rectangle["offset"]["y"],
+            rectangle["extent"]["width"], rectangle["extent"]["height"],
+        ) == (24, 32, 168, 288)
+
+
+def test_vertical_curve_quad_glow_falls_back_to_projection_layer(monkeypatch) -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter.vulkan = object()
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._screen_curved = True
+    presenter._screen_curve_axis = "vertical"
+    presenter._screen_curve_half_angle = 0.72
+    presenter._quad_glow_active = True
+    monkeypatch.setenv("D2S_OPENXR_QUAD_GLOW", "1")
+
+    layers = presenter._render_screen_quad_glow(None, [object(), object()], 320, 240)
+
+    assert layers == []
+    assert presenter._quad_glow_active is False
+
+
+def test_screen_quad_reprojection_vertical_transposes_extent_and_draws(monkeypatch) -> None:
+    calls = []
+
+    class FakeXr:
+        CompositionLayerFlags = xr.CompositionLayerFlags
+        INFINITE_DURATION = 1
+        acquire_swapchain_image = staticmethod(lambda _handle: 0)
+        wait_swapchain_image = staticmethod(lambda _handle, _wait_info: None)
+        release_swapchain_image = staticmethod(lambda _handle: None)
+        SwapchainImageWaitInfo = staticmethod(lambda *, timeout: timeout)
+
+    class FakeProjectionPass:
+        target_format = 43
+
+        @staticmethod
+        def set_sampling_config(**kwargs):
+            calls.append(("sampling", kwargs))
+
+        @staticmethod
+        def supports_stereo_quality_image(mode, *, target_format):
+            return (
+                mode in {"downsample_lanczos_rcas", "native_mip"}
+                and target_format == 43
+            )
+
+        @staticmethod
+        def try_submit_stereo_quality_image(draws, **kwargs):
+            calls.append((draws, kwargs))
+            return 41
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.xr = FakeXr
+    presenter.session = object()
+    presenter.reference_space = object()
+    presenter._filament_screen = ((0.0, 1.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._openxr_cylinder_supported = True
+    presenter._screen_curved = True
+    presenter._screen_curve_axis = "vertical"
+    presenter._screen_curve_half_angle = 0.72
+    presenter._active_screen_sampling_plan = build_projection_screen_sampling_plan(
+        3840, 2160, 1216, 684, vertical=True
+    )
+    presenter._vulkan_projection_screen_pass = FakeProjectionPass()
+    presenter.swapchain_format = 43
+    presenter.vulkan = SimpleNamespace(
+        copy_image=lambda *_args, **_kwargs: pytest.fail(
+            "vertical Quad must use the transpose copy pass, not a direct copy"
+        ),
+    )
+
+    def ensure_quad(width, height, **kwargs):
+        calls.append(("ensure", width, height, kwargs))
+        context = SimpleNamespace()
+        presenter._quad_swapchains.extend([
+            _EyeSwapchain(
+                "left-quad", [], width, height,
+                [SimpleNamespace(image="left-target", context=context)],
+                array_size=1,
+            ),
+            _EyeSwapchain(
+                "right-quad", [], width, height,
+                [SimpleNamespace(image="right-target", context=context)],
+                array_size=1,
+            ),
+        ])
+
+    presenter._ensure_quad_swapchains = ensure_quad
+    presenter._screen_fps_cylinder_layer = (
+        lambda *_args, eye_index=None, **_kwargs: SimpleNamespace(
+            eye_visibility=("left", "right")[int(eye_index or 0)]
+        )
+    )
+    frame = VulkanStereoOutputFrame(
+        frame_id=44,
+        timestamp=0.0,
+        left_eye=SimpleNamespace(image="left-source", width=3840, height=2160),
+        right_eye=SimpleNamespace(image="right-source", width=3840, height=2160),
+        metadata={
+            "_vulkan_source_prepare_for_sampling": lambda _frame, eye: (
+                "left-ready", "right-ready",
+            )[eye],
+            "_vulkan_source_consumer_release": lambda *_args, **_kwargs: None,
+        },
+    )
+
+    presenter._render_screen_quad_reprojection(frame)
+
+    assert calls[0] == ("ensure", 704, 1252, {"format_hint": 43})
+    submits = [item for item in calls[1:] if isinstance(item[0], list)]
+    assert len(submits) == 1
+    draws, kwargs = submits[0]
+    assert len(draws) == 2
+    for draw in draws:
+        assert draw["target_rect"] == (0, 0, 704, 1252)
+        assert draw["transpose_mode"] == 2
+        assert draw["image_size"] == (1252.0, 704.0)
+    assert kwargs["mode"] == "downsample_lanczos_rcas"
+    assert kwargs["quality_width"] == 1252
+    assert kwargs["quality_height"] == 704
+    assert kwargs["allow_direct_quad"] is False
+    assert presenter._screen_quad_texture_extent == (1252, 704)
+    assert "axis=vertical" in presenter._last_screen_quad_reprojection_status
+    assert "extent=704x1252" in presenter._last_screen_quad_reprojection_status
+
+
+def test_screen_quad_reprojection_vertical_native_mip_clears_preview_source(
+    monkeypatch,
+) -> None:
+    calls = []
+
+    class FakeXr:
+        INFINITE_DURATION = 1
+        acquire_swapchain_image = staticmethod(lambda _handle: 0)
+        wait_swapchain_image = staticmethod(lambda _handle, _wait_info: None)
+        release_swapchain_image = staticmethod(lambda _handle: None)
+        SwapchainImageWaitInfo = staticmethod(lambda *, timeout: timeout)
+
+    class FakeProjectionPass:
+        target_format = 43
+
+        @staticmethod
+        def set_sampling_config(**kwargs):
+            calls.append(("sampling", kwargs))
+
+        @staticmethod
+        def supports_stereo_quality_image(mode, *, target_format):
+            return mode == "native_mip" and target_format == 43
+
+        @staticmethod
+        def try_submit_stereo_quality_image(draws, **kwargs):
+            calls.append((draws, kwargs))
+            return 52
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.xr = FakeXr
+    presenter.session = object()
+    presenter.reference_space = object()
+    presenter.vulkan = object()
+    presenter._filament_screen = ((0.0, 1.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._openxr_cylinder_supported = True
+    presenter._screen_curved = True
+    presenter._screen_curve_axis = "vertical"
+    presenter._screen_curve_half_angle = 0.72
+    presenter._active_screen_sampling_plan = build_projection_screen_sampling_plan(
+        1920, 1080, 1080, 1080, vertical=True
+    )
+    presenter._vulkan_projection_screen_pass = FakeProjectionPass()
+    presenter.swapchain_format = 43
+    presenter._screen_quad_preview_source = SimpleNamespace(image="stale")
+    presenter._screen_quad_preview_source_timeline = 13
+    presenter._ensure_quad_swapchains = (
+        lambda width, height, **kwargs: calls.append(
+            ("ensure", width, height, kwargs)
+        ) or presenter._quad_swapchains.extend([
+            _EyeSwapchain(
+                "left-quad", [], width, height,
+                [SimpleNamespace(image="left-target")], array_size=1,
+            ),
+            _EyeSwapchain(
+                "right-quad", [], width, height,
+                [SimpleNamespace(image="right-target")], array_size=1,
+            ),
+        ])
+    )
+    presenter._screen_fps_cylinder_layer = (
+        lambda *_args, eye_index=None, **_kwargs: SimpleNamespace(
+            eye_visibility=("left", "right")[int(eye_index or 0)]
+        )
+    )
+    frame = VulkanStereoOutputFrame(
+        frame_id=45,
+        timestamp=0.0,
+        left_eye=SimpleNamespace(image="left-source", width=1920, height=1080),
+        right_eye=SimpleNamespace(image="right-source", width=1920, height=1080),
+        metadata={
+            "_vulkan_source_prepare_for_sampling": lambda _frame, eye: (
+                "left-ready", "right-ready",
+            )[eye],
+            "_vulkan_source_consumer_release": lambda *_args, **_kwargs: None,
+        },
+    )
+
+    presenter._render_screen_quad_reprojection(frame)
+
+    assert calls[0] == ("ensure", 1080, 1920, {"format_hint": 43})
+    submits = [item for item in calls[1:] if isinstance(item[0], list)]
+    assert len(submits) == 1
+    draws, kwargs = submits[0]
+    assert [draw["target_rect"] for draw in draws] == [
+        (0, 0, 1080, 1920), (0, 0, 1080, 1920),
+    ]
+    assert [draw["transpose_mode"] for draw in draws] == [2, 2]
+    assert [draw["image_size"] for draw in draws] == [
+        (1920.0, 1080.0), (1920.0, 1080.0),
+    ]
+    assert kwargs["mode"] == "native_mip"
+    assert kwargs["quality_width"] == 1920
+    assert kwargs["quality_height"] == 1080
+    assert kwargs["allow_direct_quad"] is False
+    assert presenter._screen_quad_texture_extent == (1920, 1080)
+    assert presenter._screen_quad_preview_source is None
+    assert presenter._screen_quad_preview_source_timeline == 0
+
+
+def test_vertical_curve_quad_reprojection_disabled_without_cylinder_support() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter.vulkan = object()
+    presenter.xr = object()
+    presenter.session = object()
+    presenter._screen_curved = True
+    presenter._screen_curve_axis = "vertical"
+    presenter._screen_curve_half_angle = 0.72
+    presenter._vulkan_projection_screen_pass = SimpleNamespace(
+        target_format=43,
+        supports_stereo_quality_image=lambda mode, *, target_format: (
+            mode == "native_mip" and target_format == 43
+        ),
+    )
+    frame = VulkanStereoOutputFrame(
+        frame_id=1,
+        timestamp=0.0,
+        left_eye=SimpleNamespace(width=1920, height=1080, image=object()),
+        right_eye=SimpleNamespace(width=1920, height=1080, image=object()),
+        metadata={"_vulkan_source_prepare_for_sampling": lambda *_args: None},
+    )
+
+    presenter._openxr_cylinder_supported = False
+    assert presenter._screen_quad_vertical_geometry_supported() is False
+    assert presenter._can_use_screen_quad_reprojection(frame) is False
+
+    presenter._openxr_cylinder_supported = True
+    assert presenter._screen_quad_vertical_geometry_supported() is True
+    assert presenter._can_use_screen_quad_reprojection(frame) is True
+
+    presenter._vulkan_projection_screen_pass = None
+    assert presenter._screen_quad_vertical_geometry_supported() is False
+    assert presenter._can_use_screen_quad_reprojection(frame) is False
+
+    presenter._screen_curve_axis = "horizontal"
+    assert presenter._screen_quad_vertical_geometry_supported() is True
+
+
+def test_quad_copy_draw_packs_transpose_mode_and_media_size() -> None:
+    screen_pass = object.__new__(VulkanProjectionScreenPass)
+    screen_pass.copy_pipeline = object()
+    screen_pass.copy_pipeline_layout = object()
+    screen_pass.vk = SimpleNamespace(
+        ffi=SimpleNamespace(new=lambda _decl, data: bytes(data)),
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL="read",
+        VkWriteDescriptorSet=lambda **kwargs: kwargs,
+        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET=0,
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER=0,
+        VkDescriptorImageInfo=lambda **kwargs: kwargs,
+        vkUpdateDescriptorSets=lambda *_args: None,
+    )
+    screen_pass.context = SimpleNamespace(
+        device="device",
+        image_state=lambda _image: SimpleNamespace(layout="read"),
+    )
+    screen_pass.sampler = "sampler"
+    screen_pass.descriptor_sets = ["descriptor"]
+    screen_pass.quality_descriptor_sets = ["descriptor"]
+    screen_pass._target_view_and_framebuffer = lambda _target, _layer: ("view", "framebuffer")
+    screen_pass._normalize_target_rect = lambda _target, rect: rect
+    source = SimpleNamespace(image="source", require_view=lambda: "source-view")
+    target = SimpleNamespace(image="target", width=704, height=1252)
+
+    draw = screen_pass._prepare_copy_draw(
+        source, target, 0,
+        target_rect=(0, 0, 704, 1252),
+        edge_pixels=-1.5,
+        edge_crop=(0.1, 0.2, 0.9, 0.7),
+        transpose_mode=2,
+        image_size=(1252.0, 704.0),
+    )
+
+    assert draw["transpose_mode"] == 2
+    assert draw["payload_size"] == 32
+    values = np.frombuffer(draw["payload"], dtype="<f4")
+    assert values.tolist() == pytest.approx(
+        (1252.0, 704.0, -1.5, 2.0, 0.1, 0.2, 0.9, 0.7)
+    )
+
+    default_draw = screen_pass._prepare_copy_draw(
+        source, target, 0, target_rect=(0, 0, 704, 1252),
+    )
+    default_values = np.frombuffer(default_draw["payload"], dtype="<f4")
+    assert default_values[:4].tolist() == pytest.approx((704.0, 1252.0, 0.0, 0.0))
+
+
+def test_quad_copy_and_quality_passes_forward_transpose_state() -> None:
+    calls = []
+
+    class FakeContext:
+        @staticmethod
+        def completed_timeline_value():
+            return 10
+
+        @staticmethod
+        def submit_on(queue, record, **kwargs):
+            record("command-buffer")
+            return 23
+
+    screen_pass = object.__new__(VulkanProjectionScreenPass)
+    screen_pass.context = FakeContext()
+    screen_pass.target_format = 43
+    screen_pass.copy_pipeline = object()
+    screen_pass.copy_pipeline_layout = object()
+    screen_pass._DESCRIPTOR_COUNT = 8
+    screen_pass.descriptor_timelines = [0] * 8
+    screen_pass.descriptor_sets = [object() for _ in range(8)]
+    screen_pass._prepare_copy_draw = (
+        lambda source, target, descriptor_index, **kwargs: calls.append(
+            (source.image, target.image, kwargs)
+        ) or {"source": source, "target": target}
+    )
+    screen_pass._record_copy_draw = lambda *_args: None
+    screen_pass._complete_draw = lambda *_args: None
+    target = SimpleNamespace(image="target", format=43, width=1080, height=1920)
+    draws = [
+        {
+            "source": SimpleNamespace(image="left-source"),
+            "target": target,
+            "eye_index": 0,
+            "frame_slot": 0,
+            "wait_semaphore": "left-ready",
+            "target_rect": (0, 0, 1080, 1920),
+            "edge_pixels": -1.5,
+            "edge_crop": (0.1, 0.2, 0.9, 0.7),
+            "transpose_mode": 2,
+            "image_size": (1920.0, 1080.0),
+        },
+        {
+            "source": SimpleNamespace(image="right-source"),
+            "target": target,
+            "eye_index": 1,
+            "frame_slot": 0,
+            "wait_semaphore": "right-ready",
+            "target_rect": (0, 0, 1080, 1920),
+            "edge_pixels": -1.5,
+            "edge_crop": (0.1, 0.2, 0.9, 0.7),
+            "transpose_mode": 2,
+            "image_size": (1920.0, 1080.0),
+        },
+    ]
+
+    timeline = screen_pass.try_submit_stereo_image_copy(draws, wait_for_timeline=7)
+
+    assert timeline == 23
+    assert calls == [
+        (
+            "left-source", target.image, {
+                "descriptor_sets": screen_pass.descriptor_sets,
+                "target_rect": (0, 0, 1080, 1920),
+                "edge_pixels": -1.5,
+                "edge_crop": (0.1, 0.2, 0.9, 0.7),
+                "transpose_mode": 2,
+                "image_size": (1920.0, 1080.0),
+            },
+        ),
+        (
+            "right-source", target.image, {
+                "descriptor_sets": screen_pass.descriptor_sets,
+                "target_rect": (0, 0, 1080, 1920),
+                "edge_pixels": -1.5,
+                "edge_crop": (0.1, 0.2, 0.9, 0.7),
+                "transpose_mode": 2,
+                "image_size": (1920.0, 1080.0),
+            },
+        ),
+    ]
+
+    quality_calls = []
+    quality_pass = object.__new__(VulkanProjectionScreenPass)
+    quality_pass.try_submit_stereo_quality_mip = (
+        lambda quality_draws, **kwargs: quality_calls.append(
+            (quality_draws, kwargs)
+        ) or 31
+    )
+    routed = quality_pass.try_submit_stereo_quality_image(
+        draws,
+        mode="downsample_lanczos_rcas",
+        filter_scale=1.0,
+        upscale_scale=1.0,
+        quality_width=1080,
+        quality_height=1920,
+        allow_direct_quad=False,
+    )
+    assert routed == 31
+    assert quality_calls[0][0] is draws
+    assert quality_calls[0][1]["allow_direct_quad"] is False
+
+    source = inspect.getsource(VulkanProjectionScreenPass.try_submit_stereo_quality_mip)
+    assert 'int(item.get("transpose_mode", 0)) == 0' in source
+    assert 'transpose_mode=int(item.get("transpose_mode", 0))' in source
+    assert 'image_size=item.get("image_size")' in source

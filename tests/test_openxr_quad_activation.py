@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -162,19 +163,17 @@ def test_projection_skip_ignores_tracked_grip_without_visible_overlay() -> None:
     assert presenter._can_skip_projection_layer_for_quad() is False
 
 
-@pytest.mark.parametrize(
-    ("mode", "quad_allowed"), [("off", True), ("surround", True), ("glow", False), ("veil", False)]
-)
-def test_world_glow_routes_screen_by_occlusion(mode, quad_allowed) -> None:
-    class ProjectionSelected(Exception):
-        pass
-
-    def acquire_projection(_handle):
-        raise ProjectionSelected
-
+@pytest.mark.parametrize("mode", ["off", "surround", "glow", "veil"])
+def test_world_glow_routes_screen_by_occlusion(mode) -> None:
+    """Glow/Veil keep the screen in its Quad/Cylinder layer while the effect
+    renders separately in the eye Projection layer behind the screen."""
     presenter = OpenXrVulkanPresenter()
     presenter.swapchains = [SimpleNamespace(handle=object()), SimpleNamespace(handle=object())]
-    presenter.xr = SimpleNamespace(acquire_swapchain_image=acquire_projection)
+    presenter.xr = SimpleNamespace(
+        acquire_swapchain_image=lambda _handle: pytest.fail(
+            "Quad screen path must not acquire a projection image"
+        )
+    )
     presenter._screen_quad_reprojection_requested = True
     presenter._last_screen_quad_layers = [object(), object()]
     presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
@@ -183,14 +182,25 @@ def test_world_glow_routes_screen_by_occlusion(mode, quad_allowed) -> None:
     metrics = {}
     presenter._on_breakdown_inc = lambda name, count: metrics.__setitem__(name, count)
 
-    if quad_allowed:
-        assert presenter._render_projection_layer([object(), object()], None) is None
-        assert not presenter._projection_busy.is_set()
-        assert metrics["openxr_reused_screen_frame"] == 1
-    else:
-        with pytest.raises(ProjectionSelected):
-            presenter._render_projection_layer([object(), object()], None)
-        assert not presenter._screen_quad_reprojection_active
+    assert presenter._render_projection_layer([object(), object()], None) is None
+    assert not presenter._projection_busy.is_set()
+    assert metrics["openxr_reused_screen_frame"] == 1
+    source = inspect.getsource(OpenXrVulkanPresenter._render_projection_layer)
+    assert "glow_requires_projection" not in source
+    assert "and (not controller_depth_overlay or passthrough_quad_screen)" in source
+
+
+@pytest.mark.parametrize("mode", ["glow", "veil"])
+def test_glow_and_veil_keep_projection_layer_with_quad_screen(mode) -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._screen_quad_reprojection_requested = True
+    presenter._screen_quad_reprojection_active = True
+    presenter._last_screen_quad_layers = ["screen"]
+    presenter._filament_controller_overlay_empty = True
+    presenter._filament_glow_mode = mode
+    presenter._quad_glow_active = False
+
+    assert presenter._can_skip_projection_layer_for_quad() is False
 
 
 def test_authored_dark_room_skips_empty_filament_background_during_projection() -> None:

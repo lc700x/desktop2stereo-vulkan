@@ -243,6 +243,11 @@ _PANEL_LAYOUT_STATE_KEY = "__panel_layout__"
 _OPENXR_SETTINGS_SAVE_DEBOUNCE_SECONDS = 0.25
 _OPENXR_MEDIA_STATE_POLL_INTERVAL_SECONDS = 0.1
 _OPENXR_MEDIA_VOLUME_UPDATE_INTERVAL_SECONDS = 0.1
+# Rapid screen-orientation toggles rebuild large Quad swapchains. Retire old
+# extents briefly so toggling back reuses them instead of destroying images
+# that the XR compositor may still be reading (VDXR VkErrorDeviceLost).
+_QUAD_SWAPCHAIN_CACHE_SECONDS = 5.0
+_QUAD_SWAPCHAIN_CACHE_MAX_ENTRIES = 2
 
 
 def _coalesce_desktop_settings_actions(
@@ -977,6 +982,11 @@ class OpenXrVulkanPresenter(
 
     _VULKAN_EXTENSION = "XR_KHR_vulkan_enable2"
     _DEFAULT_SCREEN_CURVE_HALF_ANGLE = 0.72
+    _SCREEN_CURVE_AXIS_HORIZONTAL = "horizontal"
+    _SCREEN_CURVE_AXIS_VERTICAL = "vertical"
+    # Copy shader mode: target (u, v) samples media (v, 1 - u) so the
+    # transpose matches the rolled vertical CylinderKHR pose and image origin.
+    _SCREEN_VERTICAL_TRANSPOSE_MODE = 2
 
     def __init__(
         self,
@@ -1270,6 +1280,13 @@ class OpenXrVulkanPresenter(
             )
         self._quad_swapchains: list[_EyeSwapchain] = []
         self._glow_quad_swapchains: list[_EyeSwapchain] = []
+        self._quad_swapchain_retired: dict[
+            tuple[int, int], tuple[int, float, list[_EyeSwapchain]]
+        ] = {}
+        self._glow_quad_swapchain_retired: dict[
+            tuple[int, int], tuple[int, float, list[_EyeSwapchain]]
+        ] = {}
+        self._openxr_layer_limit: int | None = None
         self._quad_swapchain_format: int | None = None
         self._glow_quad_swapchain_format: int | None = None
         self._tool_quad_swapchain_format: int | None = None
@@ -1496,6 +1513,7 @@ class OpenXrVulkanPresenter(
         self._screen_crop_hysteresis_candidate: tuple[float, float] | None = None
         self._screen_crop_hysteresis_hits = 0
         self._screen_curved = False
+        self._screen_curve_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
         self._screen_curve_half_angle = 0.0
         self._screen_curve_custom = False
         self._screen_curve_custom_enabled = False
@@ -1628,6 +1646,7 @@ class OpenXrVulkanPresenter(
         self._last_screen_quad_geometry: tuple[Any, ...] | None = None
         self._last_screen_layer_mode: tuple[tuple[str, ...], int, int] | None = None
         self._xr_invalid_rect_recovery_logged = False
+        self._xr_layer_limit_recovery_logged = False
         # One-shot first-frame visual diagnostics. The readback is deliberately
         # delayed until the normal render has completed, so it observes the
         # production Vulkan image and the final OpenXR projection target.
@@ -3046,8 +3065,15 @@ class OpenXrVulkanPresenter(
                     )
         finally:
             render_end = time.perf_counter()
+            self._prune_retired_quad_swapchains()
             if not bool(getattr(self.vulkan, "device_lost", False)):
                 end_started = time.perf_counter()
+                if self._openxr_layer_limit is not None:
+                    layer_pointers = self._trim_composition_layers(
+                        layer_pointers,
+                        primary_layer_pointers,
+                        self._openxr_layer_limit,
+                    )
                 self._end_openxr_frame(
                     frame_state.predicted_display_time,
                     layer_pointers,
@@ -3135,6 +3161,67 @@ class OpenXrVulkanPresenter(
             print(f"[OpenXRViewer] Display/audio time conversion unavailable: {exc}", flush=True)
             return time.perf_counter()
 
+    @staticmethod
+    def _trim_composition_layers(
+        layer_pointers: list[Any],
+        primary_layer_pointers: list[Any] | None,
+        limit: int | None,
+    ) -> list[Any]:
+        """Keep primary layers and as many optional layers as the runtime allows."""
+        if limit is None or limit <= 0 or len(layer_pointers) <= limit:
+            return layer_pointers
+        primary = list(primary_layer_pointers or [])
+        if len(primary) >= limit:
+            return primary[:limit]
+        primary_ids = {id(item) for item in primary}
+        optional = [item for item in layer_pointers if id(item) not in primary_ids]
+        return primary + optional[: limit - len(primary)]
+
+    def _recover_layer_limit_exceeded(
+        self,
+        display_time: Any,
+        layer_pointers: list[Any],
+        fallback_layer_pointers: list[Any] | None,
+    ) -> None:
+        """Drop optional layers when the XR runtime rejects the layer count."""
+        primary = list(fallback_layer_pointers or [])
+        attempts: list[list[Any]] = []
+        if len(layer_pointers) > 1:
+            attempts.append(
+                self._trim_composition_layers(layer_pointers, primary, len(layer_pointers) - 1)
+            )
+        if primary and (not attempts or primary != attempts[-1]):
+            attempts.append(primary)
+        if not attempts:
+            raise RuntimeError("layer limit exceeded")
+        last_exc: Exception | None = None
+        for candidate in attempts:
+            recovery_info = self.xr.FrameEndInfo(
+                display_time=display_time,
+                environment_blend_mode=self._environment_blend_mode,
+                layer_count=len(candidate),
+                layers=candidate or None,
+            )
+            try:
+                with getattr(self.vulkan, "_lock", nullcontext()):
+                    self.xr.end_frame(self.session, recovery_info)
+            except Exception as exc:
+                if type(exc).__name__ != "LayerLimitExceededError":
+                    raise
+                last_exc = exc
+                continue
+            self._openxr_layer_limit = len(candidate)
+            if not self._xr_layer_limit_recovery_logged:
+                self._xr_layer_limit_recovery_logged = True
+                print(
+                    f"[OpenXRViewer] OpenXR layer limit exceeded "
+                    f"({len(layer_pointers)} layers); capping at {len(candidate)} layers",
+                    flush=True,
+                )
+            return
+        assert last_exc is not None
+        raise last_exc
+
     def _end_openxr_frame(
         self,
         display_time: Any,
@@ -3158,6 +3245,11 @@ class OpenXrVulkanPresenter(
             # valid if submitted without optional composition layers; this
             # keeps one bad layer from killing the presenter thread.
             error_name = type(exc).__name__
+            if error_name == "LayerLimitExceededError":
+                self._recover_layer_limit_exceeded(
+                    display_time, layer_pointers, fallback_layer_pointers
+                )
+                return
             if error_name != "SwapchainRectInvalidError":
                 raise
             if not self._xr_invalid_rect_recovery_logged:
@@ -4718,6 +4810,88 @@ class OpenXrVulkanPresenter(
         left, top, right, bottom = self._screen_crop_sides()
         return left / 100.0, top / 100.0, (100.0 - left - right) / 100.0, (100.0 - top - bottom) / 100.0
 
+    @staticmethod
+    def _normalize_curve_axis(value: Any) -> str:
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"vertical", "v", "y", "portrait"}:
+                return OpenXrVulkanPresenter._SCREEN_CURVE_AXIS_VERTICAL
+        return OpenXrVulkanPresenter._SCREEN_CURVE_AXIS_HORIZONTAL
+
+    def _screen_curve_is_vertical(self) -> bool:
+        return bool(
+            self._screen_curved
+            and self._screen_curve_axis == self._SCREEN_CURVE_AXIS_VERTICAL
+        )
+
+    def _screen_quad_transpose_mode(self) -> int:
+        if self._screen_curve_is_vertical():
+            return int(self._SCREEN_VERTICAL_TRANSPOSE_MODE)
+        return 0
+
+    def _screen_quad_swapchain_extent(self, width: int, height: int) -> tuple[int, int]:
+        if self._screen_curve_is_vertical():
+            return int(height), int(width)
+        return int(width), int(height)
+
+    @staticmethod
+    def _screen_swapchain_rect_for_crop(
+        crop: tuple[float, float, float, float],
+        swapchain_width: int,
+        swapchain_height: int,
+        transpose_mode: int,
+    ) -> tuple[int, int, int, int] | None:
+        """Map a media UV crop into the (possibly transposed) layer image."""
+        if tuple(crop) == (0.0, 0.0, 1.0, 1.0):
+            return None
+        u0 = float(crop[0])
+        v0 = float(crop[1])
+        u1 = u0 + float(crop[2])
+        v1 = v0 + float(crop[3])
+        if transpose_mode == 0:
+            tx0, tx1, ty0, ty1 = u0, u1, v0, v1
+        elif transpose_mode == 1:
+            tx0, tx1, ty0, ty1 = v0, v1, u0, u1
+        elif transpose_mode == 2:
+            tx0, tx1, ty0, ty1 = 1.0 - v1, 1.0 - v0, u0, u1
+        elif transpose_mode == 3:
+            tx0, tx1, ty0, ty1 = v0, v1, 1.0 - u1, 1.0 - u0
+        else:
+            tx0, tx1, ty0, ty1 = 1.0 - v1, 1.0 - v0, 1.0 - u1, 1.0 - u0
+        x0 = min(swapchain_width - 1, round(tx0 * swapchain_width))
+        y0 = min(swapchain_height - 1, round(ty0 * swapchain_height))
+        x1 = min(swapchain_width, round(tx1 * swapchain_width))
+        y1 = min(swapchain_height, round(ty1 * swapchain_height))
+        return (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+
+    def _screen_quad_vertical_geometry_supported(self) -> bool:
+        """Vertical curvature needs CylinderKHR and the transpose copy pass."""
+        if not self._screen_curve_is_vertical():
+            return True
+        if not self._openxr_cylinder_supported:
+            return False
+        projection_pass = self._vulkan_projection_screen_pass
+        if projection_pass is None:
+            return False
+        supports = getattr(projection_pass, "supports_stereo_quality_image", None)
+        if not callable(supports):
+            return False
+        try:
+            return bool(
+                supports(
+                    "native_mip",
+                    target_format=int(
+                        getattr(
+                            projection_pass,
+                            "target_format",
+                            self.swapchain_format,
+                        )
+                    ),
+                )
+            )
+        except Exception:
+            return False
+
     def _uncropped_curve_half_angle(self) -> float:
         if not self._screen_curved:
             return 0.0
@@ -4742,11 +4916,26 @@ class OpenXrVulkanPresenter(
             basis = euler_to_mat4(*(math.radians(value) for value in rotation))[:3, :3]
             half_angle = self._uncropped_curve_half_angle()
             if half_angle:
-                mid = 2.0 * half_angle * dx
-                radius = width / (2.0 * half_angle)
-                offset = (radius * math.sin(mid), dy * height, radius * (1.0 - math.cos(mid)))
+                if self._screen_curve_is_vertical():
+                    mid = 2.0 * half_angle * dy
+                    radius = height / (2.0 * half_angle)
+                    offset = (
+                        dx * width,
+                        radius * math.sin(mid),
+                        radius * (1.0 - math.cos(mid)),
+                    )
+                    local_rotation = euler_to_mat4(0.0, mid, 0.0)
+                else:
+                    mid = 2.0 * half_angle * dx
+                    radius = width / (2.0 * half_angle)
+                    offset = (
+                        radius * math.sin(mid),
+                        dy * height,
+                        radius * (1.0 - math.cos(mid)),
+                    )
+                    local_rotation = euler_to_mat4(-mid, 0.0, 0.0)
                 if abs(mid) > 1e-9:
-                    rotated = basis @ euler_to_mat4(-mid, 0.0, 0.0)[:3, :3]
+                    rotated = basis @ local_rotation[:3, :3]
                     pitch = math.asin(float(np.clip(-rotated[1, 2], -1.0, 1.0)))
                     if abs(math.cos(pitch)) < 1e-5:
                         yaw = math.atan2(-rotated[2, 0], rotated[0, 0])
@@ -4764,7 +4953,9 @@ class OpenXrVulkanPresenter(
         half_angle = self._uncropped_curve_half_angle()
         if self._room_screen_anchor() is not None:
             return half_angle
-        return half_angle * self._screen_crop_uv()[2]
+        crop = self._screen_crop_uv()
+        scale = crop[3] if self._screen_curve_is_vertical() else crop[2]
+        return half_angle * scale
 
     def _screen_ray_hit(self, matrix, ray_origin=None, ray_direction=None, *, full_source=False, unbounded=False):
         screen = (
@@ -4795,11 +4986,41 @@ class OpenXrVulkanPresenter(
             half_height = float(height) / 2.0
             half_angle = (self._uncropped_curve_half_angle() if full_source
                           else self._effective_screen_curve_half_angle())
-            radius = half_width / max(half_angle, 1e-8)
             local_origin = pose[:3, :3].T @ (origin - pose[:3, 3])
             local_direction = pose[:3, :3].T @ direction
             ox, oy, oz = (float(value) for value in local_origin)
-            dx, _dy, dz = (float(value) for value in local_direction)
+            dx, dy, dz = (float(value) for value in local_direction)
+            if self._screen_curve_is_vertical():
+                radius = half_height / max(half_angle, 1e-8)
+                qa = dy * dy + dz * dz
+                qb = 2.0 * (oy * dy + (oz - radius) * dz)
+                qc = oy * oy + (oz - radius) * (oz - radius) - radius * radius
+                if abs(qa) < 1e-10:
+                    return None
+                discriminant = qb * qb - 4.0 * qa * qc
+                if discriminant < 0.0:
+                    return None
+                root = math.sqrt(max(0.0, discriminant))
+                roots = sorted(
+                    ((-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa))
+                )
+                for distance in roots:
+                    if distance <= 0.01:
+                        continue
+                    local_hit = local_origin + local_direction * distance
+                    if not unbounded and abs(float(local_hit[0])) > half_width + 1e-6:
+                        continue
+                    angle = math.atan2(
+                        float(local_hit[1]), radius - float(local_hit[2])
+                    )
+                    if abs(angle) > (math.pi * 0.99 if unbounded else half_angle + 1e-6):
+                        continue
+                    return (
+                        float((float(local_hit[0]) + half_width) / (2.0 * half_width)),
+                        float((angle + half_angle) / (2.0 * half_angle)),
+                    )
+                return None
+            radius = half_width / max(half_angle, 1e-8)
             qa = dx * dx + dz * dz
             qb = 2.0 * (ox * dx + (oz - radius) * dz)
             qc = ox * ox + (oz - radius) * (oz - radius) - radius * radius
@@ -4858,16 +5079,28 @@ class OpenXrVulkanPresenter(
         pose[:3, 3] = np.asarray(position, dtype=np.float64)
         if self._screen_curved:
             half_angle = self._effective_screen_curve_half_angle()
-            radius = float(width) / 2.0 / max(half_angle, 1e-8)
-            angle = -half_angle + 2.0 * half_angle * float(u)
-            local = np.asarray(
-                (
-                    radius * math.sin(angle),
-                    (float(v) - 0.5) * float(height),
-                    radius * (1.0 - math.cos(angle)),
-                ),
-                dtype=np.float64,
-            )
+            if self._screen_curve_is_vertical():
+                radius = float(height) / 2.0 / max(half_angle, 1e-8)
+                angle = -half_angle + 2.0 * half_angle * float(v)
+                local = np.asarray(
+                    (
+                        (float(u) - 0.5) * float(width),
+                        radius * math.sin(angle),
+                        radius * (1.0 - math.cos(angle)),
+                    ),
+                    dtype=np.float64,
+                )
+            else:
+                radius = float(width) / 2.0 / max(half_angle, 1e-8)
+                angle = -half_angle + 2.0 * half_angle * float(u)
+                local = np.asarray(
+                    (
+                        radius * math.sin(angle),
+                        (float(v) - 0.5) * float(height),
+                        radius * (1.0 - math.cos(angle)),
+                    ),
+                    dtype=np.float64,
+                )
         else:
             local = np.asarray(
                 (
@@ -5363,8 +5596,20 @@ class OpenXrVulkanPresenter(
         if self._screen_curved:
             segments = 48
             half_angle = self._effective_screen_curve_half_angle()
-            radius = half_width / half_angle
             points = []
+            if self._screen_curve_is_vertical():
+                radius = half_height / max(half_angle, 1e-8)
+                for segment in range(segments + 1):
+                    angle = -half_angle + 2.0 * half_angle * segment / segments
+                    local_y = radius * math.sin(angle)
+                    local_z = radius * (1.0 - math.cos(angle))
+                    row_center = center + up * local_y + forward * local_z
+                    points.extend((
+                        row_center - right * half_width,
+                        row_center + right * half_width,
+                    ))
+                return np.asarray(points, dtype=np.float64)
+            radius = half_width / max(half_angle, 1e-8)
             for segment in range(segments + 1):
                 angle = -half_angle + 2.0 * half_angle * segment / segments
                 local_x = radius * math.sin(angle)
@@ -5513,7 +5758,8 @@ class OpenXrVulkanPresenter(
             sources,
             targets,
             render_size_label,
-            None if plan is None else plan.mode,
+            None if plan is None else (plan.mode, plan.quality_size),
+            self._screen_curve_is_vertical(),
         )
         if resolution_status == self._last_screen_resolution_status:
             if not self._pending_screen_resolution_log:
@@ -5570,7 +5816,8 @@ class OpenXrVulkanPresenter(
             f"source_per_screen_pixel_right={format_density(sources[1], footprints[1])} "
             f"screen_m={float(screen[1]):.3f}x{float(screen[2]):.3f} "
             f"distance_m={float(np.linalg.norm(np.asarray(screen[0], dtype=np.float64))):.3f} "
-            f"curved={bool(self._screen_curved)}",
+            f"curved={bool(self._screen_curved)} "
+            f"axis={'vertical' if self._screen_curve_is_vertical() else 'horizontal'}",
             flush=True,
         )
 
@@ -8053,6 +8300,7 @@ class OpenXrVulkanPresenter(
         self._screen_crop_hysteresis_hits = 0
         self._settings_menu_allow_curve = True
         self._screen_curved = False
+        self._screen_curve_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
         self._screen_curve_half_angle = 0.0
         self._screen_curve_custom = False
         self._screen_curve_custom_enabled = False
@@ -8135,6 +8383,7 @@ class OpenXrVulkanPresenter(
                 "screen:curve_half_angle", self._screen_initial_curve_half_angle
             ))
             self._screen_curve_half_angle = max(0.0, min(half_angle, math.pi / 2.0))
+            self._screen_curve_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
             self._screen_curve_custom = False
             self._screen_curve_custom_enabled = False
             self._screen_curve_custom_angle = 0.0
@@ -8734,6 +8983,12 @@ class OpenXrVulkanPresenter(
                 / max(float(np.linalg.norm(initial_position - head)), 1e-6)
             )
         self._settings_menu_values["screen:curve"] = bool(self._screen_curved)
+        self._settings_menu_values["screen:curve_axis"] = str(
+            self._screen_curve_axis
+        )
+        self._settings_menu_values["screen:curve_vertical"] = bool(
+            self._screen_curve_axis == self._SCREEN_CURVE_AXIS_VERTICAL
+        )
         self._settings_menu_values["screen:curve_custom"] = bool(
             self._screen_curve_custom
         )
@@ -9299,6 +9554,9 @@ class OpenXrVulkanPresenter(
             # event or a queued event from the previous tab is harmless.
             self._set_screen_edge_softening(value)
             return
+        if key == "screen:curve_vertical" and isinstance(value, bool):
+            self._set_screen_curve_vertical(value)
+            return
         if key == "screen:reset_to_front":
             self._recenter_filament_screen_to_head()
             return
@@ -9844,6 +10102,22 @@ class OpenXrVulkanPresenter(
             self._dispatch_controller_shortcut("persist_openxr_edge_softening", enabled=enabled)
             self._settings_menu.mark_dirty()
 
+    def _set_screen_curve_vertical(self, enabled: bool) -> None:
+        if not self._settings_menu_allow_curve or not self._screen_curved:
+            return
+        axis = (
+            self._SCREEN_CURVE_AXIS_VERTICAL
+            if enabled
+            else self._SCREEN_CURVE_AXIS_HORIZONTAL
+        )
+        changed = self._screen_curve_axis != axis
+        self._screen_curve_axis = axis
+        self._settings_menu_values["screen:curve_axis"] = axis
+        self._settings_menu_values["screen:curve_vertical"] = bool(enabled)
+        if changed:
+            self._persist_screen_state(force=True)
+            self._settings_menu.mark_dirty()
+
     def _apply_settings_menu_control(self, control, uv, *, persist: bool = False) -> None:
         key = control.key
         if self._environment_screen_position_locked() and (
@@ -10006,6 +10280,12 @@ class OpenXrVulkanPresenter(
             return
         if key == "glow:edge_softening":
             self._set_screen_edge_softening(not self._screen_edge_softening)
+            return
+        if key == "screen:curve_vertical":
+            self._set_screen_curve_vertical(
+                self._screen_curve_axis != self._SCREEN_CURVE_AXIS_VERTICAL
+            )
+            self._refresh_settings_menu_values()
             return
         if key in {"glow:surround", "glow:glow", "glow:veil", "glow:off"}:
             if not self._filament_glow_environment_enabled:
@@ -13427,52 +13707,16 @@ class OpenXrVulkanPresenter(
                 self._effective_screen_curve_half_angle(),
                 sampling_values[3],
             ), dtype=np.float32),
+            np.asarray((
+                1.0 if self._screen_curve_is_vertical() else 0.0,
+                0.0,
+                0.0,
+                0.0,
+            ), dtype=np.float32),
         )).astype("<f4", copy=False)
-        if values.size != 32 or not np.all(np.isfinite(values)):
+        if values.size != 36 or not np.all(np.isfinite(values)):
             raise ValueError("Vulkan Projection Composer screen transform is invalid")
         return values.tobytes()
-
-    def _veil_eye_alignment_push_constants(
-        self, push_constants: bytes, views: list[Any], eye_index: int
-    ) -> bytes:
-        """Offset each Veil endpoint by its eye position to align both ray images."""
-        if (
-            self._normalize_filament_glow_mode(self._filament_glow_mode) != "veil"
-            or len(views) < 2
-            or not 0 <= int(eye_index) < 2
-        ):
-            return push_constants
-        screen = self._effective_filament_screen()
-        if screen is None:
-            return push_constants
-
-        eye_positions = []
-        for view in views[:2]:
-            position = view.pose.position
-            eye_positions.append(
-                np.asarray(
-                    (position.x, position.y, position.z)
-                    if hasattr(position, "x")
-                    else position,
-                    dtype=np.float64,
-                )
-            )
-        eye_center = (eye_positions[0] + eye_positions[1]) * 0.5
-        rotation = euler_to_mat4(
-            *(math.radians(float(value)) for value in screen[3][:3])
-        )
-        screen_right = np.asarray(rotation[:3, 0], dtype=np.float64)
-        eye_offset = float(
-            np.dot(eye_positions[int(eye_index)] - eye_center, screen_right)
-        )
-        values = np.frombuffer(push_constants, dtype="<f4")
-        if values.size != 32 or not np.all(np.isfinite(values)):
-            raise ValueError("Vulkan Veil push constants are invalid")
-        aligned = values.copy()
-        # size_curve.w is consumed by the screen shader but unused by the Glow
-        # shader; carry the per-eye horizontal correction only in its copy.
-        aligned[31] = eye_offset
-        return aligned.astype("<f4", copy=False).tobytes()
 
     def _projection_screen_sampling_constants(
         self, source: Any, target: Any, *, use_lanczos: bool = False
@@ -14092,13 +14336,7 @@ class OpenXrVulkanPresenter(
                 )
             if glow_source is not None and glow_state is not None:
                 projection_draw["glow_source"] = glow_source
-                projection_draw["glow_push_constants"] = (
-                    self._veil_eye_alignment_push_constants(
-                        screen_push_constants, views, eye_index
-                    )
-                    if glow_state[0] == 2
-                    else screen_push_constants
-                )
+                projection_draw["glow_push_constants"] = screen_push_constants
                 projection_draw["glow_mode"] = glow_state[0]
                 projection_draw["glow_params"] = glow_state[1]
                 projection_draw["glow_curved"] = bool(self._screen_curved)
@@ -14725,6 +14963,12 @@ class OpenXrVulkanPresenter(
             valid_footprints = tuple(
                 item for item in footprints if item is not None and item[0] > 0.0 and item[1] > 0.0
             )
+            # Vertical curvature bends along height, and portrait sources are
+            # height-limited; quantize those plans from the vertical footprint.
+            vertical_axis = bool(
+                self._screen_curve_is_vertical()
+                or source_size[1] > source_size[0]
+            )
             if valid_footprints:
                 footprint_width = max(item[0] for item in valid_footprints)
                 footprint_height = max(item[1] for item in valid_footprints)
@@ -14734,6 +14978,7 @@ class OpenXrVulkanPresenter(
                     footprint_width,
                     footprint_height,
                     oversample=self._screen_oversample_factor(),
+                    vertical=vertical_axis,
                 )
             elif has_view_geometry:
                 # Looking away is not a new sampling target. Keep the last
@@ -14742,7 +14987,9 @@ class OpenXrVulkanPresenter(
                 if active is not None and (active.source_width, active.source_height) == source_size:
                     plan = active
                 else:
-                    plan = build_projection_screen_sampling_plan(*source_size, *source_size)
+                    plan = build_projection_screen_sampling_plan(
+                        *source_size, *source_size, vertical=vertical_axis
+                    )
             else:
                 # Compatibility fallback for callers without view geometry.
                 plan = build_screen_sampling_plan(
@@ -15347,6 +15594,9 @@ class OpenXrVulkanPresenter(
             "height": height,
             "rotation_deg": rotation,
             "curved": bool(value.get("curved", half_angle > 0.0)),
+            "curve_axis": OpenXrVulkanPresenter._normalize_curve_axis(
+                value.get("curve_axis", "horizontal")
+            ),
             "curve_custom": bool(value.get("curve_custom", False)),
             "curve_custom_enabled": bool(value.get(
                 "curve_custom_enabled", value.get("curve_custom", False)
@@ -15415,12 +15665,16 @@ class OpenXrVulkanPresenter(
             self._screen_curved = bool(
                 state.get("curved", self._screen_curve_half_angle > 1e-6)
             )
+            self._screen_curve_axis = self._normalize_curve_axis(
+                state.get("curve_axis", self._screen_curve_axis)
+            )
         else:
             self._screen_curve_half_angle = 0.0
             self._screen_curve_custom = False
             self._screen_curve_custom_enabled = False
             self._screen_curve_custom_angle = 0.0
             self._screen_curved = False
+            self._screen_curve_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
         self._settings_menu.screen_curve_custom = self._screen_curve_custom
         self._screen_crop_width_percent = self._clamp_screen_crop_percent(
             state.get("crop_width_percent", 0.0)
@@ -15450,6 +15704,7 @@ class OpenXrVulkanPresenter(
             float(height),
             *(float(item) for item in rotation),
             bool(self._screen_curved),
+            str(self._screen_curve_axis),
             bool(self._screen_curve_custom),
             bool(self._screen_curve_custom_enabled),
             float(self._screen_curve_custom_angle),
@@ -15470,6 +15725,7 @@ class OpenXrVulkanPresenter(
             "height": float(height),
             "rotation_deg": [float(item) for item in rotation],
             "curved": bool(self._screen_curved),
+            "curve_axis": str(self._screen_curve_axis),
             "curve_custom": bool(self._screen_curve_custom),
             "curve_custom_enabled": bool(self._screen_curve_custom_enabled),
             "curve_custom_angle_rad": float(self._screen_curve_custom_angle),
@@ -15818,16 +16074,36 @@ class OpenXrVulkanPresenter(
         if isinstance(screen, dict):
             profile_allows_curve = bool(screen.get("allow_curve", True))
             self._settings_menu_allow_curve = profile_allows_curve
-            profile_curved = bool(screen.get("curved", False))
-            try:
-                profile_half_angle = float(
-                    screen.get(
-                        "curve_half_angle_rad",
-                        0.72 if profile_curved else 0.0,
+            profile_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
+            raw_curve_axis = screen.get("curve_axis")
+            if isinstance(raw_curve_axis, str):
+                raw_curve_axis = raw_curve_axis.strip().lower()
+            if raw_curve_axis in {"vertical", "v", "y", "portrait"}:
+                profile_axis = self._SCREEN_CURVE_AXIS_VERTICAL
+                profile_curved = True
+            elif raw_curve_axis in {"horizontal", "h", "x", "landscape"}:
+                profile_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
+                profile_curved = True
+            elif raw_curve_axis in {"none", "off", "false", "flat"}:
+                profile_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
+                profile_curved = False
+            else:
+                profile_curved = bool(screen.get("curved", False))
+            force_flat_axis = isinstance(raw_curve_axis, str) and raw_curve_axis in {
+                "none", "off", "false", "flat",
+            }
+            if force_flat_axis:
+                profile_half_angle = 0.0
+            else:
+                try:
+                    profile_half_angle = float(
+                        screen.get(
+                            "curve_half_angle_rad",
+                            0.72 if profile_curved else 0.0,
+                        )
                     )
-                )
-            except (TypeError, ValueError):
-                profile_half_angle = 0.72 if profile_curved else 0.0
+                except (TypeError, ValueError):
+                    profile_half_angle = 0.72 if profile_curved else 0.0
             self._screen_curve_half_angle = max(
                 0.0,
                 min(profile_half_angle, math.pi / 2.0),
@@ -15841,6 +16117,11 @@ class OpenXrVulkanPresenter(
             )
             if not self._screen_curved:
                 self._screen_curve_half_angle = 0.0
+            self._screen_curve_axis = (
+                profile_axis
+                if profile_allows_curve
+                else self._SCREEN_CURVE_AXIS_HORIZONTAL
+            )
             self._screen_initial_curve_half_angle = self._screen_curve_half_angle
             screen_position = screen.get("position", [0.0, 1.2, -2.0])
             rotation = screen.get("rotation_deg", [0.0, 0.0, 0.0])
@@ -16527,9 +16808,10 @@ class OpenXrVulkanPresenter(
                     ),
                     dtype=np.float32,
                 ),
+                np.asarray((0.0, 0.0, 0.0, 0.0), dtype=np.float32),
             )
         ).astype("<f4", copy=False)
-        if values.size != 32 or not np.all(np.isfinite(values)):
+        if values.size != 36 or not np.all(np.isfinite(values)):
             raise ValueError("preview Quad transform is invalid")
         return values.tobytes()
 
@@ -16539,6 +16821,7 @@ class OpenXrVulkanPresenter(
         size: tuple[float, float],
         rotation: tuple[float, ...],
         texture_width: int,
+        texture_height: int | None = None,
     ) -> list[tuple[tuple[float, float, float], tuple[float, float], tuple[float, ...], tuple[float, float, float, float]]]:
         """Mirror the headset's tangent-segment FPS panel on a cylinder."""
         if not self._screen_curved or texture_width <= 0:
@@ -16546,16 +16829,83 @@ class OpenXrVulkanPresenter(
         screen = self._effective_filament_screen()
         if screen is None:
             return []
-        screen_position, screen_width, _screen_height, _screen_rotation = screen
+        screen_position, screen_width, screen_height, screen_rotation = screen
         half_angle = self._effective_screen_curve_half_angle()
         panel_width, panel_height = (float(value) for value in size)
         if (
             half_angle <= 1e-6
             or screen_width <= 0.0
+            or screen_height <= 0.0
             or panel_width <= 0.0
             or panel_height <= 0.0
         ):
             return []
+        if self._screen_curve_is_vertical():
+            rows = int(texture_height) if texture_height else int(texture_width)
+            if rows <= 0:
+                return []
+            radius = float(screen_height) / (2.0 * half_angle)
+            total_angle = min(panel_height / radius, 2.0 * half_angle)
+            if not math.isfinite(radius) or not math.isfinite(total_angle) or total_angle <= 1e-6:
+                return []
+            segment_count = max(4, min(8, int(math.ceil(total_angle / 0.08))))
+            screen_pose = euler_to_mat4(
+                *(math.radians(float(value)) for value in screen_rotation)
+            ).astype(np.float64)
+            screen_pose[:3, 3] = np.asarray(screen_position, dtype=np.float64)
+            local_position = screen_pose[:3, :3].T @ (
+                np.asarray(position, dtype=np.float64) - screen_pose[:3, 3]
+            )
+            theta_center = float(local_position[1]) / radius
+            theta_start = max(
+                -half_angle,
+                min(half_angle - total_angle, theta_center - total_angle / 2.0),
+            )
+            axis_right = np.asarray((1.0, 0.0, 0.0), dtype=np.float64)
+            up = np.asarray((0.0, 1.0, 0.0), dtype=np.float64)
+            forward = np.asarray((0.0, 0.0, 1.0), dtype=np.float64)
+            segments = []
+            for index in range(segment_count):
+                y0 = index * rows // segment_count
+                y1 = (index + 1) * rows // segment_count
+                if y1 <= y0:
+                    continue
+                theta_low = theta_start + total_angle * (1.0 - y1 / rows)
+                theta_high = theta_start + total_angle * (1.0 - y0 / rows)
+                delta = theta_high - theta_low
+                theta = (theta_low + theta_high) / 2.0
+                tangent = up * math.cos(theta) + forward * math.sin(theta)
+                normal = forward * math.cos(theta) - up * math.sin(theta)
+                sagitta = radius * (1.0 - math.cos(delta / 2.0))
+                local_midpoint = np.asarray(
+                    (
+                        float(local_position[0]),
+                        radius * math.sin(theta),
+                        radius * (1.0 - math.cos(theta)),
+                    ),
+                    dtype=np.float64,
+                ) + normal * (sagitta + 0.003)
+                pose_matrix = np.eye(4, dtype=np.float64)
+                pose_matrix[:3, :3] = screen_pose[:3, :3] @ np.column_stack(
+                    (axis_right, tangent, normal)
+                )
+                pose_matrix[:3, 3] = (
+                    np.asarray(screen_position, dtype=np.float64)
+                    + screen_pose[:3, :3] @ local_midpoint
+                )
+                segment_position, segment_rotation = self._overlay_pose_from_matrix(
+                    pose_matrix
+                )
+                segment_height = 2.0 * radius * math.sin(delta / 2.0)
+                segments.append(
+                    (
+                        segment_position,
+                        (panel_width, segment_height),
+                        segment_rotation,
+                        (0.0, y0 / rows, 1.0, (y1 - y0) / rows),
+                    )
+                )
+            return segments
         radius = float(screen_width) / (2.0 * half_angle)
         total_angle = min(panel_width / radius, 2.0 * half_angle)
         if not math.isfinite(radius) or not math.isfinite(total_angle) or total_angle <= 1e-6:
@@ -16768,6 +17118,7 @@ class OpenXrVulkanPresenter(
                     (float(spec[3][0]), float(spec[3][1])),
                     tuple(float(value) for value in spec[4]),
                     content_width,
+                    content_height,
                 )
                 if segments:
                     for segment_position, segment_size, segment_rotation, crop_uv in segments:
@@ -17217,6 +17568,7 @@ class OpenXrVulkanPresenter(
         add("screen_width", quantized(effective_screen[1], 3))
         add("screen_height", quantized(effective_screen[2], 3))
         add("screen_curved", bool(self._screen_curved))
+        add("screen_curve_axis", str(self._screen_curve_axis))
         add(
             "screen_curve",
             quantized(self._effective_screen_curve_half_angle(), 6),
@@ -17907,27 +18259,27 @@ class OpenXrVulkanPresenter(
             self._vulkan_projection_composer_requested
             and isinstance(composer_frame, VulkanStereoOutputFrame)
         )
-        glow_state = self._projection_glow_state()
-        # Keep Glow in the eye Projection target over its full-view green
-        # clear. Flattening it onto a finite screen-aligned Quad introduces a
-        # moving boundary and loses the original effect depth under head motion.
+        # Glow and Veil keep the eye Projection target over the full-view
+        # clear. The separate screen Quad/Cylinder layer composites above it,
+        # matching the legacy order where the SBS screen is drawn over Glow.
+        # This preserves the original effect depth and relative geometry
+        # without flattening either effect onto a screen-aligned Quad.
         self._passthrough_glow_quad_active = False
-        glow_requires_projection = bool(
-            glow_state is not None
-            and self._filament_glow_mode in {"glow", "veil"}
-        )
         passthrough_quad_screen = self._passthrough_backdrop
         controller_depth_overlay = self._controller_overlay_requires_projection_screen()
         # Glow has inner and outer bands. Veil extends toward the viewer.
-        # Keep the original shared eye target for effects crossing the screen.
+        # Keep the original shared eye target for effects crossing the screen
+        # while the screen itself stays in its Quad/Cylinder composition layer.
         use_screen_quad_reprojection = bool(
             self._screen_quad_reprojection_requested
             and not self._environment_screen_position_locked()
             and (not controller_depth_overlay or passthrough_quad_screen)
-            and (not glow_requires_projection or passthrough_quad_screen)
             and (
                 self._can_use_screen_quad_reprojection(composer_frame)
-                or bool(self._last_screen_quad_layers)
+                or (
+                    bool(self._last_screen_quad_layers)
+                    and self._screen_quad_vertical_geometry_supported()
+                )
             )
         )
         if controller_depth_overlay and not self._controller_depth_composition_logged:
@@ -18193,6 +18545,11 @@ class OpenXrVulkanPresenter(
                                 )
                             filament_composer_rendered = True
                         except Exception as exc:
+                            if self._vulkan_device_is_lost():
+                                self._request_fatal_device_loss(
+                                    reason=f"projection: {type(exc).__name__}: {exc}"
+                                )
+                                raise
                             filament_background_failed = True
                             filament_composer_wait_semaphores = []
                             filament_hdr_sources = ()
@@ -18260,6 +18617,11 @@ class OpenXrVulkanPresenter(
                                 render_views=render_views if skip_filament_background else None,
                             )
                         except Exception as exc:
+                            if self._vulkan_device_is_lost():
+                                self._request_fatal_device_loss(
+                                    reason=f"projection: {type(exc).__name__}: {exc}"
+                                )
+                                raise
                             if not getattr(self, "_filament_overlay_failure_logged", False):
                                 self._filament_overlay_failure_logged = True
                                 print(
@@ -19201,6 +19563,55 @@ class OpenXrVulkanPresenter(
         if not self._initialized:
             raise RuntimeError("OpenXrVulkanPresenter is not initialized")
 
+    def _destroy_eye_swapchain_pair(self, pair: list[_EyeSwapchain]) -> None:
+        if self.xr is None:
+            return
+        for eye in reversed(pair):
+            for resource in reversed(eye.resources):
+                try:
+                    if self.vulkan is not None:
+                        self.vulkan.unregister_external_image(resource)
+                except Exception:
+                    pass
+            try:
+                self.xr.destroy_swapchain(eye.handle)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _prune_retired_swapchain_cache(
+        cache: dict[tuple[int, int], tuple[int, float, list[_EyeSwapchain]]],
+        presenter: OpenXrVulkanPresenter,
+    ) -> None:
+        now = time.monotonic()
+        ordered = sorted(cache.items(), key=lambda item: item[1][1])
+        remove = [
+            key
+            for index, (key, (_fmt, retired_at, _pair)) in enumerate(ordered)
+            if now - retired_at >= _QUAD_SWAPCHAIN_CACHE_SECONDS
+            or index >= _QUAD_SWAPCHAIN_CACHE_MAX_ENTRIES
+        ]
+        for key in remove:
+            _fmt, _retired_at, pair = cache.pop(key)
+            presenter._destroy_eye_swapchain_pair(pair)
+
+    def _prune_retired_quad_swapchains(self) -> None:
+        self._prune_retired_swapchain_cache(self._quad_swapchain_retired, self)
+        self._prune_retired_swapchain_cache(self._glow_quad_swapchain_retired, self)
+
+    def _retire_eye_swapchain_pair(
+        self,
+        cache: dict[tuple[int, int], tuple[int, float, list[_EyeSwapchain]]],
+        extent: tuple[int, int] | None,
+        fmt: int | None,
+        pair: list[_EyeSwapchain],
+    ) -> None:
+        if extent is None or fmt is None or len(pair) != 2:
+            self._destroy_eye_swapchain_pair(pair)
+            return
+        cache[extent] = (int(fmt), time.monotonic(), pair)
+        self._prune_retired_swapchain_cache(cache, self)
+
     def _ensure_quad_swapchains(
         self,
         width: int,
@@ -19212,7 +19623,43 @@ class OpenXrVulkanPresenter(
             return
         if self.xr is None or self.session is None or self.vulkan is None:
             return
-        self._destroy_quad_swapchains()
+        self._prune_retired_quad_swapchains()
+        self._screen_quad_texture_extent = None
+        self._screen_quad_sampling_mode = "full_source"
+        self._last_screen_quad_layers = []
+        self._screen_quad_reprojection_frame_id = None
+        self._screen_quad_reprojection_active = False
+        self._quad_glow_active = False
+        self._retire_eye_swapchain_pair(
+            self._glow_quad_swapchain_retired,
+            self._glow_quad_swapchain_extent,
+            self._glow_quad_swapchain_format,
+            self._glow_quad_swapchains,
+        )
+        self._glow_quad_swapchains = []
+        self._glow_quad_swapchain_format = None
+        self._glow_quad_swapchain_extent = None
+
+        self._retire_eye_swapchain_pair(
+            self._quad_swapchain_retired,
+            self._quad_swapchain_extent,
+            self._quad_swapchain_format,
+            self._quad_swapchains,
+        )
+        self._quad_swapchains = []
+        cached = self._quad_swapchain_retired.pop((width, height), None)
+        if cached is not None:
+            cached_format, _retired_at, pair = cached
+            self._quad_swapchains = pair
+            self._quad_swapchain_format = cached_format
+            self._quad_swapchain_extent = (width, height)
+            print(
+                f"[OpenXRViewer] Quad layer swapchains reused: "
+                f"extent={width}x{height} count=2 array_size=1 per-eye",
+                flush=True,
+            )
+            return
+
         vk = self.vulkan.vk
         formats = list(self.xr.enumerate_swapchain_formats(self.session))
         # The runtime output contract is display-referred sRGB. Match the
@@ -19261,7 +19708,27 @@ class OpenXrVulkanPresenter(
             return
         if self.xr is None or self.session is None or self.vulkan is None:
             return
-        self._destroy_glow_quad_swapchains()
+        self._prune_retired_quad_swapchains()
+        self._quad_glow_active = False
+        self._retire_eye_swapchain_pair(
+            self._glow_quad_swapchain_retired,
+            self._glow_quad_swapchain_extent,
+            self._glow_quad_swapchain_format,
+            self._glow_quad_swapchains,
+        )
+        self._glow_quad_swapchains = []
+        cached = self._glow_quad_swapchain_retired.pop((width, height), None)
+        if cached is not None:
+            cached_format, _retired_at, pair = cached
+            self._glow_quad_swapchains = pair
+            self._glow_quad_swapchain_format = cached_format
+            self._glow_quad_swapchain_extent = (width, height)
+            print(
+                f"[OpenXRViewer] Glow Quad layer swapchains reused: "
+                f"extent={width}x{height} count=2 array_size=1 per-eye",
+                flush=True,
+            )
+            return
         vk = self.vulkan.vk
         formats = list(self.xr.enumerate_swapchain_formats(self.session))
         glow_format = _select_swapchain_format(vk, formats, "srgb")
@@ -19311,23 +19778,11 @@ class OpenXrVulkanPresenter(
 
     def _destroy_glow_quad_swapchains(self) -> None:
         self._quad_glow_active = False
-        if self.xr is None:
-            self._glow_quad_swapchains.clear()
-            self._glow_quad_swapchain_format = None
-            self._glow_quad_swapchain_extent = None
-            return
-        for eye in reversed(self._glow_quad_swapchains):
-            for resource in reversed(eye.resources):
-                try:
-                    if self.vulkan is not None:
-                        self.vulkan.unregister_external_image(resource)
-                except Exception:
-                    pass
-            try:
-                self.xr.destroy_swapchain(eye.handle)
-            except Exception:
-                pass
+        self._destroy_eye_swapchain_pair(self._glow_quad_swapchains)
         self._glow_quad_swapchains.clear()
+        for _fmt, _retired_at, pair in self._glow_quad_swapchain_retired.values():
+            self._destroy_eye_swapchain_pair(pair)
+        self._glow_quad_swapchain_retired.clear()
         self._glow_quad_swapchain_format = None
         self._glow_quad_swapchain_extent = None
 
@@ -19339,21 +19794,11 @@ class OpenXrVulkanPresenter(
         self._screen_quad_reprojection_active = False
         self._quad_glow_active = False
         self._destroy_glow_quad_swapchains()
-        if self.xr is None:
-            self._quad_swapchains.clear()
-            return
-        for eye in reversed(self._quad_swapchains):
-            for resource in reversed(eye.resources):
-                try:
-                    if self.vulkan is not None:
-                        self.vulkan.unregister_external_image(resource)
-                except Exception:
-                    pass
-            try:
-                self.xr.destroy_swapchain(eye.handle)
-            except Exception:
-                pass
+        self._destroy_eye_swapchain_pair(self._quad_swapchains)
         self._quad_swapchains.clear()
+        for _fmt, _retired_at, pair in self._quad_swapchain_retired.values():
+            self._destroy_eye_swapchain_pair(pair)
+        self._quad_swapchain_retired.clear()
         self._quad_swapchain_format = None
         self._quad_swapchain_extent = None
 
@@ -19731,6 +20176,7 @@ class OpenXrVulkanPresenter(
             or not self._screen_quad_reprojection_requested
             or self._environment_screen_position_locked()
             or self._screen_quad_reprojection_unavailable
+            or not self._screen_quad_vertical_geometry_supported()
             or self._filament_screen is None
             or self.vulkan is None
             or self.xr is None
@@ -19829,6 +20275,10 @@ class OpenXrVulkanPresenter(
         self._quad_glow_active = False
         if len(views) < 2 or self.vulkan is None:
             return []
+        if self._screen_curve_is_vertical():
+            # The wrapped exterior strip assumes horizontal curvature; keep
+            # Glow/Veil in the Projection layer for the vertical curve.
+            return []
         glow_source = (frame.metadata or {}).get("glow_vulkan_image")
         glow_state = self._projection_glow_state()
         if glow_source is None or glow_state is None:
@@ -19869,10 +20319,6 @@ class OpenXrVulkanPresenter(
                         push_constants = self._projection_screen_push_constants(
                             views[eye_index], sampling
                         )
-                        if glow_state[0] == 2:
-                            push_constants = self._veil_eye_alignment_push_constants(
-                                push_constants, views, eye_index
-                            )
                         draws.append(
                             {
                                 "source": glow_source,
@@ -19992,17 +20438,17 @@ class OpenXrVulkanPresenter(
     def _build_screen_quad_layers(self) -> tuple[list[Any], list[str]]:
         position, screen_width, screen_height, rotation = self._effective_filament_screen()
         crop = self._screen_crop_uv()
+        transpose_mode = self._screen_quad_transpose_mode()
         builder = OpenXrCompositionBuilder(self.xr, self.reference_space)
         layers, layer_types = [], []
         layer_settings_structs: list[Any] = []
         for eye_index, swapchain in enumerate(self._quad_swapchains):
-            rect = None
-            if crop != (0.0, 0.0, 1.0, 1.0):
-                x0 = min(swapchain.width - 1, round(crop[0] * swapchain.width))
-                y0 = min(swapchain.height - 1, round(crop[1] * swapchain.height))
-                x1 = min(swapchain.width, round((crop[0] + crop[2]) * swapchain.width))
-                y1 = min(swapchain.height, round((crop[1] + crop[3]) * swapchain.height))
-                rect = (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+            rect = self._screen_swapchain_rect_for_crop(
+                crop,
+                int(swapchain.width),
+                int(swapchain.height),
+                transpose_mode,
+            )
             settings_struct = self._screen_layer_settings_struct()
             next_ptr = None
             if settings_struct is not None:
@@ -20059,6 +20505,7 @@ class OpenXrVulkanPresenter(
         if not self._can_use_screen_quad_reprojection(frame):
             raise RuntimeError("screen Quad prerequisites are unavailable")
         edge_crop = self._screen_crop_uv()
+        transpose_mode = self._screen_quad_transpose_mode()
         if (
             self._screen_quad_reprojection_frame_id == int(frame.frame_id)
             and self._screen_quad_soft_edges == self._screen_edge_softening
@@ -20116,7 +20563,15 @@ class OpenXrVulkanPresenter(
                 height = max(16, int(quality_size[1]) & ~1)
                 if self._screen_quad_max_extent is not None:
                     max_width, max_height = self._screen_quad_max_extent
-                    scale = min(1.0, max_width / width, max_height / height)
+                    if transpose_mode:
+                        # The published swapchain extent swaps width/height.
+                        scale = min(
+                            1.0,
+                            max_width / max(float(height), 1.0),
+                            max_height / max(float(width), 1.0),
+                        )
+                    else:
+                        scale = min(1.0, max_width / width, max_height / height)
                     width = max(16, int(width * scale) & ~1)
                     height = max(16, int(height * scale) & ~1)
             # A live footprint can change mode even though the Quad extent
@@ -20138,12 +20593,21 @@ class OpenXrVulkanPresenter(
             self._screen_quad_preview_source_timeline = 0
             # Full-size sources can use the same single fullscreen copy
             # shader, including when the softer edge was explicitly selected.
-            if self._screen_edge_softening and projection_pass is not None:
+            # A vertical curved screen also needs that shader to transpose the
+            # media into the rolled CylinderKHR swapchain.
+            if (
+                (self._screen_edge_softening or transpose_mode != 0)
+                and projection_pass is not None
+            ):
                 sampled_texture = projection_pass.supports_stereo_quality_image(
                     "native_mip", target_format=pass_format,
                 )
                 if sampled_texture:
                     sampling_mode = "native_mip"
+        if not sampled_texture and transpose_mode != 0:
+            raise RuntimeError(
+                "vertical curved screen Quad requires the transpose copy pass"
+            )
 
         # Negative width selects the colour curtain; positive retains the old AA.
         edge_pixels = (
@@ -20166,9 +20630,12 @@ class OpenXrVulkanPresenter(
                 self._on_breakdown_inc("openxr_screen_quad_quality_skip", 1)
             return
         upload_started = time.perf_counter()
+        swapchain_width, swapchain_height = self._screen_quad_swapchain_extent(
+            width, height
+        )
         self._ensure_quad_swapchains(
-            width,
-            height,
+            swapchain_width,
+            swapchain_height,
             format_hint=pass_format,
         )
         if len(self._quad_swapchains) != 2:
@@ -20221,9 +20688,15 @@ class OpenXrVulkanPresenter(
                             "source": source,
                             "target": self._quad_swapchains[eye_index]
                             .resources[image_index],
-                            "target_rect": (0, 0, width, height),
+                            "target_rect": (0, 0, swapchain_width, swapchain_height),
                             "edge_pixels": edge_pixels,
                             "edge_crop": edge_crop,
+                            "transpose_mode": transpose_mode,
+                            "image_size": (
+                                (float(width), float(height))
+                                if transpose_mode
+                                else None
+                            ),
                             "eye_index": eye_index,
                             "frame_slot": frame_slot,
                             "wait_semaphore": prepare_source(
@@ -20240,7 +20713,9 @@ class OpenXrVulkanPresenter(
                     quality_width=width,
                     quality_height=height,
                     wait_for_timeline=ready_timeline,
-                    allow_direct_quad=self._preview_queue is None,
+                    allow_direct_quad=(
+                        self._preview_queue is None and transpose_mode == 0
+                    ),
                 )
                 if submitted_timeline is None:
                     # Ownership has already transferred. Drop the Quad layer
@@ -20249,17 +20724,23 @@ class OpenXrVulkanPresenter(
                         "screen Quad quality submission is unavailable"
                     )
                 copy_timeline = int(submitted_timeline)
-                preview_sources = getattr(
-                    projection_pass, "last_quality_sources", None
-                )
-                self._screen_quad_preview_source = (
-                    preview_sources[0] if preview_sources is not None else None
-                )
-                self._screen_quad_preview_source_timeline = (
-                    int(getattr(projection_pass, "last_quality_source_timeline", 0))
-                    if preview_sources is not None
-                    else 0
-                )
+                if sampling_mode == "native_mip":
+                    # The native copy reads the eye source directly and leaves
+                    # no published quality image; preview keeps the eye source.
+                    self._screen_quad_preview_source = None
+                    self._screen_quad_preview_source_timeline = 0
+                else:
+                    preview_sources = getattr(
+                        projection_pass, "last_quality_sources", None
+                    )
+                    self._screen_quad_preview_source = (
+                        preview_sources[0] if preview_sources is not None else None
+                    )
+                    self._screen_quad_preview_source_timeline = (
+                        int(getattr(projection_pass, "last_quality_source_timeline", 0))
+                        if preview_sources is not None
+                        else 0
+                    )
             else:
                 for eye_index, (source, image_index) in enumerate(
                     zip(
@@ -20329,6 +20810,7 @@ class OpenXrVulkanPresenter(
             width,
             height,
             sampling_mode,
+            transpose_mode,
         )
         if layer_mode != self._last_screen_layer_mode:
             self._last_screen_layer_mode = layer_mode
@@ -20337,18 +20819,22 @@ class OpenXrVulkanPresenter(
                 if self._screen_curved
                 else 0.0
             )
+            axis_name = "vertical" if transpose_mode else "horizontal"
             print(
                 "[OpenXRViewer] Screen composition layers active: "
                 f"types={'+'.join(screen_layer_types)} curved={self._screen_curved} "
-                f"half_angle={half_angle:.3f}rad eyes=2 "
+                f"half_angle={half_angle:.3f}rad axis={axis_name} eyes=2 "
                 f"swapchains=2 array_size=1 source={source_width}x{source_height} "
-                f"extent={width}x{height} sampling={sampling_mode}",
+                f"extent={swapchain_width}x{swapchain_height} "
+                f"texture={width}x{height} sampling={sampling_mode}",
                 flush=True,
             )
         self._report_screen_quad_reprojection_status(
             "eye_diagnostic=left_red_right_green" if diagnostic else "active",
             f"source={source_width}x{source_height}",
             f"texture={width}x{height}",
+            f"extent={swapchain_width}x{swapchain_height}",
+            f"axis={'vertical' if transpose_mode else 'horizontal'}",
             f"sampling={sampling_mode}",
         )
         if self._on_breakdown_inc is not None:
@@ -20490,12 +20976,24 @@ class OpenXrVulkanPresenter(
         pose[:3, 3] = np.asarray(position, dtype=np.float64)
         if self._screen_curved:
             half_angle = self._effective_screen_curve_half_angle()
-            angle = (2.0 * u - 1.0) * half_angle
-            tangent = np.asarray((math.cos(angle), 0.0, math.sin(angle)), dtype=np.float64)
-            normal = np.asarray((-math.sin(angle), 0.0, math.cos(angle)), dtype=np.float64)
-            pose[:3, :3] = pose[:3, :3] @ np.column_stack(
-                (tangent, np.asarray((0.0, 1.0, 0.0)), normal)
-            )
+            if self._screen_curve_is_vertical():
+                angle = (2.0 * v - 1.0) * half_angle
+                tangent = np.asarray(
+                    (0.0, math.cos(angle), math.sin(angle)), dtype=np.float64
+                )
+                normal = np.asarray(
+                    (0.0, -math.sin(angle), math.cos(angle)), dtype=np.float64
+                )
+                pose[:3, :3] = pose[:3, :3] @ np.column_stack(
+                    (np.asarray((1.0, 0.0, 0.0)), tangent, normal)
+                )
+            else:
+                angle = (2.0 * u - 1.0) * half_angle
+                tangent = np.asarray((math.cos(angle), 0.0, math.sin(angle)), dtype=np.float64)
+                normal = np.asarray((-math.sin(angle), 0.0, math.cos(angle)), dtype=np.float64)
+                pose[:3, :3] = pose[:3, :3] @ np.column_stack(
+                    (tangent, np.asarray((0.0, 1.0, 0.0)), normal)
+                )
         hit_world = self._screen_uv_to_world(u, v)
         if hit_world is None:
             return None
@@ -21939,23 +22437,32 @@ class OpenXrVulkanPresenter(
     ):
         if not self._openxr_cylinder_supported or not self._screen_curved:
             return None
+        vertical = self._screen_curve_is_vertical()
+        if exterior and vertical:
+            # A wrapped exterior strip assumes a curved horizontal span; the
+            # vertical curve's axis is horizontal, so callers fall back to
+            # segmented tangent quads instead.
+            return None
         screen = self._effective_filament_screen()
         if screen is None:
             return None
-        _, screen_width, _, rotation = screen
+        _, screen_width, screen_height, rotation = screen
         half_angle = self._effective_screen_curve_half_angle()
         panel_width, panel_height = (float(value) for value in size)
+        radius_source = float(screen_height) if vertical else float(screen_width)
         if (
             half_angle <= 1e-6
-            or screen_width <= 0.0
+            or radius_source <= 0.0
             or panel_width <= 0.0
             or panel_height <= 0.0
         ):
             return None
 
-        radius = float(screen_width) / (2.0 * half_angle)
+        radius = radius_source / (2.0 * half_angle)
         max_angle = 2.0 * math.pi - 1e-3 if exterior else 2.0 * half_angle
-        central_angle = min(panel_width / radius, max_angle)
+        arc_extent = panel_height if vertical else panel_width
+        axis_extent = panel_width if vertical else panel_height
+        central_angle = min(arc_extent / radius, max_angle)
         if not math.isfinite(radius) or not math.isfinite(central_angle) or central_angle <= 1e-6:
             return None
 
@@ -21974,10 +22481,18 @@ class OpenXrVulkanPresenter(
         surface_normal /= normal_norm
         pose_matrix = np.eye(4, dtype=np.float64)
         pose_matrix[:3, :3] = screen_pose[:3, :3]
+        if vertical:
+            # CylinderKHR's axis is the pose local Y. Roll the pose 90 degrees
+            # around the screen normal so local Y runs along the screen's
+            # horizontal axis and the central angle spans the vertical arc;
+            # the swapchain texture is transposed to match.
+            pose_matrix[:3, :3] = screen_pose[:3, :3] @ euler_to_mat4(
+                0.0, 0.0, math.pi * 0.5
+            )[:3, :3]
         pose_matrix[:3, 3] = flat_position + surface_normal * (radius + 0.003)
         pose_position, pose_rotation = self._overlay_pose_from_matrix(pose_matrix)
         qx, qy, qz, qw = pose_rotation
-        arc_width = radius * central_angle
+        arc_length = radius * central_angle
         eye_visibility = (
             self.xr.EyeVisibility.BOTH
             if eye_index is None
@@ -22017,7 +22532,7 @@ class OpenXrVulkanPresenter(
             ),
             radius=radius,
             central_angle=central_angle,
-            aspect_ratio=arc_width / panel_height,
+            aspect_ratio=arc_length / axis_extent,
         )
 
     def _make_tool_quad_layer(
@@ -22027,11 +22542,22 @@ class OpenXrVulkanPresenter(
     ):
         # Keyboard poses carry a quaternion; only screen handles follow the cylinder.
         if key == _SCREEN_HANDLE_KEY and self._screen_curved and len(rotation) == 3:
-            cylinder = self._screen_fps_cylinder_layer(
-                entry, width, height, position, size, exterior=True, sub_image_rect=sub_image_rect,
-            )
-            if cylinder is not None:
-                return cylinder
+            if self._screen_curve_is_vertical():
+                # Vertical curvature runs along the panel height, so the
+                # handle overlay follows the arc as tangent quad segments.
+                segmented_layers = self._screen_fps_segmented_quad_layers(
+                    entry, width, height, position, size,
+                    layer_key=_SCREEN_HANDLE_KEY,
+                    sub_image_rect=sub_image_rect,
+                )
+                if segmented_layers:
+                    return segmented_layers
+            else:
+                cylinder = self._screen_fps_cylinder_layer(
+                    entry, width, height, position, size, exterior=True, sub_image_rect=sub_image_rect,
+                )
+                if cylinder is not None:
+                    return cylinder
         if key == "screen_fps" and self._screen_curved:
             # Rebuild the panel from the current screen dimensions each frame;
             # tangent quads preserve the curve while following live resizing.
@@ -22081,21 +22607,41 @@ class OpenXrVulkanPresenter(
         height: int,
         position,
         size,
+        *,
+        layer_key: str = "screen_fps_segment",
+        sub_image_rect: tuple[int, int, int, int] | None = None,
     ) -> list[Any]:
         screen = self._effective_filament_screen()
         if screen is None:
             return []
-        screen_position, screen_width, _screen_height, _screen_rotation = screen
+        screen_position, screen_width, screen_height, screen_rotation = screen
         half_angle = self._effective_screen_curve_half_angle()
         panel_width, panel_height = (float(value) for value in size)
         if (
             half_angle <= 1e-6
             or screen_width <= 0.0
+            or screen_height <= 0.0
             or panel_width <= 0.0
             or panel_height <= 0.0
+            or width <= 0
+            or height <= 0
         ):
             return []
-
+        vertical = self._screen_curve_is_vertical()
+        if vertical:
+            return self._screen_fps_segmented_vertical_quad_layers(
+                entry,
+                width,
+                height,
+                position,
+                (panel_width, panel_height),
+                screen_position,
+                screen_height,
+                screen_rotation,
+                half_angle,
+                layer_key=layer_key,
+                sub_image_rect=sub_image_rect,
+            )
         radius = float(screen_width) / (2.0 * half_angle)
         total_angle = min(panel_width / radius, 2.0 * half_angle)
         if not math.isfinite(radius) or not math.isfinite(total_angle) or total_angle <= 1e-6:
@@ -22110,14 +22656,15 @@ class OpenXrVulkanPresenter(
             -half_angle,
             min(half_angle - total_angle, theta_center - total_angle / 2.0),
         )
+        base_x, base_y, base_w, base_h = sub_image_rect or (0, 0, width, height)
         layers = []
         for index in range(segment_count):
-            x0 = index * width // segment_count
-            x1 = (index + 1) * width // segment_count
+            x0 = index * base_w // segment_count
+            x1 = (index + 1) * base_w // segment_count
             if x1 <= x0:
                 continue
-            theta0 = theta_start + total_angle * (x0 / width)
-            theta1 = theta_start + total_angle * (x1 / width)
+            theta0 = theta_start + total_angle * (x0 / base_w)
+            theta1 = theta_start + total_angle * (x1 / base_w)
             delta = theta1 - theta0
             theta = (theta0 + theta1) / 2.0
             tangent = np.asarray(
@@ -22154,11 +22701,108 @@ class OpenXrVulkanPresenter(
                     segment_position,
                     (segment_width, panel_height),
                     segment_rotation,
-                    key="screen_fps_segment",
-                    sub_image_rect=(x0, 0, x1 - x0, height),
+                    key=layer_key,
+                    sub_image_rect=(
+                        base_x + x0, base_y, x1 - x0, base_h
+                    ),
                 )
             )
-        if layers and not self._fps_curve_mode_logged:
+        if layers and layer_key == "screen_fps_segment" and not self._fps_curve_mode_logged:
+            print(
+                "[OpenXRViewer] Curved FPS overlay uses "
+                f"{len(layers)} resize-aware tangent quad segments",
+                flush=True,
+            )
+            self._fps_curve_mode_logged = True
+        return layers
+
+    def _screen_fps_segmented_vertical_quad_layers(
+        self,
+        entry: dict[str, Any],
+        width: int,
+        height: int,
+        position,
+        panel_size: tuple[float, float],
+        screen_position,
+        screen_height: float,
+        screen_rotation,
+        half_angle: float,
+        *,
+        layer_key: str = "screen_fps_segment",
+        sub_image_rect: tuple[int, int, int, int] | None = None,
+    ) -> list[Any]:
+        panel_width, panel_height = panel_size
+        radius = float(screen_height) / (2.0 * half_angle)
+        total_angle = min(panel_height / radius, 2.0 * half_angle)
+        if not math.isfinite(radius) or not math.isfinite(total_angle) or total_angle <= 1e-6:
+            return []
+        segment_count = max(4, min(8, int(math.ceil(total_angle / 0.08))))
+        screen_pose = euler_to_mat4(
+            *(math.radians(float(value)) for value in screen_rotation)
+        ).astype(np.float64)
+        screen_pose[:3, 3] = np.asarray(screen_position, dtype=np.float64)
+        local_position = screen_pose[:3, :3].T @ (
+            np.asarray(position, dtype=np.float64) - screen_pose[:3, 3]
+        )
+        theta_center = float(local_position[1]) / radius
+        theta_start = max(
+            -half_angle,
+            min(half_angle - total_angle, theta_center - total_angle / 2.0),
+        )
+        base_x, base_y, base_w, base_h = sub_image_rect or (0, 0, width, height)
+        axis_right = np.asarray((1.0, 0.0, 0.0), dtype=np.float64)
+        up = np.asarray((0.0, 1.0, 0.0), dtype=np.float64)
+        forward = np.asarray((0.0, 0.0, 1.0), dtype=np.float64)
+        layers = []
+        for index in range(segment_count):
+            y0 = index * base_h // segment_count
+            y1 = (index + 1) * base_h // segment_count
+            if y1 <= y0:
+                continue
+            # Image rows run top-down while the arc angle increases upward,
+            # so the topmost texture row maps to the highest arc angle.
+            theta_low = theta_start + total_angle * (1.0 - y1 / base_h)
+            theta_high = theta_start + total_angle * (1.0 - y0 / base_h)
+            delta = theta_high - theta_low
+            theta = (theta_low + theta_high) / 2.0
+            tangent = up * math.cos(theta) + forward * math.sin(theta)
+            normal = forward * math.cos(theta) - up * math.sin(theta)
+            sagitta = radius * (1.0 - math.cos(delta / 2.0))
+            local_midpoint = np.asarray(
+                (
+                    float(local_position[0]),
+                    radius * math.sin(theta),
+                    radius * (1.0 - math.cos(theta)),
+                ),
+                dtype=np.float64,
+            ) + normal * (sagitta + 0.003)
+            pose_matrix = np.eye(4, dtype=np.float64)
+            pose_matrix[:3, :3] = screen_pose[:3, :3] @ np.column_stack(
+                (axis_right, tangent, normal)
+            )
+            pose_matrix[:3, 3] = (
+                np.asarray(screen_position, dtype=np.float64)
+                + screen_pose[:3, :3] @ local_midpoint
+            )
+            segment_position, segment_rotation = self._overlay_pose_from_matrix(
+                pose_matrix
+            )
+            segment_height = 2.0 * radius * math.sin(delta / 2.0)
+            layers.append(
+                self._make_tool_quad_layer(
+                    entry,
+                    width,
+                    height,
+                    segment_position,
+                    (panel_width, segment_height),
+                    segment_rotation,
+                    key=layer_key,
+                    sub_image_rect=(
+                        base_x, base_y + y0, base_w, y1 - y0
+                    ),
+                )
+            )
+        if layers and layer_key == "screen_fps_segment" and not self._fps_curve_mode_logged:
             print(
                 "[OpenXRViewer] Curved FPS overlay uses "
                 f"{len(layers)} resize-aware tangent quad segments",

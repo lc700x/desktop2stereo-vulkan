@@ -262,10 +262,11 @@ class OpenXrSettingsMenu:
     ) -> MenuLayout:
         """Build one grid-aligned layout shared by rendering, ray hits and Flet."""
         screen_pose_locked = bool(values and values.get("screen:pose_locked"))
+        screen_curved = bool(values and values.get("screen:curve"))
         cache_key = (
             self.tab, self.screen_section, bool(allow_curve), bool(show_glow),
             str(lang), self.room_models, self.stopping,
-            bool(self.screen_curve_custom), screen_pose_locked,
+            bool(self.screen_curve_custom), screen_pose_locked, screen_curved,
         )
         if cache_key == self._layout_cache_key and self._layout_cache_base is not None:
             return self._materialize_layout(self._layout_cache_base, values)
@@ -822,6 +823,17 @@ class OpenXrSettingsMenu:
                 screen_shape_top + _MENU_TITLE_HEIGHT + _MENU_TITLE_CARD_GAP + _MENU_GROUP_PADDING
             )
             screen_shape_controls_height = _MENU_CHOICE_CONTROL_HEIGHT
+            screen_curve_vertical_top = (
+                screen_shape_controls_top + _MENU_CHOICE_CONTROL_HEIGHT
+                + _SCREEN_SETTINGS_ROW_GAP
+            )
+            screen_shape_controls_height += (
+                _SCREEN_SETTINGS_ROW_GAP + _MENU_STANDARD_CONTROL_HEIGHT
+            )
+            screen_curve_slider_top = (
+                screen_curve_vertical_top + _MENU_STANDARD_CONTROL_HEIGHT
+                + _SCREEN_SETTINGS_ROW_GAP
+            )
             if self.screen_curve_custom:
                 screen_shape_controls_height += (
                     _SCREEN_SETTINGS_ROW_GAP + _MENU_SLIDER_ROW_EXTENT
@@ -893,13 +905,21 @@ class OpenXrSettingsMenu:
                     ),
                     group="screen_shape", enabled=enabled,
                 )
+            add_button(
+                "screen:curve_vertical", "Vertical",
+                (
+                    _CONTENT_LEFT, screen_curve_vertical_top, _CONTENT_WIDTH,
+                    _MENU_STANDARD_CONTROL_HEIGHT,
+                ),
+                group="screen_shape", kind="toggle",
+                enabled=bool(allow_curve and screen_curved),
+            )
             if self.screen_curve_custom:
                 add_slider(
                     "screen:curve_half_angle_deg",
                     "Custom curvature",
                     _CONTENT_LEFT,
-                    screen_shape_controls_top + _MENU_CHOICE_CONTROL_HEIGHT
-                    + _SCREEN_SETTINGS_ROW_GAP,
+                    screen_curve_slider_top,
                     _CONTENT_WIDTH,
                     0.0,
                     90.0,

@@ -763,3 +763,31 @@ def test_screen_adjust_osd_is_centered_with_monochrome_text():
     occupied = np.where(alpha > 0)
     assert occupied[1].min() < 32
     assert occupied[1].max() > 480
+
+
+def test_vertical_curve_switch_track_follows_shared_value():
+    menu = OpenXrSettingsMenu()
+    menu.set_tab("screen")
+
+    def switch_sample(vertical: bool) -> tuple[int, int, int]:
+        values = {
+            "screen:curve": True,
+            "screen:curve_half_angle": 0.72,
+            "screen:curve_vertical": vertical,
+            "screen:curve_custom": False,
+        }
+        toggle = next(
+            control for control in menu.controls(values=values)
+            if control.key == "screen:curve_vertical"
+        )
+        box = tuple(round(value * size) for value, size in zip(
+            toggle.rect, (1024, 832, 1024, 832)
+        ))
+        switch_width = min(72, max(48, (box[2] - box[0]) // 4))
+        switch_x0 = box[2] - 16 - switch_width
+        switch_y = (box[1] + box[3]) // 2
+        rgba = build_settings_menu_rgba(menu, values, lang="EN")
+        return tuple(int(channel) for channel in rgba[switch_y, switch_x0 + 40, :3])
+
+    assert switch_sample(True) == _token_rgb("switch_track_active")
+    assert switch_sample(False) == _token_rgb("track")

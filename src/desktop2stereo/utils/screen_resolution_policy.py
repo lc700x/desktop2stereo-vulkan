@@ -211,12 +211,16 @@ def build_projection_screen_sampling_plan(
     footprint_height: float,
     *,
     oversample: float = 1.0,
+    vertical: bool = False,
 ) -> ScreenSamplingPlan:
     """Choose one GPU quality image from the visible OpenXR screen footprint.
 
     Unlike the legacy tier matrix, this uses the actual projected screen size
     in the eye swapchain.  The result remains source-aspect-correct and is
     deliberately quantized to even dimensions for Vulkan image allocation.
+    Vertical-curved or portrait screens quantize on the vertical footprint so
+    the height axis is not under-sampled while the width follows the source
+    aspect ratio.
     """
     width = int(source_width)
     height = int(source_height)
@@ -228,7 +232,13 @@ def build_projection_screen_sampling_plan(
         raise ValueError("screen footprint must be positive")
     oversample = max(1.0, float(oversample))
     aspect = width / float(height)
-    footprint_scale = float(footprint_width) / float(width)
+    if vertical:
+        driver_extent = float(height)
+        driver_footprint = footprint_height
+    else:
+        driver_extent = float(width)
+        driver_footprint = footprint_width
+    footprint_scale = float(driver_footprint) / driver_extent
     if abs(footprint_scale - 1.0) <= PROJECTION_NATIVE_DEADBAND:
         return ScreenSamplingPlan(
             source_width=width,
@@ -249,20 +259,33 @@ def build_projection_screen_sampling_plan(
     # supersampled extent at the source size so an exact 2.0x request at a
     # half-source footprint uses native resolution instead of collapsing back
     # to the unoversampled footprint.
-    if footprint_width >= width:
-        unquantized_width = float(footprint_width)
+    if driver_footprint >= driver_extent:
+        unquantized_driver = float(driver_footprint)
     else:
-        unquantized_width = min(float(width), float(footprint_width) * oversample)
-    quality_width = max(
+        unquantized_driver = min(
+            driver_extent, float(driver_footprint) * oversample
+        )
+    quantized_driver = max(
         PROJECTION_QUALITY_WIDTH_QUANTUM,
         int(
-            round(unquantized_width / PROJECTION_QUALITY_WIDTH_QUANTUM)
+            round(unquantized_driver / PROJECTION_QUALITY_WIDTH_QUANTUM)
             * PROJECTION_QUALITY_WIDTH_QUANTUM
         ),
     )
-    quality_height = max(16, int(round(quality_width / aspect)) & ~1)
-    scale = quality_width / float(width)
-    input_tier = classify_input_resolution(width, height)
+    if vertical:
+        quality_height = max(2, int(quantized_driver) & ~1)
+        quality_width = max(16, int(round(quality_height * aspect)) & ~1)
+    else:
+        quality_width = max(
+            PROJECTION_QUALITY_WIDTH_QUANTUM,
+            int(quantized_driver) & ~1,
+        )
+        quality_height = max(16, int(round(quality_width / aspect)) & ~1)
+    scale = (
+        quality_height / float(height)
+        if vertical
+        else quality_width / float(width)
+    )
     if scale > 1.01:
         mode = "upscale_easu"
         upscale_scale = scale
@@ -280,7 +303,7 @@ def build_projection_screen_sampling_plan(
     return ScreenSamplingPlan(
         source_width=width,
         source_height=height,
-        input_tier_k=input_tier,
+        input_tier_k=classify_input_resolution(width, height),
         headset_tier_k=0,
         recommended_headset_tier_k=0,
         effective_tier_k=0,

@@ -140,3 +140,43 @@ def test_projection_sampling_plan_switches_immediately_on_source_change():
     stabilizer = ScreenSamplingPlanStabilizer()
 
     assert stabilizer.select(active, candidate, 0.0) == candidate
+
+
+def test_projection_plan_vertical_quantizes_from_height_footprint():
+    plan = build_projection_screen_sampling_plan(
+        3840, 2160, 3000, 800, vertical=True
+    )
+
+    # Vertical curvature is height limited: 800 -> 768, width follows the
+    # source aspect ratio: round(768 * 16/9) = 1365 -> 1364.
+    assert plan.quality_size == (1364, 768)
+    assert plan.mode == "downsample_lanczos_rcas"
+    assert plan.filter_scale == pytest.approx(2160 / 768)
+    assert plan.quality_width / plan.quality_height == pytest.approx(
+        3840 / 2160, rel=2e-3
+    )
+
+    horizontal = build_projection_screen_sampling_plan(3840, 2160, 3000, 800)
+    assert horizontal.quality_size == (3008, 1692)
+    assert horizontal.mode == "downsample_lanczos_rcas"
+
+
+def test_projection_plan_vertical_native_deadband_uses_height_footprint():
+    vertical = build_projection_screen_sampling_plan(
+        1920, 1080, 500, 1000, vertical=True
+    )
+    horizontal = build_projection_screen_sampling_plan(1920, 1080, 500, 1000)
+
+    assert vertical.mode == "native_mip"
+    assert vertical.quality_size == (1920, 1080)
+    assert horizontal.mode == "downsample_lanczos_rcas"
+
+    horizontal_native = build_projection_screen_sampling_plan(
+        1920, 1080, 1900, 400
+    )
+    vertical_minified = build_projection_screen_sampling_plan(
+        1920, 1080, 1900, 400, vertical=True
+    )
+    assert horizontal_native.mode == "native_mip"
+    assert horizontal_native.quality_size == (1920, 1080)
+    assert vertical_minified.mode == "downsample_lanczos_rcas"

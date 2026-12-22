@@ -143,6 +143,7 @@ def test_preview_overlay_preserves_transparent_source_alpha(monkeypatch):
             np.asarray((1.0, 0.0, 0.0, 0.0), dtype=np.float32),
             np.asarray((0.0, 1.0, 0.0, 0.0), dtype=np.float32),
             np.asarray((0.5, 0.5, 0.0, 0.0), dtype=np.float32),
+            np.asarray((0.0, 0.0, 0.0, 0.0), dtype=np.float32),
         )).astype("<f4", copy=False).tobytes()
         projection = VulkanProjectionScreenPass(context, fmt)
         resources.callback(projection.close)

@@ -6,6 +6,7 @@ layout(push_constant) uniform ScreenParams {
     vec4 right;
     vec4 up;
     vec4 size_curve;
+    vec4 curve_info;
 } screen;
 
 layout(set = 0, binding = 1, std430) readonly buffer GlowState {
@@ -19,6 +20,11 @@ layout(set = 0, binding = 1, std430) readonly buffer GlowState {
 
 layout(location = 0) out vec2 texture_uv;
 layout(location = 1) out vec2 effect_uv;
+layout(location = 2) out vec3 world_position;
+// 1=bottom, 2=top, 3=left, 4=right for the Veil walls, 0 otherwise. The
+// fragment shader rebuilds the side-wall colour coordinate from the world
+// position so its texture rows project as straight rays.
+layout(location = 3) flat out int veil_wall;
 
 const int GLOW_SEGMENTS = 64;
 const int GLOW_BAND_SEGMENTS = 48;
@@ -30,6 +36,10 @@ const int GLOW_SHELL_SEGMENTS = 48;
 const int SHELL_RADIAL_SEGMENTS = 24;
 const int FLAT_DEPTH_STEPS = 8;
 const int FLAT_EDGE_STEPS = 8;
+// The curved Veil rim is an arc while the front plane is straight, so a
+// single depth step makes the interpolated wall parameters kink along the
+// quad diagonal. Eight depth steps keep every projected ray straight.
+const int VEIL_CURVED_DEPTH_STEPS = 8;
 
 vec3 screen_forward() {
     return normalize(cross(screen.right.xyz, screen.up.xyz));
@@ -39,16 +49,24 @@ vec3 screen_surface(float u, float v) {
     float half_width = screen.size_curve.x;
     float half_height = screen.size_curve.y;
     float local_x = (u - 0.5) * half_width * 2.0;
+    float local_y = (v - 0.5) * 2.0 * half_height;
     float local_z = 0.0;
     if (screen.size_curve.z > 0.0) {
-        float radius = half_width / screen.size_curve.z;
-        float angle = mix(-screen.size_curve.z, screen.size_curve.z, u);
-        local_x = radius * sin(angle);
-        local_z = radius * (1.0 - cos(angle));
+        if (screen.curve_info.x > 0.5) {
+            float radius = half_height / screen.size_curve.z;
+            float angle = mix(-screen.size_curve.z, screen.size_curve.z, v);
+            local_y = radius * sin(angle);
+            local_z = radius * (1.0 - cos(angle));
+        } else {
+            float radius = half_width / screen.size_curve.z;
+            float angle = mix(-screen.size_curve.z, screen.size_curve.z, u);
+            local_x = radius * sin(angle);
+            local_z = radius * (1.0 - cos(angle));
+        }
     }
     return screen.center.xyz
         + screen.right.xyz * local_x
-        + screen.up.xyz * ((v - 0.5) * 2.0 * half_height)
+        + screen.up.xyz * local_y
         + screen_forward() * local_z;
 }
 
@@ -72,13 +90,20 @@ vec3 extended_screen_surface(float local_x, float local_y) {
     float u = clamped_x / (half_width * 2.0) + 0.5;
     float v = clamped_y / (half_height * 2.0) + 0.5;
     vec3 result = screen_surface(u, v);
-    vec3 tangent = screen.right.xyz;
-    if (screen.size_curve.z > 0.0) {
-        float angle = mix(-screen.size_curve.z, screen.size_curve.z, u);
-        tangent = screen.right.xyz * cos(angle) + screen_forward() * sin(angle);
+    if (screen.size_curve.z > 0.0 && screen.curve_info.x > 0.5) {
+        float angle = mix(-screen.size_curve.z, screen.size_curve.z, v);
+        vec3 tangent = screen.up.xyz * cos(angle) + screen_forward() * sin(angle);
+        result += tangent * (local_y - clamped_y);
+        result += screen.right.xyz * (local_x - clamped_x);
+    } else {
+        vec3 tangent = screen.right.xyz;
+        if (screen.size_curve.z > 0.0) {
+            float angle = mix(-screen.size_curve.z, screen.size_curve.z, u);
+            tangent = screen.right.xyz * cos(angle) + screen_forward() * sin(angle);
+        }
+        result += tangent * (local_x - clamped_x);
+        result += screen.up.xyz * (local_y - clamped_y);
     }
-    result += tangent * (local_x - clamped_x);
-    result += screen.up.xyz * (local_y - clamped_y);
     return result;
 }
 
@@ -88,6 +113,14 @@ vec3 glow_band_world(vec2 uv) {
     // them with the SBS extent puts the outer bands behind the opaque screen.
     vec2 local = (uv - vec2(0.5)) * state.geometry.xy;
     return extended_screen_surface(local.x, local.y);
+}
+
+float glow_range_meters() {
+    float base_width = max(state.glow.y, 0.75);
+    float screen_long = max(state.shell.z, 2.4);
+    float distance_to_head = max(state.shell.w, 0.5);
+    return base_width * (screen_long / 2.4)
+        * (distance_to_head / 2.0) * 20.0;
 }
 
 void glow_band_range(
@@ -107,11 +140,7 @@ void glow_band_range(
     float v0 = 0.5 - screen_half_y;
     float v1 = 0.5 + screen_half_y;
 
-    float base_width = max(state.glow.y, 0.75);
-    float screen_long = max(state.shell.z, 2.4);
-    float distance_to_head = max(state.shell.w, 0.5);
-    float range = base_width * (screen_long / 2.4)
-        * (distance_to_head / 2.0) * 20.0;
+    float range = glow_range_meters();
     float uv_glow_range = range / max(max(state.geometry.x, state.geometry.y), 0.00001);
     float uo0 = max(0.0, u0 - uv_glow_range);
     float uo1 = min(1.0, u1 + uv_glow_range);
@@ -132,7 +161,11 @@ void glow_band_range(
     float v1i = max(0.5, v1 - inner_uv);
 
     inner_flag = band >= 8 ? 1.0 : 0.0;
-    along_u = band < 6 || (band >= 8 && band < 10);
+    // Horizontal curves subdivide bands along u; vertical curves bend along v,
+    // so every band subdivides its t range instead.
+    along_u = screen.curve_info.x > 0.5
+        ? false
+        : (band < 6 || (band >= 8 && band < 10));
     steps = GLOW_BAND_SEGMENTS;
     if (band == 0 || band == 2 || band == 3 || band == 5) {
         steps = 1;
@@ -175,7 +208,7 @@ vec3 veil_front(float u, float v) {
     float front_half_width = max(screen.size_curve.x, abs(head_x) + 0.65);
     float front_half_height = max(screen.size_curve.y, abs(head_y) + 0.65);
     return screen.center.xyz
-        + screen.right.xyz * ((u * 2.0 - 1.0) * front_half_width + screen.size_curve.w)
+        + screen.right.xyz * ((u * 2.0 - 1.0) * front_half_width)
         + screen.up.xyz * ((v * 2.0 - 1.0) * front_half_height)
         + screen_forward() * front_depth;
 }
@@ -263,6 +296,7 @@ void main() {
     vec3 position = vec3(0.0);
     texture_uv = vec2(0.0);
     effect_uv = vec2(0.0);
+    veil_wall = 0;
     if (mode == 1) {
         int quad = gl_VertexIndex / 6;
         bool high_s;
@@ -389,18 +423,48 @@ void main() {
             vec2 uv = mix(a, b, edge_t);
             u = uv.x;
             v = uv.y;
+            veil_wall = side == 0 ? 1 : (side == 1 ? 4 : (side == 2 ? 2 : 3));
+        } else if (screen.curve_info.x > 0.5) {
+            // Vertical curve: the left/right walls follow the arc (64 rim
+            // segments x 8 depth steps) while top/bottom stay single quads.
+            int wall_quads = GLOW_SEGMENTS * VEIL_CURVED_DEPTH_STEPS;
+            if (quad < wall_quads * 2) {
+                bool right_wall = quad >= wall_quads;
+                int within = right_wall ? quad - wall_quads : quad;
+                int segment = within / VEIL_CURVED_DEPTH_STEPS;
+                int depth_step = within % VEIL_CURVED_DEPTH_STEPS;
+                v = (float(segment) + (high_s ? 1.0 : 0.0))
+                    / float(GLOW_SEGMENTS);
+                u = right_wall ? 1.0 : 0.0;
+                depth = (float(depth_step) + (high_t ? 1.0 : 0.0))
+                    / float(VEIL_CURVED_DEPTH_STEPS);
+                veil_wall = right_wall ? 4 : 3;
+            } else {
+                bool top_wall = quad == wall_quads * 2 + 1;
+                v = top_wall ? 1.0 : 0.0;
+                u = high_s ? 1.0 : 0.0;
+                depth = high_t ? 1.0 : 0.0;
+                veil_wall = top_wall ? 2 : 1;
+            }
         } else {
-            depth = high_t ? 1.0 : 0.0;
-            if (quad < GLOW_SEGMENTS * 2) {
-                bool top_wall = quad >= GLOW_SEGMENTS;
-                int segment = quad % GLOW_SEGMENTS;
+            int wall_quads = GLOW_SEGMENTS * VEIL_CURVED_DEPTH_STEPS;
+            if (quad < wall_quads * 2) {
+                bool top_wall = quad >= wall_quads;
+                int within = top_wall ? quad - wall_quads : quad;
+                int segment = within / VEIL_CURVED_DEPTH_STEPS;
+                int depth_step = within % VEIL_CURVED_DEPTH_STEPS;
                 u = (float(segment) + (high_s ? 1.0 : 0.0))
                     / float(GLOW_SEGMENTS);
                 v = top_wall ? 1.0 : 0.0;
+                depth = (float(depth_step) + (high_t ? 1.0 : 0.0))
+                    / float(VEIL_CURVED_DEPTH_STEPS);
+                veil_wall = top_wall ? 2 : 1;
             } else {
-                bool right_wall = quad == GLOW_SEGMENTS * 2 + 1;
+                bool right_wall = quad == wall_quads * 2 + 1;
                 u = right_wall ? 1.0 : 0.0;
                 v = high_s ? 1.0 : 0.0;
+                depth = high_t ? 1.0 : 0.0;
+                veil_wall = right_wall ? 4 : 3;
             }
         }
         vec3 rear = soft_edge_support_surface(vec2(u, v));
@@ -425,5 +489,6 @@ void main() {
         position = shell_surface(side, radial_t, along, texture_uv);
         effect_uv = vec2(radial_t, 0.0);
     }
+    world_position = position;
     gl_Position = screen.view_projection * vec4(position, 1.0);
 }

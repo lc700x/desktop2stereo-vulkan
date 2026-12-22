@@ -141,7 +141,7 @@
       "descriptor_bindings": [
         {"set": 0, "binding": 1, "kind": "storage_buffer", "access": "read_only", "format": null}
       ],
-      "push_constants_size": 128,
+      "push_constants_size": 144,
       "precision": "fp32"
     },
     {
@@ -176,7 +176,7 @@
         {"set": 0, "binding": 0, "kind": "combined_image_sampler", "access": "read_only", "format": null},
         {"set": 0, "binding": 1, "kind": "storage_buffer", "access": "read_only", "format": null}
       ],
-      "push_constants_size": 128,
+      "push_constants_size": 144,
       "precision": "fp32"
     },
     {
@@ -188,7 +188,7 @@
       "descriptor_bindings": [
         {"set": 0, "binding": 1, "kind": "storage_buffer", "access": "read_only", "format": null}
       ],
-      "push_constants_size": 128,
+      "push_constants_size": 144,
       "precision": "fp32"
     },
     {
@@ -201,7 +201,7 @@
         {"set": 0, "binding": 0, "kind": "combined_image_sampler", "access": "read_only", "format": null},
         {"set": 0, "binding": 1, "kind": "storage_buffer", "access": "read_only", "format": null}
       ],
-      "push_constants_size": 128,
+      "push_constants_size": 144,
       "precision": "fp32"
     },
     {

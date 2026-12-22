@@ -449,6 +449,8 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
             return bool(values.get("cross_eyed", False))
         if key == "glow:edge_softening":
             return bool(values.get(key, False))
+        if key == "screen:curve_vertical":
+            return bool(values.get(key, False))
         if key.startswith("glow:"):
             return key == f"glow:{values.get('glow:mode', 'off')}"
         if key.startswith("room:model:"):

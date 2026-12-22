@@ -259,8 +259,8 @@ void main() {
     }
 
     // A fixed stratified 8x8 reduction bounds work independently of source
-    // resolution. Veil uses scale 1, while Glow and Surround use the old
-    // broad MIP footprint without creating CPU mipmaps.
+    // resolution. Glow and Surround keep the old broad MIP footprint; Veil
+    // uses the narrow base footprint so all four screen borders stay exact.
     vec3 total = vec3(0.0);
     for (uint sample_y = 0u; sample_y < 8u; ++sample_y) {
         for (uint sample_x = 0u; sample_x < 8u; ++sample_x) {

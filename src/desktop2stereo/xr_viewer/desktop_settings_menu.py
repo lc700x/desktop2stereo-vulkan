@@ -731,6 +731,8 @@ def _toggle_value_for(key: str, values: dict[str, Any]) -> bool:
         return bool(values.get(key, True))
     if key == "screen:dynamic_crop":
         return bool(values.get("screen:dynamic_crop", False))
+    if key == "screen:curve_vertical":
+        return bool(values.get(key, False))
     return bool(values.get(key, False))
 
 
@@ -761,6 +763,8 @@ def _control_is_selected(key: str, values: dict[str, Any]) -> bool:
             return False
         return abs(angle - target) < 1e-3
     if key == "glow:edge_softening":
+        return bool(values.get(key, False))
+    if key == "screen:curve_vertical":
         return bool(values.get(key, False))
     if key.startswith("glow:"):
         return key == f"glow:{values.get('glow:mode', 'off')}"
@@ -1429,6 +1433,34 @@ def _run_flet_desktop_settings_app(
                     spacing=_FLET_INNER_SPACING,
                 )
 
+            def render_toggle(control: Any) -> Any:
+                key = str(control.key)
+                toggle = ft.Switch(
+                    label=translate(str(control.label)),
+                    label_position=ft.LabelPosition.LEFT,
+                    label_text_style=ft.TextStyle(
+                        size=14,
+                        color=_menu_color("text_primary"),
+                    ),
+                    value=_toggle_value_for(key, values),
+                    active_color=_menu_color("text_primary"),
+                    active_track_color=_menu_color("switch_track_active"),
+                    inactive_thumb_color=_menu_color("text_primary"),
+                    inactive_track_color=_menu_color("track"),
+                    focus_color=_menu_color("primary_hover"),
+                    hover_color=_menu_color("primary_hover_container"),
+                    track_outline_color=_menu_color("surface_container"),
+                    disabled=not bool(control.enabled),
+                    on_change=lambda event, toggle_key=key: queue_action(
+                        toggle_key,
+                        bool(event.control.value)
+                        if toggle_key in {"glow:edge_softening", "screen:curve_vertical"}
+                        else None,
+                    ),
+                )
+                toggle_widgets[key] = toggle
+                return toggle
+
             def curvature_tile(control: Any) -> Any:
                 key = str(control.key)
                 selected = _control_is_selected(key, values)
@@ -1551,6 +1583,13 @@ def _run_flet_desktop_settings_app(
                     for item in shape_details:
                         if str(item.kind) == "slider":
                             children.append(render_slider(item))
+                        elif str(item.kind) == "toggle":
+                            children.append(
+                                ft.Row(
+                                    controls=[render_toggle(item)],
+                                    alignment=ft.MainAxisAlignment.START,
+                                )
+                            )
                 elif group_key == "screen_rotation":
                     rotation_items = [
                         item for item in items
@@ -1589,27 +1628,7 @@ def _run_flet_desktop_settings_app(
                             children.append(render_slider(item))
                         elif str(item.kind) == "toggle":
                             flush_buttons()
-                            toggle = ft.Switch(
-                                label=translate(str(item.label)),
-                                label_position=ft.LabelPosition.LEFT,
-                                label_text_style=ft.TextStyle(
-                                    size=14,
-                                    color=_menu_color("text_primary"),
-                                ),
-                                value=_toggle_value_for(str(item.key), values),
-                                active_color=_menu_color("text_primary"),
-                                active_track_color=_menu_color("switch_track_active"),
-                                inactive_thumb_color=_menu_color("text_primary"),
-                                inactive_track_color=_menu_color("track"),
-                                focus_color=_menu_color("primary_hover"),
-                                hover_color=_menu_color("primary_hover_container"),
-                                track_outline_color=_menu_color("surface_container"),
-                                disabled=not bool(item.enabled),
-                                on_change=lambda event, toggle_key=str(item.key): queue_action(
-                                    toggle_key, bool(event.control.value) if toggle_key == "glow:edge_softening" else None,
-                                ),
-                            )
-                            toggle_widgets[str(item.key)] = toggle
+                            toggle = render_toggle(item)
                             if item.key == "glow:edge_softening":
                                 footer_switch = toggle
                             else:
@@ -1657,10 +1676,18 @@ def _run_flet_desktop_settings_app(
                         str(item.key) == "screen:curve_half_angle_deg"
                         for item in items
                     )
+                    vertical_curve = any(
+                        str(item.key) == "screen:curve_vertical"
+                        for item in items
+                    )
                     group_card_height = (
                         2 * _FLET_GROUP_PADDING
                         + _compact_flet_dimension(80)
                         + _FLET_SPACING
+                        + (
+                            _FLET_SPACING + _compact_flet_dimension(48)
+                            if vertical_curve else 0
+                        )
                         + (_compact_flet_dimension(104) + _FLET_SPACING if custom_curve else 0)
                         + (_FLET_SECONDARY_BUTTON_HEIGHT + _FLET_SPACING if reset_items else 0)
                     )

@@ -376,6 +376,7 @@ def test_screen_quad_and_curved_crop_layers_across_all_room_profiles(monkeypatch
         height = float(authored.get("height", width * 9.0 / 16.0))
         rotation = tuple(authored.get("rotation_deg", (0.0, 0.0, 0.0)))
         presenter._filament_screen = ((0.0, 1.6, -3.0), width, height, rotation)
+        presenter._screen_curve_axis = "horizontal"
         for curved, expected in ((False, "Quad"), (True, "CylinderKHR")):
             presenter._screen_curved = curved
             presenter._screen_curve_half_angle = 0.72 if curved else 0.0
@@ -389,3 +390,20 @@ def test_screen_quad_and_curved_crop_layers_across_all_room_profiles(monkeypatch
                 position, size, rotation, key=key,
             )
             assert crop_layer["type"] == expected, profile_path.parent.name
+
+        presenter._screen_curve_axis = "vertical"
+        presenter._screen_curved = True
+        presenter._screen_curve_half_angle = 0.72
+        layers, types = presenter._build_screen_quad_layers()
+        assert types == ["CylinderKHR", "CylinderKHR"], profile_path.parent.name
+        spec = presenter._screen_exterior_handle_spec()
+        assert spec is not None, profile_path.parent.name
+        key, texture, position, size, rotation = spec
+        crop_layers = presenter._make_tool_quad_layer(
+            {"swapchain": "crop-tools"}, texture.shape[1], texture.shape[0],
+            position, size, rotation, key=key,
+        )
+        assert isinstance(crop_layers, list), profile_path.parent.name
+        assert crop_layers, profile_path.parent.name
+        assert all(layer["type"] == "Quad" for layer in crop_layers), profile_path.parent.name
+        presenter._screen_curve_axis = "horizontal"

@@ -213,7 +213,8 @@ def test_preview_screen_uses_submitted_quad_filter_and_exact_content_fit() -> No
     assert "screen_fit = self._room_screen_fit_ratio" in source
     assert '"content_fit_ratio": screen_fit' in source
     assert "_projection_screen_sampling_constants(" in source
-    assert "allow_direct_quad=self._preview_queue is None" in screen_source
+    assert "allow_direct_quad=(" in screen_source
+    assert "transpose_mode == 0" in screen_source
 
 
 def test_preview_overlay_pipeline_preserves_source_alpha() -> None:

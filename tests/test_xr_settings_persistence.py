@@ -55,7 +55,14 @@ def test_save_yaml_does_not_rewrite_identical_content(tmp_path) -> None:
 def test_gui_save_preserves_newer_headset_settings_for_next_launch(tmp_path) -> None:
     path = str(tmp_path / "settings.yaml")
     latest = {
-        "OpenXR Screen States": {"Default": {"width": 2.8, "position": [0, 1.4, -3]}},
+        "OpenXR Screen States": {
+            "Default": {
+                "width": 2.8,
+                "position": [0, 1.4, -3],
+                "curved": True,
+                "curve_axis": "vertical",
+            }
+        },
         "OpenXR Room Settings": {"Default": {"seat_index": 2}},
         "OpenXR Glow Modes": {"Default": "veil"},
         "OpenXR Glow Transparency": {"Default": 0.45},

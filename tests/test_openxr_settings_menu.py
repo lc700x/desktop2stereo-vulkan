@@ -412,6 +412,7 @@ def test_screen_rotation_buttons_align_to_slider_edges_and_have_equal_spacing():
     shape_bottom = shape_group.rect[3] * SETTINGS_MENU_TEXTURE_SIZE[1]
     rotation_top = rotation_group.rect[1] * SETTINGS_MENU_TEXTURE_SIZE[1]
     shape_control_bottom = controls["screen:type:deep"].rect[3] * height
+    vertical_toggle = controls["screen:curve_vertical"]
     shape_reset = controls["reset:screen_shape"]
     rotation_reset = controls["reset:screen_rotation"]
     placement_group = next(
@@ -419,7 +420,10 @@ def test_screen_rotation_buttons_align_to_slider_edges_and_have_equal_spacing():
     )
     assert row_center == pytest.approx(rotation_center)
     assert rotation_top - shape_bottom == pytest.approx(_MENU_CONTROL_GAP)
-    assert shape_reset.rect[1] * height - shape_control_bottom == pytest.approx(
+    assert vertical_toggle.rect[1] * height - shape_control_bottom == pytest.approx(
+        _MENU_CONTROL_GAP
+    )
+    assert shape_reset.rect[1] * height - vertical_toggle.rect[3] * height == pytest.approx(
         _MENU_CONTROL_GAP
     )
     assert (shape_reset.rect[3] - shape_reset.rect[1]) * height == pytest.approx(
@@ -1097,8 +1101,8 @@ def test_card_resets_stay_in_their_group_and_hit_test(tab, section, reset_keys):
 def test_group_cards_use_balanced_insets_and_consistent_vertical_gaps():
     menu = OpenXrSettingsMenu()
     cases = (
-        ("screen", "screen_shape", "screen_rotation", 144, 344, 360, 544, 16),
-        ("screen", "screen_rotation", "screen_placement", 360, 544, 560, 968, 16),
+        ("screen", "screen_shape", "screen_rotation", 144, 408, 424, 608, 16),
+        ("screen", "screen_rotation", "screen_placement", 424, 608, 624, 1032, 16),
         ("glow", "glow_modes", "glow_transparency", 88, 368, 384, 600, 16),
     )
     for (
@@ -1358,3 +1362,27 @@ def test_slider_step_icon_buttons_disable_at_their_value_limits():
         ((minus.rect[0] + minus.rect[2]) / 2, (minus.rect[1] + minus.rect[3]) / 2),
         values={slider_key: slider.minimum},
     ) is None
+
+
+def test_vertical_curve_toggle_lives_in_screen_shape_and_is_disabled_when_flat():
+    menu = OpenXrSettingsMenu()
+    menu.set_tab("screen")
+
+    flat = {control.key: control for control in menu.controls(
+        allow_curve=True, values={"screen:curve": False, "screen:curve_half_angle": 0.0}
+    )}
+    curved = {control.key: control for control in menu.controls(
+        allow_curve=True, values={"screen:curve": True, "screen:curve_half_angle": 0.72}
+    )}
+    locked = {control.key: control for control in menu.controls(
+        allow_curve=False, values={"screen:curve": True, "screen:curve_half_angle": 0.72}
+    )}
+
+    toggle = curved["screen:curve_vertical"]
+    assert (toggle.label, toggle.kind, toggle.group) == (
+        "Vertical", "toggle", "screen_shape",
+    )
+    assert toggle.enabled is True
+    assert flat["screen:curve_vertical"].enabled is False
+    assert locked["screen:curve_vertical"].enabled is False
+    assert flat["screen:curve_vertical"].rect[1] < flat["reset:screen_shape"].rect[1]

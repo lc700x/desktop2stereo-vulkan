@@ -749,3 +749,34 @@ def test_flet_launcher_starts_visible_and_restores_after_panel_and_hide(monkeypa
         (1, 1, 760, 650),
     ]
     assert window.destroyed is True
+
+
+def test_flet_vertical_curve_switch_reflects_shared_values_and_dispatches_bool():
+    import inspect
+    from gui.localization import gettext_for
+    from xr_viewer import desktop_settings_menu
+    from xr_viewer.desktop_settings_menu import (
+        _control_is_selected,
+        _shape_group_items,
+        _toggle_value_for,
+    )
+
+    assert _toggle_value_for("screen:curve_vertical", {}) is False
+    assert _toggle_value_for("screen:curve_vertical", {"screen:curve_vertical": True}) is True
+    assert _control_is_selected("screen:curve_vertical", {"screen:curve_vertical": True})
+    assert not _control_is_selected("screen:curve_vertical", {"screen:curve_vertical": False})
+    assert gettext_for("EN", "Vertical") == "Vertical"
+    assert gettext_for("CN", "Vertical") == "竖向"
+
+    presets, details = _shape_group_items([
+        _control("screen:type:flat", label="Flat"),
+        _control("screen:curve_vertical", label="Vertical", kind="toggle"),
+    ])
+    assert [item.key for item in presets] == ["screen:type:flat"]
+    assert [item.key for item in details] == ["screen:curve_vertical"]
+
+    source = inspect.getsource(desktop_settings_menu)
+    assert 'toggle_key in {"glow:edge_softening", "screen:curve_vertical"}' in source
+    assert "bool(event.control.value)" in source
+    assert "disabled=not bool(control.enabled)" in source
+    assert 'str(item.key) == "screen:curve_vertical"' in source

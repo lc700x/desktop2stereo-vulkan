@@ -31,7 +31,12 @@ class VulkanProjectionScreenPass:
     _GLOW_FLAT_VERTEX_COUNT = 8 * 6
     _GLOW_CURVED_VERTEX_COUNT = 388 * 6
     _VEIL_FLAT_VERTEX_COUNT = 4 * 8 * 8 * 6
-    _VEIL_CURVED_VERTEX_COUNT = (_GLOW_SEGMENTS * 2 + 2) * 6
+    # Curved Veil keeps 64 rim segments per top/bottom wall and eight depth
+    # steps so the interpolated wall parameters stay straight on screen.
+    _VEIL_CURVED_DEPTH_STEPS = 8
+    _VEIL_CURVED_VERTEX_COUNT = (
+        _GLOW_SEGMENTS * _VEIL_CURVED_DEPTH_STEPS * 2 + 2
+    ) * 6
     _SURROUND_VERTEX_COUNT = (
         4 * _GLOW_SHELL_RADIAL_SEGMENTS * _GLOW_SHELL_SEGMENTS * 6
     )
@@ -39,7 +44,7 @@ class VulkanProjectionScreenPass:
     _LASER_PARAM_SIZE = 80
     _CONTROLLER_PROXY_VERTEX_COUNT = 96
     _CONTROLLER_OVERLAY_PARAM_SIZE = 288
-    _PUSH_CONSTANT_SIZE = 128
+    _PUSH_CONSTANT_SIZE = 144
     _DESCRIPTOR_COUNT = 6
     _PREVIEW_DESCRIPTOR_COUNT = 64
     _QUALITY_SLOT_COUNT = 3
@@ -2629,6 +2634,8 @@ class VulkanProjectionScreenPass:
                         target_rect=item.get("target_rect"),
                         edge_pixels=float(item.get("edge_pixels", 0.0)),
                         edge_crop=item.get("edge_crop", (0.0, 0.0, 1.0, 1.0)),
+                        transpose_mode=int(item.get("transpose_mode", 0)),
+                        image_size=item.get("image_size"),
                     )
                 )
             except ValueError:
@@ -2767,9 +2774,11 @@ class VulkanProjectionScreenPass:
         )
         # The Quad copy has no scale, crop or color conversion at this extent.
         # Let RCAS write straight into the acquired eye images in that case.
+        # A transposed vertical-curved copy also needs the final shader pass.
         direct_quad = final_copy and use_rcas and allow_direct_quad and all(
             (int(item["target"].width), int(item["target"].height)) == (quality_width, quality_height)
             and item.get("target_rect") in (None, (0, 0, quality_width, quality_height))
+            and int(item.get("transpose_mode", 0)) == 0
             for item in draws
         )
         if self._quality_chain_oom_active:
@@ -2900,6 +2909,8 @@ class VulkanProjectionScreenPass:
                     target_rect=item.get("target_rect"),
                     edge_pixels=float(item.get("edge_pixels", 0.0)),
                     edge_crop=item.get("edge_crop", (0.0, 0.0, 1.0, 1.0)),
+                    transpose_mode=int(item.get("transpose_mode", 0)),
+                    image_size=item.get("image_size"),
                 )
             else:
                 screen_draw = self._prepare_draw(
@@ -3221,6 +3232,8 @@ class VulkanProjectionScreenPass:
         target_rect: tuple[int, int, int, int] | None = None,
         edge_pixels: float = 0.0,
         edge_crop: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
+        transpose_mode: int = 0,
+        image_size: tuple[float, float] | None = None,
     ) -> dict[str, Any]:
         if self.copy_pipeline is None or self.copy_pipeline_layout is None:
             raise RuntimeError("Vulkan projection mip copy pass is unavailable")
@@ -3258,6 +3271,13 @@ class VulkanProjectionScreenPass:
             None,
         )
         _view, framebuffer = self._target_view_and_framebuffer(target, 0)
+        # extent_edge.xy describes the media pixels; a transposed final copy
+        # writes a rotated swapchain extent, so callers pass the media size.
+        image_width, image_height = (
+            (float(image_size[0]), float(image_size[1]))
+            if image_size is not None
+            else (float(target.width), float(target.height))
+        )
         return {
             "source": source,
             "target": target,
@@ -3267,8 +3287,9 @@ class VulkanProjectionScreenPass:
             "descriptor_index": descriptor_index,
             "target_old_layout": self.context.image_state(target.image).layout,
             "source_ready_in_submission": bool(source_ready_in_submission),
+            "transpose_mode": int(transpose_mode),
             "payload": self.vk.ffi.new("char[]", struct.pack(
-                "<8f", float(target.width), float(target.height), edge_pixels, 0.0, *edge_crop,
+                "<8f", image_width, image_height, edge_pixels, float(transpose_mode), *edge_crop,
             )),
             "payload_size": 32,
         }

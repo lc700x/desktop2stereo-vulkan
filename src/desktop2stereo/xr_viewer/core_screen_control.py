@@ -346,12 +346,21 @@ class CoreScreenControlMixin:
         profile['screen_light_intensity'] = round(float(getattr(self, '_screen_light_intensity', 3.5)), 2)
         if 'screen' in profile and isinstance(profile['screen'], dict):
             profile['screen']['curved'] = bool(self._screen_curved)
+            if self._screen_curved:
+                profile['screen']['curve_axis'] = (
+                    'vertical'
+                    if getattr(self, '_screen_curve_axis', 'horizontal') == 'vertical'
+                    else 'horizontal'
+                )
+            else:
+                profile['screen']['curve_axis'] = 'none'
         try:
             with open(profile_path, 'w', encoding='utf-8') as f:
                 json.dump(profile, f, indent=2, ensure_ascii=False)
             print(
                 f"[OpenXRViewer] Saved view_pose to {profile_path}: "
-                f"x={vp['x']} y={vp['y']} z={vp['z']} angle={vp['angle']} curved={self._screen_curved}"
+                f"x={vp['x']} y={vp['y']} z={vp['z']} angle={vp['angle']} curved={self._screen_curved} "
+                f"curve_axis={getattr(self, '_screen_curve_axis', 'horizontal')}"
             )
         except Exception as exc:
             print(f"[OpenXRViewer] Failed to save profile: {exc}")
