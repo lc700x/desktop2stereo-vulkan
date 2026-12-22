@@ -237,7 +237,7 @@ Glow：
 当前进度：Glow Compute 输出已标记为 `vulkan_projection_composer` 所有的
 latest-frame 资源，Presenter 不再用 Filament Glow 外部图像 ABI 判断该资源是否可用。
 主 SBS RenderPass 保持不透明绘制；此前将 Glow 图像覆盖整块 SBS 的临时 overlay 已删除。
-四态显示逻辑已迁入 Vulkan Graphics：`Glow` 使用随屏幕移动、旋转、缩放和曲率更新的 64 段内外边缘几何；`Veil` 使用 8×8 四壁体积或 64 段曲面边界；`Surround` 使用四条 48×96 测地条带连接屏幕边缘与头部椭球光壳；`Off` 不提交特效。`Glow/Veil` 在不透明 SBS 后通过 `LOAD` RenderPass 绘制；`Surround` 保持旧 Filament 的背景 Scene 顺序，先清屏并绘制加法光壳，再由 `LOAD` RenderPass 绘制不透明 SBS 将屏幕范围遮住。Vulkan Compute 仍只负责 Glow 源纹理预处理和区域平均，不重复实现显示几何。每 descriptor slot 使用独立有界状态缓冲，禁止整屏覆盖和无界资源累积。Presenter 已不再调用 Filament Glow 更新函数，旧 `filament_bridge_set_glow_*` ABI、native Glow 模块和 Python ctypes 绑定均已删除。`openxr_vulkan_composer_glow` 用于确认成功提交。
+四态显示逻辑已迁入 Vulkan Graphics：`Glow` 使用随屏幕移动、旋转、缩放和曲率更新的 64 段内外边缘几何；`Veil` 使用与 `Glow` 同深度的屏幕平面/曲率四边外延光带（8×8 平面或 64 段曲面）；`Surround` 使用四条 48×96 测地条带连接屏幕边缘与头部椭球光壳；`Off` 不提交特效。`Glow/Veil` 在不透明 SBS 后通过 `LOAD` RenderPass 绘制；`Surround` 保持旧 Filament 的背景 Scene 顺序，先清屏并绘制加法光壳，再由 `LOAD` RenderPass 绘制不透明 SBS 将屏幕范围遮住。Vulkan Compute 仍只负责 Glow 源纹理预处理和区域平均，不重复实现显示几何。每 descriptor slot 使用独立有界状态缓冲，禁止整屏覆盖和无界资源累积。Presenter 已不再调用 Filament Glow 更新函数，旧 `filament_bridge_set_glow_*` ABI、native Glow 模块和 Python ctypes 绑定均已删除。`openxr_vulkan_composer_glow` 用于确认成功提交。
 
 完成条件：激光遮挡、Glow 四态和 latest-frame 复用正确；Glow 线程不阻塞主屏幕。
 

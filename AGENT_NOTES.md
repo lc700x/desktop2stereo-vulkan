@@ -354,7 +354,7 @@ Session: get local viewer + OpenXR running on AMD (ROCm) with GPU zero-copy (esp
     D2S_ROCm_TORCH_GLOW=1) and confirm glow renders + no crash.
   * Consistency verified headless: rocm_torch_glow_source.py math == shaders/
     d2s_glow_source.comp (8x8 stratified screen-light reduction; glow sample
-    y-mirror + max(base_footprint, prefilter_scale=256 glow/surround, 1 veil);
+    y-mirror + max(base_footprint, prefilter_scale=256 glow/surround/veil);
     320x180 RGBA8; temporal mix; 24-value edge lights top8/right4/bottom8/left4).
     Only transport differs (host-staging vs Vulkan compute) - output is
     pixel-equivalent, so visible glow matches NVIDIA path.

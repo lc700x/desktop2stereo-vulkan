@@ -1,5 +1,14 @@
 # Desktop2Stereo Vulkan 项目日志
 
+## 开发版修复（尚未并入 v3.0beta4 归档）
+
+- 修复快速反复切换曲面/平面与竖向开关时 VDXR 的 `LayerLimitExceededError` / `VkErrorDeviceLost`：Quad 与 Glow Quad 交换链按尺寸短时缓存复用（5 秒、最多 2 个历史尺寸）并在帧边界延迟释放旧交换链，避免切换瞬间销毁仍在合成的 4K 图像；`xrEndFrame` 遇到图层数超限时自动丢弃尾部可选图层并记录上限供后续帧裁剪；Vulkan 设备已丢失时直接终止而不重复重建合成器。本地 OpenXR-Simulator 10 次 0.25 秒间隔连续切换全部成功，交换链仅创建 2 次、复用 9 次（`docs/evidence/20261222-veil-edge-color.md`）。
+- 新增 OpenXR 曲面“竖向（Vertical）”开关：在共享 Screen shape 菜单（桌面镜像与头显菜单同步）新增 `screen:curve_vertical`，方向持久化到 `OpenXR Screen States.curve_axis`，平面模式下开关禁用置灰但保留方向记忆，Reset 回横向；竖向曲率按屏幕高度计算（`radius = height / (2 * half_angle)`），屏幕层保持 `CylinderKHR` 滚转 +90° 并纵向转置交换链（`extent=1080x1920`），屏幕、Glow/Veil、CPU 射线与软边取色统一竖向几何；本地 OpenXR-Simulator 实跑确认四象限朝向/接缝通过、边界直线拟合最大残差 ≤0.995 px、菜单关闭重开位姿不变及持久化重载恢复竖向（见 `docs/evidence/20261222-veil-edge-color.md`）。
+- 修复 OpenXR `Veil` 光幕颜色：四周改为直接按屏幕边框交点采样 `prefilter_scale=1.0` 的边缘保真颜色图（CUDA/Vulkan 与 ROCm 路径一致），修正上下颠倒与 256 源像素全局预过滤导致的颜色不匹配及偏暗；`veil_edge_color` 保留一纹素局部模糊，`falloff` 按深度衰减，软屏幕边缘支撑面（`soft_edge_support_surface`）保持不变；开启 `OpenXR Soft Screen Edges` 时采样盒同步按 `0.062` 内缩边移到内边（不再误采外侧柔化带边缘）。本地 OpenXR-Simulator 四色边框测试图验收双眼四边与屏幕边缘像素误差为 0（见 `docs/evidence/20261222-veil-edge-color.md`）。
+- 修复 OpenXR 曲面（CylinderKHR）Veil 左右侧壁射线折线：顶点着色器输出世界坐标与墙面标识，曲面顶/底壁按 `VEIL_CURVED_DEPTH_STEPS=8` 深度细分（共 512 条带，左右侧壁各一四边形），片元着色器由世界坐标反算侧壁/平面墙 UV（`veil_side_uv` / `veil_flat_horizontal_uv`），使等 `v` 纹理行与世界射线保持直线；本地 OpenXR-Simulator 实跑双眼墙面颜色边界直线拟合最大残差 0.10–0.19 px，侧壁横向界线全程 307.5 px（`docs/evidence/20261222-veil-edge-color.md`）。
+- Glow / Veil 模式启用屏幕 KHR Quad / CylinderKHR 合成层并分离渲染：移除 `glow_requires_projection` 对屏幕 Quad 重投影的阻断，屏幕始终走 Quad/CylinderKHR 层，Glow/Veil 保留在独立 per-eye Projection 层绘制于屏幕层之下；实跑日志确认 `Screen composition layers active: types=CylinderKHR+CylinderKHR` 且 `Glow draw: glow/veil pass executed mode=2`，光效与屏幕相对位置及叠加视觉效果不变。
+- 恢复 OpenXR `Veil` 光效几何为旧版实现：光幕四壁自屏幕边缘（平面 Quad 与曲面 CylinderKHR 同一路径，曲面顶/底沿 64 段弧面、左右各一四边形）过渡到 `veil_front` 的头前面板，并移除逐眼水平偏移（`screen.size_curve.w` 与 `_veil_eye_alignment_push_constants`）；屏幕合成层（Quad / CylinderKHR）与软屏幕边缘虚化逻辑未改动。
+
 ## 2026-11-29 · v3.0beta3（对比 2026-11-01 打包版本）
 
 - 本地 Viewer 新增缓冲式 HDR 3D 播放器、媒体浏览器、绝对进度/音量控制与音画同步；补齐 40/120 FPS 节奏策略、精确深度复用与端到端 cadence 观测，减少卡顿和撕裂。
