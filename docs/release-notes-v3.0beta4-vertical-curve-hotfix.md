@@ -3,9 +3,9 @@
 本地增量 ZIP 补丁（未上传 GitHub Release），适用于已安装的 `v3.0beta4` Windows 便携版三个变体（CUDA / ROCm RDNA1–3 / ROCm gfx1200–gfx1201）。补丁仅替换 `src/desktop2stereo/` 下相对基线提交变化的 35 个应用文件，**不包含** Python 环境、`src/desktop2stereo/settings.yaml`、日志或模型权重。
 
 - 基线提交：`989f4ccff40eaa2e795ae2b0611ad68c4b971d5d`（`v3.0beta4` 完整包）
-- 补丁提交：`9ffa5e96`（`main`）
+- 补丁提交：`5f49f432`（`main`）
 - 交付目录：[`dist/windows-portable/v3.0beta4-vertical-curve-hotfix/`](../dist/windows-portable/v3.0beta4-vertical-curve-hotfix/)
-- 一键下载包：[`Desktop2Stereo-v3.0beta4-vertical-curve-hotfix-package.zip`](../dist/windows-portable/v3.0beta4-vertical-curve-hotfix/Desktop2Stereo-v3.0beta4-vertical-curve-hotfix-package.zip)（SHA256 `d876143bbeb1487646d34241896ead803992605e3656d0d63bc33a8215790dab`）
+- 一键下载包：[`Desktop2Stereo-v3.0beta4-vertical-curve-hotfix-package.zip`](../dist/windows-portable/v3.0beta4-vertical-curve-hotfix/Desktop2Stereo-v3.0beta4-vertical-curve-hotfix-package.zip)（5,192,613 bytes，SHA256 `0903fc2e72061e30883dadbb883e4b42319b5a7e6d8f59c66315c43f3e01ef7f`）
 - 核心补丁：[`Desktop2Stereo-v3.0beta4-vertical-curve-hotfix.zip`](../dist/windows-portable/v3.0beta4-vertical-curve-hotfix/Desktop2Stereo-v3.0beta4-vertical-curve-hotfix.zip)（5,203,781 bytes，SHA256 `e4080ddf67b6b9943db83dc5a59be8db8e75b30ee0e4808e6ef7f74f5abca45b`）
 - 清单与校验：[`PATCH_MANIFEST.json`](../dist/windows-portable/v3.0beta4-vertical-curve-hotfix/PATCH_MANIFEST.json)、[`PATCH_SHA256SUMS.txt`](../dist/windows-portable/v3.0beta4-vertical-curve-hotfix/PATCH_SHA256SUMS.txt)
 
