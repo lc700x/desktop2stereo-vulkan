@@ -289,6 +289,29 @@ with no `LayerLimitExceededError` or device loss. New tests:
 `test_presenter_recovers_from_layer_limit_exceeded_and_caps_future_frames` and
 `test_quad_swapchains_reuse_extent_during_rapid_orientation_toggle`.
 
+### AMD GPU (RX 9060 XT / ROCm) OpenXR-Simulator validation
+
+Run with `D2S_VULKAN_GPU_BACKEND=rocm` and `D2S_ROCm_TORCH_GLOW=1` in the
+ROCm Python environment (`src/python3/python.exe`), against the local
+OpenXR-Simulator:
+
+* Vertical curved run (`app_amd_rocm_vertical.log`, `amd_rocm_vertical_right.capture.jpg`,
+  `amd_rocm_vertical_left.capture.jpg`): backend reports
+  `Using ROCm device: AMD Radeon RX 9060 XT`; logs confirm
+  `types=CylinderKHR+CylinderKHR ... axis=vertical ... extent=1080x1920`,
+  `Screen Quad Reprojection ... axis=vertical`, and `Glow draw: glow/veil pass
+  executed mode=2 draws=2`. Both eyes show the four-quadrant screen with correct
+  R/G/B/Y orientation and vertical curvature. Known ROCm limitation in this
+  environment: `Glow diag ... screen_light=(0.0, 0.0, 0.0)` on the HIP→Vulkan
+  external-memory copy (ROCm LUID `0x1e5d1` vs Vulkan LUID `0x1a733`, host
+  staging fallback), so Veil wall colour is dark on ROCm while geometry and
+  screen composition are correct. `D2S_VULKAN_GPU_BACKEND=vulkan_host` remains
+  the validated path for Veil edge colour on AMD.
+* Rapid toggle run (`app_amd_rocm_rapid_toggle.log`, `rapid_toggle_results.json`):
+  10 consecutive `toggle_vertical` commands at 0.25 s intervals all succeeded;
+  Quad swapchains were created twice (`1920x1080`, `1080x1920`) and reused 9
+  times, with no `LayerLimitExceededError`, `VkErrorDeviceLost`, or crash.
+
 Validation helpers in `.ci-artifacts/veil-validation/` (`launch_hide_cursor.py`,
 `launch_probe_menu.py`, `sim_ray_click.py`, `sim_action.py`,
 `compute_control_pixel.py`, `validate_vertical_geometry.py`, `openxr_sim_disasm.txt`)
