@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from path_config import APP_ROOT
 
 from path_config import APP_ROOT
@@ -187,3 +189,18 @@ def test_glow_shader_and_spirv_are_checked_in_together() -> None:
     assert "params.write_glow == 0u" in source
     assert "glow_history[history_index]" in source
     assert spirv[:4] == b"\x03\x02#\x07"
+
+
+def test_glow_host_input_shrinks_a_gpu_tensor_before_reading_it_back() -> None:
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("requires a CUDA or HIP device")
+    backend = VulkanGlowSourceComputeBackend.__new__(VulkanGlowSourceComputeBackend)
+    source = torch.rand(1, 3, 1080, 1920, device="cuda")
+
+    value = backend._prepare_host_source(source)
+
+    assert value.shape == (1, 3, 288, 512)
+    assert value.flags["C_CONTIGUOUS"]
+    # Same pixels as the same-adapter path, so the effect looks identical.
+    assert (value == backend._prepare_tensor_source(source).cpu().numpy()).all()

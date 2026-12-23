@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import math
 import os
 import struct
+import sys
 import threading
 import time
 from typing import Any
@@ -371,6 +372,9 @@ class VulkanGlowSourceComputeBackend:
     def _prepare_source(self, source: Any):
         if self._host_input:
             return self._prepare_host_source(source)
+        return self._prepare_tensor_source(source)
+
+    def _prepare_tensor_source(self, source: Any):
         import torch
 
         if not isinstance(source, torch.Tensor) or not source.is_cuda:
@@ -410,9 +414,13 @@ class VulkanGlowSourceComputeBackend:
         return value.contiguous()
 
     def _prepare_host_source(self, source: Any):
-        """Downsample a CPU RGBA image for the safe cross-adapter glow path."""
+        """Downsample an image for the safe cross-adapter glow path."""
         import numpy as np
 
+        torch = sys.modules.get("torch")
+        if torch is not None and isinstance(source, torch.Tensor) and source.is_cuda:
+            # Shrink on the GPU that owns the frame; only the small copy crosses.
+            return self._prepare_tensor_source(source).cpu().numpy()
         value = np.asarray(source)
         if value.ndim == 4:
             if value.shape[0] != 1:

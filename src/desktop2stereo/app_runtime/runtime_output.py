@@ -161,6 +161,7 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
         self._cross_adapter_gpu_bridge_attempted = False
         self._cross_adapter_gpu_bridge_error = None
         self._cross_adapter_cuda_stream = None
+        self._cross_adapter_glow_stream = None
 
         self._screen_light_last_submit = 0.0
 
@@ -403,7 +404,15 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
                 self._update_screen_light_sample(left, right)
             glow_source = getattr(runtime_result, "source_rgb", None)
             glow_source = glow_source if glow_source is not None else left
-            glow_metadata = self._update_glow_gpu_source(glow_source, frame_id=frame_id)
+            # The Glow copy to host memory blocks on its CUDA stream. Give it
+            # one that holds neither inference work nor the eye copies.
+            glow_stream = getattr(self, "_cross_adapter_glow_stream", None)
+            if glow_stream is None:
+                glow_stream = torch.cuda.Stream(device=left.device)
+                self._cross_adapter_glow_stream = glow_stream
+            with torch.cuda.stream(glow_stream):
+                self._wait_for_runtime_cuda_event(runtime_result, left)
+                glow_metadata = self._update_glow_gpu_source(glow_source, frame_id=frame_id)
         except Exception as exc:
             from viewer.cuda_d3d12_bridge import CudaD3D12BridgeBusyError
 
@@ -659,7 +668,13 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
 
     def _glow_needs_host_input(self) -> bool:
         """Return whether the Glow source must reach Vulkan through host memory."""
-        return bool(getattr(self, "_force_host_staging", False))
+        # CUDA/HIP cannot write into memory owned by a Vulkan device on another
+        # adapter. Require two known, different adapters: an unreadable LUID also
+        # fails the transfer decision, and must not move a single-GPU setup onto
+        # the CPU.
+        producer = getattr(self, "_cuda_adapter_luid", 0)
+        consumer = getattr(self, "_vulkan_adapter_luid", 0)
+        return bool(getattr(self, "_force_host_staging", False) or (producer and consumer and producer != consumer))
 
     def _set_glow_gpu_status(self, status: str) -> None:
         normalized = str(status or "unknown")
@@ -1574,6 +1589,7 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
         self._cross_adapter_gpu_bridge_attempted = False
         self._cross_adapter_gpu_bridge_error = None
         self._cross_adapter_cuda_stream = None
+        self._cross_adapter_glow_stream = None
 
 
 class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
@@ -1582,10 +1598,7 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
     backend_name = "rocm"
 
     def _glow_needs_host_input(self) -> bool:
-        # HIP cannot write into memory owned by a Vulkan device on another
-        # adapter; the import raises no error but the source stays black.
-        # Require two known, different adapters: an unreadable LUID also fails the
-        # transfer decision, and must not move a single-GPU setup onto the CPU.
+        # On HIP the foreign import raises no error, but the source stays black.
         producer = getattr(self, "_rocm_adapter_luid", 0)
         consumer = getattr(self, "_vulkan_adapter_luid", 0)
         return super()._glow_needs_host_input() or bool(producer and consumer and producer != consumer)

@@ -544,6 +544,44 @@ def test_rocm_glow_source_uses_host_memory_across_adapters(
 
 
 @pytest.mark.parametrize(
+    ("producer_luid", "consumer_luid", "host_input"),
+    [(1, 2, True), (1, 1, False), (0, 2, False), (1, 0, False), (0, 0, False)],
+)
+def test_cuda_glow_source_uses_host_memory_across_adapters(
+    monkeypatch, producer_luid, consumer_luid, host_input
+) -> None:
+    created = []
+
+    class _Backend:
+        def __init__(self, _context, *, host_input=False):
+            created.append(host_input)
+
+        def poll(self):
+            pass
+
+        def submit(self, _source, **_kwargs):
+            return True
+
+        def acquire(self, _frame_id):
+            return {}
+
+    module = types.ModuleType("stereo_runtime.vulkan_glow_source")
+    module.VulkanGlowSourceComputeBackend = _Backend
+    monkeypatch.setitem(sys.modules, "stereo_runtime.vulkan_glow_source", module)
+    presenter = SimpleNamespace(
+        vulkan=SimpleNamespace(compute_queue_index=1),
+        _filament_glow_mode="glow",
+    )
+    adapter = CudaVulkanOutputAdapter(presenter)
+    adapter._cuda_adapter_luid = producer_luid
+    adapter._vulkan_adapter_luid = consumer_luid
+
+    adapter._update_glow_gpu_source(object(), frame_id=1)
+
+    assert created == [host_input]
+
+
+@pytest.mark.parametrize(
     ("cuda_luid", "vulkan_luid", "expected_path"),
     [
         (0x1234, 0x1234, "cuda_vulkan_same_adapter"),
