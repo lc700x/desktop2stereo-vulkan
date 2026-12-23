@@ -657,6 +657,10 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
             )
         )
 
+    def _glow_needs_host_input(self) -> bool:
+        """Return whether the Glow source must reach Vulkan through host memory."""
+        return bool(getattr(self, "_force_host_staging", False))
+
     def _set_glow_gpu_status(self, status: str) -> None:
         normalized = str(status or "unknown")
         if normalized == self._glow_gpu_status:
@@ -682,10 +686,12 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
             and getattr(self.presenter.config, "filament_glb_path", None)
         )
         glow_image_available = self.presenter.vulkan is not None
+        host_glow_input = self._glow_needs_host_input()
         gpu_glow_active = glow_active and glow_image_available
         crop_request = getattr(self.presenter, "_screen_crop_source_request", None)
         if (
             self.backend_name in {"rocm", "hip"}
+            and not host_glow_input
             and edge_light_active
             and not gpu_glow_active
             and os.environ.get("D2S_ROCM_TENSOR_SCREEN_LIGHT", "1").strip().lower()
@@ -724,7 +730,6 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
         # The source image is produced by the Vulkan Glow worker.  Do not use
         # the removed Filament screen/Glow ABI as a capability gate: the
         # Projection Composer owns the eventual sampling pass.
-        host_glow_input = bool(getattr(self, "_force_host_staging", False))
         try:
             if self._glow_gpu_backend is None:
                 if host_glow_input:
@@ -1576,6 +1581,15 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
 
     backend_name = "rocm"
 
+    def _glow_needs_host_input(self) -> bool:
+        # HIP cannot write into memory owned by a Vulkan device on another
+        # adapter; the import raises no error but the source stays black.
+        # Require two known, different adapters: an unreadable LUID also fails the
+        # transfer decision, and must not move a single-GPU setup onto the CPU.
+        producer = getattr(self, "_rocm_adapter_luid", 0)
+        consumer = getattr(self, "_vulkan_adapter_luid", 0)
+        return super()._glow_needs_host_input() or bool(producer and consumer and producer != consumer)
+
     def __init__(self, presenter, *, force_host_staging: bool = False):
         super().__init__(presenter)
         self._force_host_staging = bool(force_host_staging)
@@ -2194,7 +2208,8 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
         }
         transfer_queue_ms = transfer_wait_ms = glow_update_ms = host_upload_ms = 0.0
         host_compute_source_required = False
-        if self._force_host_staging:
+        host_glow_input = self._glow_needs_host_input()
+        if host_glow_input:
             glow_mode = str(
                 getattr(self.presenter, "_filament_glow_mode", "off") or "off"
             ).strip().lower()
@@ -2208,9 +2223,13 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
                 getattr(self.presenter, "_environment_screen_light_enabled", False)
                 and getattr(self.presenter.config, "filament_glb_path", None)
             )
-            host_compute_source_required = glow_active or edge_light_active
+            # ROCm cross-adapter always feeds the compute backend, which also
+            # provides screen light and crop detection while Glow is off.
+            host_compute_source_required = (
+                glow_active or edge_light_active or not self._force_host_staging
+            )
         try:
-            if not self._force_host_staging:
+            if not host_glow_input:
                 glow_source = getattr(runtime_result, "source_rgb", None)
                 glow_source = glow_source if glow_source is not None else left
                 glow_metadata = self._update_glow_gpu_source(
@@ -2266,7 +2285,7 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
                 event.synchronize()
                 if breakdown_enabled:
                     transfer_wait_ms = (time.perf_counter() - transfer_wait_start) * 1000.0
-            if self._force_host_staging:
+            if host_glow_input:
                 glow_update_start = time.perf_counter() if breakdown_enabled else 0.0
                 if host_compute_source_required:
                     glow_metadata = self._update_glow_gpu_source(

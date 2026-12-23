@@ -424,7 +424,6 @@ class VulkanGlowSourceComputeBackend:
             raise VulkanGlowSourceUnavailable(
                 f"Glow host source requires [H,W,3|4], got {value.shape}"
             )
-        value = value[..., :3]
         source_height, source_width = map(int, value.shape[:2])
         if source_height < 1 or source_width < 1:
             raise VulkanGlowSourceUnavailable("Glow host source is empty")
@@ -449,7 +448,9 @@ class VulkanGlowSourceComputeBackend:
                     source_width - 1,
                 )
                 value = value[y[:, None], x[None, :]]
-        value = np.asarray(value, dtype=np.float32)
+        # Drop alpha after resizing: OpenCV is several times slower on the
+        # non-contiguous RGB view than on the packed RGBA image.
+        value = np.asarray(value[..., :3], dtype=np.float32)
         if np.asarray(source).dtype == np.uint8:
             value *= 1.0 / 255.0
         return np.ascontiguousarray(value.transpose(2, 0, 1)[None])
