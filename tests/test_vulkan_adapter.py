@@ -53,7 +53,7 @@ def test_pin_vulkan_driver_to_cuda_device(monkeypatch, tmp_path):
     driver = _write_driver(tmp_path)
     monkeypatch.setattr(module["sys"], "platform", "win32")
     monkeypatch.setattr(module["tempfile"], "gettempdir", lambda: str(tmp_path / "temp"))
-    monkeypatch.setitem(module["pin_vulkan_driver_to_cuda_device"].__globals__, "_nvidia_has_active_display", lambda: True)
+    monkeypatch.setenv("D2S_NVIDIA_VULKAN_ICD", "force")
     monkeypatch.setenv("SystemRoot", str(tmp_path))
     monkeypatch.setitem(sys.modules, "torch", _torch_stub())
     monkeypatch.delenv("VK_DRIVER_FILES", raising=False)
@@ -77,7 +77,8 @@ def test_existing_vulkan_driver_override_is_preserved(monkeypatch, tmp_path):
     assert module["pin_vulkan_driver_to_cuda_device"]() == existing
 
 
-def test_auto_pin_skips_when_nvidia_has_no_active_display(monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode", (None, "auto", "off"))
+def test_default_does_not_pin_vulkan_driver(monkeypatch, tmp_path, mode):
     module = _adapter_module()
     _write_driver(tmp_path)
     monkeypatch.setattr(module["sys"], "platform", "win32")
@@ -85,25 +86,13 @@ def test_auto_pin_skips_when_nvidia_has_no_active_display(monkeypatch, tmp_path)
     monkeypatch.setitem(sys.modules, "torch", _torch_stub())
     monkeypatch.delenv("VK_DRIVER_FILES", raising=False)
     monkeypatch.delenv("VK_ICD_FILENAMES", raising=False)
-    monkeypatch.delenv("D2S_NVIDIA_VULKAN_ICD", raising=False)
-    monkeypatch.setitem(module["pin_vulkan_driver_to_cuda_device"].__globals__, "_nvidia_has_active_display", lambda: False)
+    if mode is None:
+        monkeypatch.delenv("D2S_NVIDIA_VULKAN_ICD", raising=False)
+    else:
+        monkeypatch.setenv("D2S_NVIDIA_VULKAN_ICD", mode)
 
     assert module["pin_vulkan_driver_to_cuda_device"]() is None
-
-
-def test_forced_pin_ignores_display_attachment(monkeypatch, tmp_path):
-    module = _adapter_module()
-    _write_driver(tmp_path)
-    monkeypatch.setattr(module["sys"], "platform", "win32")
-    monkeypatch.setattr(module["tempfile"], "gettempdir", lambda: str(tmp_path / "temp"))
-    monkeypatch.setenv("SystemRoot", str(tmp_path))
-    monkeypatch.setenv("D2S_NVIDIA_VULKAN_ICD", "force")
-    monkeypatch.setitem(sys.modules, "torch", _torch_stub())
-    monkeypatch.delenv("VK_DRIVER_FILES", raising=False)
-    monkeypatch.delenv("VK_ICD_FILENAMES", raising=False)
-    monkeypatch.setitem(module["pin_vulkan_driver_to_cuda_device"].__globals__, "_nvidia_has_active_display", lambda: False)
-
-    assert module["pin_vulkan_driver_to_cuda_device"]() is not None
+    assert "VK_DRIVER_FILES" not in module["os"].environ
 
 
 @pytest.mark.parametrize(
@@ -115,6 +104,7 @@ def test_rocm_and_unavailable_cuda_do_not_change_vulkan_driver(
 ):
     module = _adapter_module()
     _write_driver(tmp_path)
+    monkeypatch.setenv("D2S_NVIDIA_VULKAN_ICD", "force")
     monkeypatch.setattr(module["sys"], "platform", "win32")
     monkeypatch.setattr(
         module["tempfile"],

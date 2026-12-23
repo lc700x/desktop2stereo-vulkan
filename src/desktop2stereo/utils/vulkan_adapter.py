@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -37,41 +36,17 @@ def _cuda_device_is_available() -> bool:
     )
 
 
-def _nvidia_has_active_display() -> bool:
-    try:
-        result = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-gpu=display_active",
-                "--format=csv,noheader",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if result.returncode != 0:
-        return False
-    return any(
-        value.strip().casefold() in {"enabled", "yes", "true", "1"}
-        for value in result.stdout.splitlines()
-    )
-
-
 def pin_vulkan_driver_to_cuda_device() -> Path | None:
     """Restrict Vulkan to the NVIDIA ICD used by the selected CUDA device.
 
-    OpenXR runtimes such as VDXR choose the Vulkan adapter themselves. On a
-    mixed-vendor machine that can select the display GPU even when CUDA,
-    TensorRT and Triton are running on NVIDIA. Restricting the loader to the
-    NVIDIA ICD keeps the entire render/interop chain on one card without
-    changing render scale, sampling or visual effects.
+    Opt-in only (``D2S_NVIDIA_VULKAN_ICD=force``). OpenXR runtimes such as VDXR
+    choose the Vulkan adapter themselves and fail to start when the ICD of the
+    adapter they want is hidden. A CUDA/OpenXR mismatch is handled by the
+    cross-adapter output path instead.
     """
     if sys.platform != "win32":
         return None
-    mode = os.environ.get("D2S_NVIDIA_VULKAN_ICD", "auto").strip().casefold()
+    mode = os.environ.get("D2S_NVIDIA_VULKAN_ICD", "").strip().casefold()
     if mode in {"0", "false", "off", "no", "disabled"}:
         return None
     existing = os.environ.get("VK_DRIVER_FILES") or os.environ.get("VK_ICD_FILENAMES")
@@ -79,10 +54,7 @@ def pin_vulkan_driver_to_cuda_device() -> Path | None:
         return Path(existing)
     if not _cuda_device_is_available():
         return None
-    if mode not in {"1", "true", "force", "yes", "on"} and not _nvidia_has_active_display():
-        # VDXR may require the adapter that owns the active headset/display.
-        # Do not hide that adapter unless the NVIDIA GPU actually drives a
-        # display or the user explicitly forces the single-adapter path.
+    if mode not in {"1", "true", "force", "yes", "on"}:
         return None
 
     driver = _find_nvidia_vulkan_driver()

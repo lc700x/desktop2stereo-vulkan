@@ -11395,16 +11395,24 @@ class OpenXrVulkanPresenter(
             sType=vk.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
             pApplicationInfo=app_info,
         )
-        xr_instance, vulkan_result = xr.create_vulkan_instance_khr(
-            self.instance,
-            xr.VulkanInstanceCreateInfoKHR(
-                system_id=self.system_id,
-                pfn_get_instance_proc_addr=self._vk_get_instance_proc_addr,
-                vulkan_create_info=_cffi_struct_pointer(
-                    vk, instance_create_info, platform.VkInstanceCreateInfo
+        try:
+            xr_instance, vulkan_result = xr.create_vulkan_instance_khr(
+                self.instance,
+                xr.VulkanInstanceCreateInfoKHR(
+                    system_id=self.system_id,
+                    pfn_get_instance_proc_addr=self._vk_get_instance_proc_addr,
+                    vulkan_create_info=_cffi_struct_pointer(
+                        vk, instance_create_info, platform.VkInstanceCreateInfo
+                    ),
                 ),
-            ),
-        )
+            )
+        except OSError as exc:
+            # A native fault inside the runtime/driver: do not retry in-process.
+            raise OpenXrVulkanUnavailableError(
+                f"{self._openxr_runtime_name or 'The OpenXR runtime'} crashed while creating the Vulkan "
+                f"instance ({exc}). Update the GPU driver and the OpenXR runtime (e.g. Virtual Desktop), "
+                "then restart."
+            ) from exc
         _check_vulkan_result(vulkan_result, "xrCreateVulkanInstanceKHR")
         vk_instance = _ctypes_handle_to_cffi(vk, "VkInstance", xr_instance)
         self._provisional_vk_instance = vk_instance
