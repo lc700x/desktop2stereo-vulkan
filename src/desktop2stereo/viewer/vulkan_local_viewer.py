@@ -1379,7 +1379,10 @@ class VulkanLocalViewer:
             or not self.config.hide_cursor_overlay
             or (
                 sys.platform == "darwin"
-                and capture_mode in {"monitor", "window", "file", "video"}
+                and (
+                    capture_mode != "monitor"
+                    or not self.config.cursor_overlay_uses_source_uv
+                )
             )
         ):
             return
@@ -1407,7 +1410,10 @@ class VulkanLocalViewer:
         capture_mode = str(self.config.capture_mode or "").strip().casefold()
         if overlay is None or (
             sys.platform == "darwin"
-            and capture_mode in {"monitor", "window", "file", "video"}
+            and (
+                capture_mode != "monitor"
+                or not self.config.cursor_overlay_uses_source_uv
+            )
         ):
             return ()
         if not getattr(overlay, "available", False):

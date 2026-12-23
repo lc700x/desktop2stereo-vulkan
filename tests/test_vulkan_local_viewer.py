@@ -519,7 +519,7 @@ def test_vulkan_overlays_are_initialized_uniformly_for_all_gpu_vendors() -> None
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Local Viewer cursor policy")
-@pytest.mark.parametrize("capture_mode", ["Monitor", "Window", "File", "Video"])
+@pytest.mark.parametrize("capture_mode", ["Window", "File", "Video"])
 def test_cursor_texture_overlay_is_not_created_for_standard_capture_modes(
     monkeypatch, capture_mode
 ) -> None:
@@ -538,6 +538,7 @@ def test_cursor_texture_overlay_is_not_created_for_standard_capture_modes(
             capture_mode=capture_mode,
             cursor_passthrough=True,
             hide_cursor_overlay=True,
+            cursor_overlay_uses_source_uv=True,
         )
     )
 
@@ -547,9 +548,34 @@ def test_cursor_texture_overlay_is_not_created_for_standard_capture_modes(
     assert viewer._cursor_texture_overlay is None
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Local Viewer cursor policy")
+def test_cursor_texture_overlay_is_created_for_same_monitor_capture(monkeypatch) -> None:
+    created = []
+
+    class Overlay:
+        available = True
+
+        def __init__(self, _viewer):
+            created.append(True)
+
+    monkeypatch.setattr(local_viewer_module, "VulkanFpsOverlay", Overlay)
+    viewer = VulkanLocalViewer(
+        VulkanLocalViewerConfig(
+            capture_mode="Monitor",
+            cursor_passthrough=True,
+            hide_cursor_overlay=True,
+            cursor_overlay_uses_source_uv=True,
+        )
+    )
+
+    viewer._init_cursor_texture_overlay()
+
+    assert created == [True]
+    assert viewer._cursor_texture_overlay is not None
+
+
 def test_cursor_texture_overlay_uploads_snapshot_and_maps_both_eyes(monkeypatch) -> None:
-    # capture_mode="" bypasses the Darwin cursor-passthrough early return so
-    # the overlay mapping logic itself is exercised on every platform.
+    # Same-monitor source-UV mode keeps native cursor mapping active on Darwin.
     viewer = VulkanLocalViewer(
         VulkanLocalViewerConfig(
             display_mode="Half-SBS",
@@ -628,11 +654,12 @@ def test_cursor_texture_overlay_uploads_snapshot_and_maps_both_eyes(monkeypatch)
 
 def test_cursor_overlay_failure_restores_system_cursor(monkeypatch) -> None:
     calls = []
-    # capture_mode="" bypasses the Darwin cursor-passthrough early return so
-    # the restore-on-overlay-failure logic is exercised on every platform.
     viewer = VulkanLocalViewer(
         VulkanLocalViewerConfig(
-            cursor_passthrough=True, hide_cursor_overlay=True, capture_mode=""
+            capture_mode="Monitor",
+            cursor_passthrough=True,
+            hide_cursor_overlay=True,
+            cursor_overlay_uses_source_uv=True,
         )
     )
     viewer.window = object()
