@@ -31,6 +31,7 @@ PATCH_SCRIPTS = (
     "apply-wc-cuda-patches.py",
     "apply-triton-portable-patches.py",
     "wc_capture_build.py",
+    "wc_cuda_cross.py",
 )
 NATIVE_PATCH_CRATES = (
     "wc_cuda",

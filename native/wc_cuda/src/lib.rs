@@ -35,6 +35,7 @@ use windows_capture::window::Window;
 
 #[path = "../../wgc_exclusion_control.rs"]
 mod wgc_exclusion_control;
+mod cross;
 
 #[derive(thiserror::Error, Debug)]
 pub enum WcCudaError {
@@ -104,10 +105,41 @@ pub fn create_d3d_device_with_luid(
     Ok((d3d_device.unwrap(), d3d_device_context.unwrap()))
 }
 
+fn open_cross_capture(
+    target: LUID,
+    monitor_index: usize,
+    shared: &Arc<cross::Shared>,
+) -> Option<(ID3D11Device, ID3D11DeviceContext, cross::CrossTransfer)> {
+    let monitor = Monitor::from_index(monitor_index).ok()?;
+    let (owner, width, height) = cross::monitor_adapter(monitor.as_raw_hmonitor())?;
+    if owner == target {
+        return None;
+    }
+    let opened = create_d3d_device_with_luid(Some(owner)).and_then(|(device, context)| {
+        let transfer = cross::CrossTransfer::open(&device, target, width, height, shared.clone())?;
+        Ok((device, context, transfer))
+    });
+    match opened {
+        Ok(opened) => Some(opened),
+        Err(error) => {
+            eprintln!("[wc_cuda] cross-adapter capture unavailable, capturing on the CUDA card: {error}");
+            shared.reset();
+            None
+        }
+    }
+}
+
 #[pyclass]
 #[derive(Clone)]
 pub struct WcGpuFrame {
-    pub texture: ID3D11Texture2D,
+    /// Absent when the frame arrives through the cross-adapter buffers.
+    pub texture: Option<ID3D11Texture2D>,
+    #[pyo3(get)]
+    pub cross_slot: i32,
+    #[pyo3(get)]
+    pub cross_value: u64,
+    #[pyo3(get)]
+    pub cross_generation: u64,
     #[pyo3(get)]
     pub width: u32,
     #[pyo3(get)]
@@ -124,7 +156,7 @@ pub struct WcGpuFrame {
 impl WcGpuFrame {
     #[getter]
     fn texture_ptr(&self) -> usize {
-        self.texture.as_raw() as usize
+        self.texture.as_ref().map_or(0, |texture| texture.as_raw() as usize)
     }
 }
 
@@ -141,10 +173,11 @@ struct InnerHandler {
     current_aligned_height: u32,
     thread_id: u32,
     track_configuration_iteration: bool,
+    cross: Option<cross::CrossTransfer>,
 }
 
 impl GraphicsCaptureApiHandler for InnerHandler {
-    type Flags = (Arc<FrameSlot>, u32, bool);
+    type Flags = (Arc<FrameSlot>, u32, bool, Option<cross::CrossTransfer>);
     type Error = WcCudaError;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
@@ -152,6 +185,7 @@ impl GraphicsCaptureApiHandler for InnerHandler {
             shared_slot: ctx.flags.0,
             thread_id: ctx.flags.1,
             track_configuration_iteration: ctx.flags.2,
+            cross: ctx.flags.3,
             shared_textures: [None, None],
             write_idx: 0,
             current_aligned_width: 0,
@@ -176,6 +210,30 @@ impl GraphicsCaptureApiHandler for InnerHandler {
         } else {
             0
         };
+
+        if let Some(cross) = self.cross.as_mut() {
+            let submitted = cross
+                .submit(&device, &context, frame.as_raw_texture(), width, height)
+                .map_err(WcCudaError::Windows)?;
+            if let Some((slot, value, generation)) = submitted {
+                let gpu_frame = WcGpuFrame {
+                    texture: None,
+                    cross_slot: slot as i32,
+                    cross_value: value,
+                    cross_generation: generation,
+                    width,
+                    height,
+                    original_width: width,
+                    original_height: height,
+                    configuration_iteration,
+                };
+                let mut data = self.shared_slot.data.lock();
+                data.0 = Some(gpu_frame);
+                data.1 += 1;
+                self.shared_slot.condvar.notify_one();
+            }
+            return Ok(());
+        }
 
         let aligned_width = (width + 63) & !63;
         let aligned_height = (height + 31) & !31;
@@ -219,7 +277,10 @@ impl GraphicsCaptureApiHandler for InnerHandler {
                 context.Flush();
             }
             let gpu_frame = WcGpuFrame {
-                texture: tex.clone(),
+                texture: Some(tex.clone()),
+                cross_slot: -1,
+                cross_value: 0,
+                cross_generation: 0,
                 width: aligned_width,
                 height: aligned_height,
                 original_width: width,
@@ -265,6 +326,7 @@ pub struct WcCapture {
     last_error: Arc<Mutex<Option<String>>>,
     window_exclusion_control: wgc_exclusion_control::Control,
     required_configuration_iteration: Arc<AtomicU64>,
+    cross_shared: Arc<cross::Shared>,
 }
 
 #[pymethods]
@@ -298,6 +360,7 @@ impl WcCapture {
             last_error: Arc::new(Mutex::new(None)),
             window_exclusion_control: wgc_exclusion_control::new_control(),
             required_configuration_iteration: Arc::new(AtomicU64::new(0)),
+            cross_shared: cross::Shared::new(),
         }
     }
 
@@ -326,6 +389,9 @@ impl WcCapture {
         let window_exclusion_control = self.window_exclusion_control.clone();
         let required_configuration_iteration = self.required_configuration_iteration.clone();
 
+        let cross_shared = self.cross_shared.clone();
+        cross_shared.reset();
+
         should_stop.store(false, Ordering::Relaxed);
         required_configuration_iteration.store(0, Ordering::Release);
         *last_error.lock() = None;
@@ -336,7 +402,22 @@ impl WcCapture {
                     return Ok(());
                 }
 
-                let (d3d_device, d3d_device_context) = create_d3d_device_with_luid(luid)?;
+                // A monitor owned by another card is captured there and copied
+                // across, which is one frame faster. Window captures can move
+                // between monitors and keep capturing on the CUDA card.
+                let cross_capture = match luid {
+                    Some(target) if window_title.is_none() && window_hwnd.is_none() => {
+                        open_cross_capture(target, monitor_index.unwrap_or(1), &cross_shared)
+                    }
+                    _ => None,
+                };
+                let (d3d_device, d3d_device_context, cross) = match cross_capture {
+                    Some((device, context, cross)) => (device, context, Some(cross)),
+                    None => {
+                        let (device, context) = create_d3d_device_with_luid(luid)?;
+                        (device, context, None)
+                    }
+                };
 
                 let item_type: GraphicsCaptureItemType = if let Some(title) = window_title {
                     Window::from_contains_name(&title)
@@ -369,7 +450,7 @@ impl WcCapture {
                 }
 
                 let ctx = Context {
-                    flags: (shared_slot, tid, excluded_window_handles.is_some()),
+                    flags: (shared_slot, tid, excluded_window_handles.is_some(), cross),
                     device: d3d_device.clone(),
                     device_context: d3d_device_context.clone(),
                 };
@@ -477,6 +558,20 @@ impl WcCapture {
         }
         let mut data = self.shared_slot.data.lock();
         data.0 = None;
+        self.cross_shared.reset();
+    }
+
+    /// Handles of the cross-adapter buffers, or `None` for same-adapter capture.
+    /// (generation, fence, heaps, heap size, row pitch, width, height); the
+    /// caller owns and closes the handles.
+    fn cross_handles(&self) -> PyResult<Option<(u64, usize, Vec<usize>, u64, u32, u32, u32)>> {
+        self.cross_shared
+            .published
+            .lock()
+            .as_ref()
+            .map(|published| published.duplicate())
+            .transpose()
+            .map_err(|error| pyo3::exceptions::PyRuntimeError::new_err(error.to_string()))
     }
 
     fn is_alive(&self) -> bool {
@@ -518,6 +613,7 @@ impl WcCapture {
     ) -> Option<(WcGpuFrame, u64)> {
         let slot = self.shared_slot.clone();
         let required_configuration_iteration = self.required_configuration_iteration.clone();
+        let cross_shared = self.cross_shared.clone();
         py.allow_threads(move || {
             let mut data = slot.data.lock();
             let deadline = timeout.map(|seconds| Instant::now() + Duration::from_secs_f32(seconds));
@@ -527,6 +623,9 @@ impl WcCapture {
                 if data.1 > last_id {
                     if let Some(frame) = data.0.as_ref() {
                         if frame.configuration_iteration >= required_iteration {
+                            cross_shared
+                                .held_slot
+                                .store(frame.cross_slot, Ordering::Release);
                             return Some((frame.clone(), data.1));
                         }
                     }

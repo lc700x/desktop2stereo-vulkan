@@ -320,6 +320,62 @@ def patched_source(source: str) -> str:
     return source
 
 
+def cross_patched_source(source: str) -> str:
+    """Route frames captured on the monitor's card through ``cross.py``.
+
+    Applies on top of ``patched_source``. Older native modules never set
+    ``cross_slot``, so the patched wrapper keeps working with them.
+    """
+    if "_CrossBridge" in source:
+        return source
+    newline = "\r\n" if "\r\n" in source else "\n"
+    source = source.replace("\r\n", "\n")
+
+    def replace(old: str, new: str) -> None:
+        nonlocal source
+        if source.count(old) != 1:
+            raise ValueError(
+                "Unsupported wc-cuda source layout; no file was changed. "
+                f"Missing unique source block {old!r}"
+            )
+        source = source.replace(old, new, 1)
+
+    native_import = "from ._wc_cuda import WcCapture as _NativeWcCapture\n"
+    replace(native_import, native_import + "from .cross import CrossBridge as _CrossBridge\n")
+    replace("        self._bridges = {}\n", "        self._bridges = {}\n        self._cross = None\n")
+    start = "                    texture_ptr = int(gpu_frame.texture_ptr)\n"
+    end = "                    self._bridge = bridge\n"
+    if source.count(start) != 1 or source.count(end) != 1:
+        raise ValueError("Unsupported wc-cuda source layout; missing the D3D11 bridge block")
+    block = source[source.index(start):source.index(end)]
+    indented = "".join(f"    {line}" if line.strip() else line for line in block.splitlines(True))
+    replace(
+        block + end,
+        "                    if getattr(gpu_frame, 'cross_slot', -1) >= 0:\n"
+        "                        # Captured on the monitor's card.\n"
+        "                        if self._cross is None:\n"
+        "                            self._cross = _CrossBridge(\n"
+        "                                self._inner, _get_cudart(), self.device_id,\n"
+        "                                reuse_output_buffer=self._reuse_output_buffer,\n"
+        "                                output_buffer_count=self._output_buffer_count,\n"
+        "                            )\n"
+        "                        bridge = self._cross.select(gpu_frame)\n"
+        "                        if bridge is None:\n"
+        "                            continue\n"
+        "                    else:\n" + indented + end,
+    )
+    replace(
+        "        finally:\n            self.stop()\n",
+        "        finally:\n"
+        "            if self._cross is not None:\n"
+        "                self._cross.close()\n"
+        "                self._cross = None\n"
+        "            self.stop()\n",
+    )
+    compile(source, "wc_cuda/__init__.py", "exec")
+    return source.replace("\n", newline)
+
+
 def main() -> int:
     if sys.platform != "win32":
         return 0
@@ -338,6 +394,10 @@ def main() -> int:
         package_name="wc_cuda",
         module_name="_wc_cuda",
     )
+    if "_NativeWcCapture" in patched:
+        patched = cross_patched_source(patched)
+        cross_source = Path(__file__).with_name("wc_cuda_cross.py").read_bytes()
+        target.with_name("cross.py").write_bytes(cross_source)
     if patched != source:
         target.write_text(patched, encoding="utf-8", newline="")
     print(

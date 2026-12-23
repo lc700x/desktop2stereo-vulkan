@@ -1241,3 +1241,36 @@ def test_standard_capture_uses_free_threaded_lifecycle(monkeypatch, ending):
     assert errors == (["capture worker failed"] if ending == "error" else [])
     assert sessions[-1] == (None, None)
     assert runner.session is None and runner.control is None
+
+
+def test_bundled_cuda_capture_patch_adds_cross_adapter_path_once():
+    import runpy
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "src/env_install"
+    patch = runpy.run_path(str(root / "apply-wc-cuda-patches.py"))
+    source = '''from ._wc_cuda import WcCapture as _NativeWcCapture
+
+class WindowsCapture:
+    def __init__(self):
+        self._bridges = {}
+
+    def start(self):
+        try:
+            while self._running:
+                if res:
+                    texture_ptr = int(gpu_frame.texture_ptr)
+                    bridge = self._bridges.get(texture_ptr)
+                    self._bridge = bridge
+        finally:
+            self.stop()
+'''
+    patched = patch["cross_patched_source"](source)
+
+    assert patch["cross_patched_source"](patched) == patched
+    assert "if getattr(gpu_frame, 'cross_slot', -1) >= 0:" in patched
+    assert "                        texture_ptr = int(gpu_frame.texture_ptr)\n" in patched
+    assert "self._cross.close()" in patched
+    assert (root / "wc_cuda_cross.py").is_file()
+    with pytest.raises(ValueError, match="Unsupported wc-cuda source layout"):
+        patch["cross_patched_source"]("class DifferentCapture: pass\n")
