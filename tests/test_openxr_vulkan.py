@@ -6907,7 +6907,9 @@ def test_projection_glow_matches_beta3_producer_orientation() -> None:
         / "d2s_projection_glow_frag.frag"
     ).read_text(encoding="utf-8")
 
-    assert "vec2 content_uv = vec2(raw.x, 1.0 - raw.y);" in shader
+    # The producer already mirrors the rows; a second flip turns Glow upside down.
+    assert "vec2 content_uv = raw;" in shader
+    assert "1.0 - raw.y" not in shader
     assert "q.y = 1.0 - q.y;" not in shader
 
 

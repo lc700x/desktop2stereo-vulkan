@@ -125,7 +125,8 @@ vec2 veil_flat_horizontal_uv(int wall, out float depth) {
 vec3 glow_edge_color(vec2 uv, vec2 screen_half, float edge_t) {
     vec2 raw = (uv - (vec2(0.5) - screen_half)) /
         max(screen_half * 2.0, vec2(0.00001));
-    vec2 content_uv = vec2(raw.x, 1.0 - raw.y);
+    // v = 0 is the bottom edge both on screen and in the producer's rows.
+    vec2 content_uv = raw;
     vec2 direction = normalize(content_uv - vec2(0.5) + vec2(0.00001, 0.0));
     vec2 denominator = max(abs(direction), vec2(0.00001));
     float edge_scale = min(0.5 / denominator.x, 0.5 / denominator.y);
