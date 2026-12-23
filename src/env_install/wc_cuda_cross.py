@@ -123,7 +123,7 @@ class CrossBridge:
                    "cudaImportExternalSemaphore")
             self._generation, self._pitch, self.width, self.height = generation, pitch, width, height
             print(f"[wc-cuda] Monitor is on another GPU: capturing there, copying {width}x{height} "
-                  "to the CUDA GPU on the GPU", flush=True)
+                  "to the CUDA GPU over PCIe", flush=True)
         finally:
             # CUDA keeps its own reference to imported D3D12 objects.
             close_handle = ctypes.windll.kernel32.CloseHandle
