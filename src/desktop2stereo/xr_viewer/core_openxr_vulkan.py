@@ -780,6 +780,23 @@ class OpenXrVulkanUnavailableError(RuntimeError):
     pass
 
 
+class OpenXrNativeFaultError(OpenXrVulkanUnavailableError):
+    """The runtime, loader or driver faulted in native code; only a new process can safely retry."""
+
+
+def _exit_for_relaunch() -> None:
+    """Exit with code 77, which the GUI relaunches, without running any native teardown."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if sys.platform == "win32":
+        # TerminateProcess skips DLL detach, which can fault again and replace the exit code.
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        kernel32.TerminateProcess(kernel32.GetCurrentProcess(), 77)
+    os._exit(77)
+
+
 @dataclass(frozen=True, slots=True)
 class OpenXrVulkanConfig:
     application_name: str = "Desktop2Stereo Vulkan"
@@ -2541,6 +2558,9 @@ class OpenXrVulkanPresenter(
             self._precreate_tool_quad_swapchains(keys_override=adjustment_keys)
             trace_startup("adjustment Quad swapchains", "complete")
             self._initialized = True
+        except OpenXrNativeFaultError:
+            # Teardown would call back into the module that just faulted.
+            raise
         except Exception:
             self.close()
             raise
@@ -10811,6 +10831,13 @@ class OpenXrVulkanPresenter(
                         try:
                             self.initialize()
                         except Exception as exc:
+                            if isinstance(exc, OpenXrNativeFaultError):
+                                print(
+                                    f"[OpenXRViewer] {traceback.format_exc().rstrip()}\n"
+                                    "[OpenXRViewer] Restarting the runtime in a new process.",
+                                    flush=True,
+                                )
+                                _exit_for_relaunch()
                             if type(exc).__name__ in {
                                 "LimitReachedError",
                                 "InstanceLostError",
@@ -11395,6 +11422,12 @@ class OpenXrVulkanPresenter(
             sType=vk.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
             pApplicationInfo=app_info,
         )
+        # Overlay and capture layers load inside the next call; log them in case it faults.
+        print(
+            "[OpenXRViewer] Vulkan layers installed: "
+            + (", ".join(_decode_name(item.layerName) for item in vk.vkEnumerateInstanceLayerProperties()) or "none"),
+            flush=True,
+        )
         try:
             xr_instance, vulkan_result = xr.create_vulkan_instance_khr(
                 self.instance,
@@ -11407,11 +11440,9 @@ class OpenXrVulkanPresenter(
                 ),
             )
         except OSError as exc:
-            # A native fault inside the runtime/driver: do not retry in-process.
-            raise OpenXrVulkanUnavailableError(
+            raise OpenXrNativeFaultError(
                 f"{self._openxr_runtime_name or 'The OpenXR runtime'} crashed while creating the Vulkan "
-                f"instance ({exc}). Update the GPU driver and the OpenXR runtime (e.g. Virtual Desktop), "
-                "then restart."
+                f"instance ({exc})."
             ) from exc
         _check_vulkan_result(vulkan_result, "xrCreateVulkanInstanceKHR")
         vk_instance = _ctypes_handle_to_cffi(vk, "VkInstance", xr_instance)

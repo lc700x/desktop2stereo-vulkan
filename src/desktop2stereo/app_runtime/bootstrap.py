@@ -4,8 +4,10 @@ import argparse
 import faulthandler
 import json
 import os
+import subprocess
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Sequence
 
@@ -57,6 +59,34 @@ def _install_crash_logging() -> None:
     faulthandler.enable(file=open(crash_path, "a", encoding="utf-8"))
 
 
+def _attach_windowless_console() -> None:
+    """Give a console-less runtime (pythonw.exe) a console that has no window.
+
+    Without one, Windows opens a window for every console child, such as Triton's
+    tcc.exe, and closing that window kills the child.
+    """
+    if os.name != "nt":
+        return
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    if kernel32.GetConsoleCP():
+        return
+    # The helper exists only to own the console until this process attaches to it.
+    with subprocess.Popen(
+        [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", "set /p _="],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    ) as helper:
+        for _ in range(100):
+            if kernel32.AttachConsole(helper.pid):
+                break
+            time.sleep(0.01)
+        helper.communicate(b"\n")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Desktop2Stereo Python Vulkan runtime")
     parser.add_argument("--probe", action="store_true", help="Print a JSON capability report and exit")
@@ -97,6 +127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from utils.instance_lock import ProcessInstanceLock
 
         _install_crash_logging()
+        _attach_windowless_console()
         runtime_lock = ProcessInstanceLock.acquire(
             RUNTIME_LOCK_FILE,
             RUNTIME_PID_FILE,

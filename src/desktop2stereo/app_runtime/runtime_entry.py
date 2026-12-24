@@ -695,6 +695,18 @@ def _openxr_runtime_exit_code(presenter: Any | None) -> int:
     ) else 0
 
 
+def _run_desktop_preview(presenter: Any, *, run_viewer, shutdown_event, **viewer_kwargs) -> None:
+    """Open the XR desktop preview only after OpenXR has created its Vulkan objects.
+
+    Both create a Vulkan instance, and overlapping the two calls is a suspected
+    cause of a native access violation inside the loader, a layer or the driver.
+    """
+    while not getattr(presenter, "_initialized", False):
+        if shutdown_event.wait(0.1):
+            return
+    run_viewer(shutdown_event=shutdown_event, **viewer_kwargs)
+
+
 def _watch_stop_request(
     stop_request_path: str,
     *,
@@ -1511,8 +1523,10 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                     match_frame_aspect=True,
                 )
                 local_viewer_thread = threading.Thread(
-                    target=run_vulkan_local_viewer,
+                    target=_run_desktop_preview,
+                    args=(presenter,),
                     kwargs={
+                        "run_viewer": run_vulkan_local_viewer,
                         "runtime_q": preview_q,
                         "shutdown_event": shutdown_event,
                         "config": preview_config,

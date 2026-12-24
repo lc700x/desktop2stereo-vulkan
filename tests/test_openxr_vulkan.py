@@ -14439,3 +14439,26 @@ def test_quad_copy_and_quality_passes_forward_transpose_state() -> None:
     assert 'int(item.get("transpose_mode", 0)) == 0' in source
     assert 'transpose_mode=int(item.get("transpose_mode", 0))' in source
     assert 'image_size=item.get("image_size")' in source
+
+
+def test_native_fault_restarts_the_process_without_native_teardown(monkeypatch) -> None:
+    class Restarted(BaseException):
+        pass
+
+    def restart() -> None:
+        raise Restarted
+
+    def initialize() -> None:
+        raise core_openxr_vulkan.OpenXrNativeFaultError("crashed")
+
+    presenter = OpenXrVulkanPresenter.__new__(OpenXrVulkanPresenter)
+    presenter.exit_requested = False
+    presenter._initialized = False
+    presenter.fatal_device_loss = False
+    presenter.vulkan = None
+    presenter.initialize = initialize
+    presenter.close = lambda: None
+    monkeypatch.setattr(core_openxr_vulkan, "_exit_for_relaunch", restart)
+
+    with pytest.raises(Restarted):
+        presenter.run_until(threading.Event())
