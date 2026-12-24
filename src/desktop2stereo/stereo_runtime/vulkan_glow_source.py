@@ -145,7 +145,8 @@ class VulkanGlowSourceComputeBackend:
             f"glow command buffer allocation complete count={len(commands)}"
         )
         self.slots: list[_GlowSlot] = []
-        output_format = self.vk.VK_FORMAT_R8G8B8A8_UNORM
+        # Must match the rgba16f image declared by d2s_glow_source.comp.
+        output_format = self.vk.VK_FORMAT_R16G16B16A16_SFLOAT
         try:
             for index in range(self.slot_count):
                 _startup_trace(f"glow slot {index} exportable image creation begin")

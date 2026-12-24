@@ -3,7 +3,9 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer RgbBuffer { float rgb[]; };
-layout(set = 0, binding = 1, rgba8) uniform writeonly image2D glow_image;
+// Linear light needs more than 8 bits: dark colours would round to 0 or 1 per
+// channel and change hue (a near-black warm grey turns pure red).
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D glow_image;
 layout(set = 0, binding = 2, std430) writeonly buffer ScreenLightBuffer {
     vec4 screen_light_linear;
 };

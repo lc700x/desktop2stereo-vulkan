@@ -189,6 +189,10 @@ def test_glow_shader_and_spirv_are_checked_in_together() -> None:
     assert "params.write_glow == 0u" in source
     assert "glow_history[history_index]" in source
     assert spirv[:4] == b"\x03\x02#\x07"
+    # An 8-bit linear image tints near-black colours (grey turns pure red).
+    assert "rgba16f) uniform writeonly image2D glow_image" in source
+    backend_source = (APP_ROOT / "stereo_runtime/vulkan_glow_source.py").read_text(encoding="utf-8")
+    assert "output_format = self.vk.VK_FORMAT_R16G16B16A16_SFLOAT" in backend_source
 
 
 def test_glow_host_input_shrinks_a_gpu_tensor_before_reading_it_back() -> None:
