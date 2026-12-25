@@ -5,6 +5,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
 from app_runtime.runtime_output import (
     CudaVulkanOutputAdapter,
     RocmVulkanOutputAdapter,
@@ -265,16 +266,60 @@ def test_rocm_slot_claim_waits_for_slot_timeline_without_device_idle():
     assert adapter._active_leases == {0: 8}
 
 
-def test_rocm_staging_keeps_stream_sync_for_async_importer_only():
-    from viewer.rocm_vulkan_interop import RocmVulkanImageImporter
+@pytest.mark.parametrize(
+    ("ready", "completes", "expected"),
+    [
+        (True, True, ["left", "right", "record", "query"]),
+        (False, True, ["wait_producer", "left", "right", "record", "query"]),
+        (True, False, None),
+    ],
+)
+def test_rocm_eye_copies_finish_before_vulkan_may_read(monkeypatch, ready, completes, expected):
+    torch = pytest.importorskip("torch")
+    from viewer.rocm_vulkan_interop import RocmVulkanImageImporter, RocmVulkanInteropError
 
-    sync_importer = object.__new__(RocmVulkanImageImporter)
-    sync_importer._hip = SimpleNamespace(hipMemcpy=object())
-    assert sync_importer.uses_synchronous_buffer_copy is True
+    calls = []
 
-    async_importer = object.__new__(RocmVulkanImageImporter)
-    async_importer._hip = SimpleNamespace(hipMemcpyAsync=object())
-    assert async_importer.uses_synchronous_buffer_copy is False
+    class Stream:
+        cuda_stream = 7
+
+        def __init__(self, **_kwargs):
+            pass
+
+        def wait_stream(self, _producer):
+            calls.append("wait_producer")
+
+    class Event:
+        def record(self, _stream):
+            calls.append("record")
+
+        def query(self):
+            calls.append("query")
+            return completes
+
+    monkeypatch.setattr(torch.cuda, "Stream", Stream)
+    monkeypatch.setattr(torch.cuda, "Event", Event)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _device=None: None)
+    importer = object.__new__(RocmVulkanImageImporter)
+    importer._copy_stream = importer._copy_done = None
+    importer.copy_tensor_to_buffer = lambda _tensor, target, **kwargs: (
+        calls.append(target) if kwargs == {"stream": 7, "asynchronous": True} else None
+    )
+    eye = SimpleNamespace(device="cuda:0")
+
+    def copy():
+        importer.copy_tensors_to_buffers_and_wait(
+            ((eye, "left"), (eye, "right")),
+            ready_event=SimpleNamespace(query=lambda: ready),
+            timeout_s=0.01,
+        )
+
+    if expected is None:
+        with pytest.raises(RocmVulkanInteropError, match="did not finish"):
+            copy()
+    else:
+        copy()
+        assert calls == expected
 
 
 def test_consumer_keeps_running_for_recoverable_vulkan_timeout():

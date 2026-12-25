@@ -2494,10 +2494,10 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
                     ((int(frame_id), 0), (int(frame_id), 1))
                 )
             else:
-                self.importer.copy_tensor_to_buffer(left, left_buffer)
-                self.importer.copy_tensor_to_buffer(right, right_buffer)
-                if not bool(getattr(self.importer, "uses_synchronous_buffer_copy", False)):
-                    self.importer.synchronize()
+                self.importer.copy_tensors_to_buffers_and_wait(
+                    ((left, left_buffer), (right, right_buffer)),
+                    ready_event=getattr(runtime_result, "cuda_ready_event", None),
+                )
                 ready_timeline = self.presenter.vulkan.copy_buffer_to_image_pair(
                     (
                         (left_buffer, self.left_slot.resource),

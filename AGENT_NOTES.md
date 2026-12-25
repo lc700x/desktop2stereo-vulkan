@@ -1169,3 +1169,10 @@ runtime-diagnostics/media-acceptance/rocm-av-final-summary.json for this run.
 - Every XR rendering test must continue to use the local `openxr_simulator` MCP
   with `XR_RUNTIME_JSON=C:\Users\zjuli\OpenXR-Simulator\openxr_simulator.json`;
   do not use MetaXRSimulator / `metavr xrsim` unless explicitly requested.
+- ROCm eye tearing (2026-12-25, RX 9060 XT): `hipMemcpy` device-to-device does not block
+  the host. It returns in ~0.01 ms and, with inference queued on the same stream, finishes up
+  to 24 ms later, so a Vulkan read submitted right after it saw partial eye buffers. Any
+  HIP->Vulkan buffer handoff without an external semaphore must use
+  `RocmVulkanImageImporter.copy_tensors_to_buffers_and_wait` (own non-blocking stream +
+  bounded event poll). The Vulkan glow source, JPEG encoder and local viewer still call
+  `copy_tensor_to_buffer` directly and have not been checked.

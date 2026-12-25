@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import glob
 import os
+import time
 from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
@@ -236,6 +237,8 @@ class RocmVulkanImageImporter:
         self._slots: dict[int, _HipSlot] = {}
         self._buffer_slots: dict[int, _HipBufferSlot] = {}
         self._semaphores: dict[int, _HipSemaphore] = {}
+        self._copy_stream: Any = None
+        self._copy_done: Any = None
 
     @property
     def capabilities(self) -> VulkanInteropCapabilities:
@@ -257,11 +260,6 @@ class RocmVulkanImageImporter:
                 and getattr(self._hip, "hipMemcpy2D", None)
             ),
         )
-
-    @property
-    def uses_synchronous_buffer_copy(self) -> bool:
-        """Whether buffer copies complete before ``copy_tensor_to_buffer`` returns."""
-        return getattr(self._hip, "hipMemcpy", None) is not None
 
     def _memory_handle_type(self, target: Any) -> int:
         if os.name != "nt":
@@ -743,8 +741,43 @@ class RocmVulkanImageImporter:
             target, external_memory, pointer
         )
 
+    def copy_tensors_to_buffers_and_wait(
+        self,
+        copies: Any,
+        *,
+        ready_event: Any = None,
+        timeout_s: float = 0.25,
+    ) -> None:
+        """Copy ``(tensor, buffer)`` pairs and return only once HIP has finished.
+
+        HIP device-to-device copies do not block the host, so a Vulkan read
+        submitted right after one can see a partly written buffer. The copies
+        run on their own non-blocking stream so they do not queue behind the
+        next inference frame; completion is polled with a deadline.
+        """
+        import torch
+
+        device = copies[0][0].device
+        if self._copy_stream is None:
+            self._copy_stream = torch.cuda.Stream(device=device, priority=-1)
+            self._copy_done = torch.cuda.Event()
+        if ready_event is None or not ready_event.query():
+            self._copy_stream.wait_stream(torch.cuda.current_stream(device))
+        for tensor, target in copies:
+            self.copy_tensor_to_buffer(
+                tensor, target, stream=int(self._copy_stream.cuda_stream), asynchronous=True
+            )
+        self._copy_done.record(self._copy_stream)
+        deadline = time.perf_counter() + timeout_s
+        while not self._copy_done.query():
+            if time.perf_counter() > deadline:
+                raise RocmVulkanInteropError(
+                    f"HIP buffer copy did not finish within {timeout_s * 1000:.0f} ms"
+                )
+            time.sleep(0)
+
     def copy_tensor_to_buffer(
-        self, tensor: Any, target: Any, *, stream=None
+        self, tensor: Any, target: Any, *, stream=None, asynchronous: bool = False
     ) -> None:
         """Copy a contiguous HIP tensor into an imported Vulkan buffer."""
         self.register_buffer(target)
@@ -777,10 +810,10 @@ class RocmVulkanImageImporter:
 
             stream = int(torch.cuda.current_stream(device=tensor.device).cuda_stream)
         slot = self._buffer_slots[id(target)]
-        sync_memcpy = getattr(self._hip, "hipMemcpy", None)
+        sync_memcpy = None if asynchronous else getattr(self._hip, "hipMemcpy", None)
         if sync_memcpy is not None:
-            # Synchronous hipMemcpy: completes before returning, so the glow
-            # compute submit can read the buffer without a stream synchronize.
+            # hipMemcpy does not block the host for device-to-device copies;
+            # callers that read the buffer from Vulkan must wait separately.
             # (hipMemcpyAsync + hipStreamSynchronize in the pipeline thread could
             # hang intermittently and stall the OpenXR compositor.)
             self._check(
