@@ -1004,6 +1004,9 @@ class OpenXrVulkanPresenter(
     # Copy shader mode: target (u, v) samples media (v, 1 - u) so the
     # transpose matches the rolled vertical CylinderKHR pose and image origin.
     _SCREEN_VERTICAL_TRANSPOSE_MODE = 2
+    _on_source_fit_size: Callable[[tuple[int, int] | None], None] | None = None
+    _source_fit_size: tuple[int, int] | None = None
+    _screen_sampling_plan_expired = False
 
     def __init__(
         self,
@@ -1019,8 +1022,16 @@ class OpenXrVulkanPresenter(
         on_sbs_fps: Callable[[float], int] | None = None,
         source_refresh_hz_provider: Callable[[], float] | None = None,
         preview_queue: queue.Queue | None = None,
+        on_source_fit_size: Callable[[tuple[int, int] | None], None] | None = None,
     ) -> None:
         self.config = config or OpenXrVulkanConfig()
+        # Largest source the locked screen Quad can use. The pipeline resizes
+        # its input to this before depth and stereo.
+        self._on_source_fit_size = (
+            on_source_fit_size
+            if _env_flag("D2S_OPENXR_SOURCE_FIT", default=True)
+            else None
+        )
         self._headset_preset = resolve_xr_headset_preset(self.config.headset_model)
         self._on_headset_state = on_headset_state
         self._on_controller_shortcut = on_controller_shortcut
@@ -14990,6 +15001,12 @@ class OpenXrVulkanPresenter(
             )
         if source_size is None:
             return None
+        if self._on_source_fit_size is not None:
+            # Plan from the size the frame would have without the pipeline
+            # limit, so a resized frame cannot shrink the screen image.
+            full_size = metadata_size(metadata.get("uncapped_render_size"))
+            if full_size is not None and full_size[0] > source_size[0]:
+                source_size = full_size
         try:
             footprints = ()
             targets = self._projection_eye_extents()
@@ -15063,10 +15080,12 @@ class OpenXrVulkanPresenter(
             # the final OpenXR projection instead of using a one-level image.
             plan = replace(plan, mode="native_mip", quality_width=None, quality_height=None)
         plan = self._screen_sampling_stabilizer.select(
-            self._active_screen_sampling_plan,
+            None if self._screen_sampling_plan_expired else self._active_screen_sampling_plan,
             plan,
             time.perf_counter(),
         )
+        if valid_footprints or not has_view_geometry:
+            self._screen_sampling_plan_expired = False
         if plan is None:
             return None
         status = (
@@ -18438,6 +18457,7 @@ class OpenXrVulkanPresenter(
                 self._screen_quad_reprojection_active = False
                 self._screen_quad_reprojection_unavailable = True
                 self._last_screen_quad_layers = []
+                self._publish_source_fit(None)
                 if self._on_breakdown_inc is not None:
                     self._on_breakdown_inc("openxr_screen_quad_fallback", 1)
                 self._report_screen_quad_reprojection_status(
@@ -18508,6 +18528,7 @@ class OpenXrVulkanPresenter(
                     self._screen_quad_reprojection_active = False
                     self._screen_quad_reprojection_unavailable = True
                     self._last_screen_quad_layers = []
+                    self._publish_source_fit(None)
                     if self._on_breakdown_inc is not None:
                         self._on_breakdown_inc("openxr_screen_quad_fallback", 1)
                     self._report_screen_quad_reprojection_status(
@@ -19825,7 +19846,30 @@ class OpenXrVulkanPresenter(
         self._glow_quad_swapchain_format = None
         self._glow_quad_swapchain_extent = None
 
+    def _publish_source_fit(self, size: tuple[int, int] | None) -> None:
+        if self._on_source_fit_size is None or size == self._source_fit_size:
+            return
+        self._source_fit_size = size
+        self._on_source_fit_size(size)
+        label = f"{size[0]}x{size[1]}" if size is not None else "full"
+        print(f"[OpenXRViewer] Screen source processing size: {label}", flush=True)
+
+    def _source_matches_fit(
+        self, source: tuple[int, int], fit: tuple[int, int] | None
+    ) -> bool:
+        # The pipeline keeps the source aspect, so it can land a few pixels
+        # inside the published bounds.
+        return bool(
+            fit is not None
+            and abs(source[0] - fit[0]) <= 8
+            and abs(source[1] - fit[1]) <= 8
+        )
+
     def _destroy_quad_swapchains(self) -> None:
+        # The next Quad must use the footprint of this moment, not the plan the
+        # stabilizer is still holding.
+        self._screen_sampling_plan_expired = True
+        self._publish_source_fit(None)
         self._screen_quad_texture_extent = None
         self._screen_quad_sampling_mode = "full_source"
         self._last_screen_quad_layers = []
@@ -20615,7 +20659,13 @@ class OpenXrVulkanPresenter(
                     height = max(16, int(height * scale) & ~1)
             # A live footprint can change mode even though the Quad extent
             # stays fixed. Select the filter from the textures being sampled.
-            if (width, height) == (source_width, source_height):
+            if self._source_matches_fit(
+                (source_width, source_height), self._source_fit_size
+            ):
+                # Already downscaled by the pipeline; keep the RCAS sharpening
+                # that the Quad downscale used to apply.
+                sampling_mode = "downsample_lanczos_rcas"
+            elif (width, height) == (source_width, source_height):
                 sampling_mode = "native_mip"
             elif width <= source_width and height <= source_height:
                 sampling_mode = "downsample_lanczos_rcas"
@@ -20624,6 +20674,15 @@ class OpenXrVulkanPresenter(
             sampled_texture = projection_pass.supports_stereo_quality_image(
                 sampling_mode, target_format=pass_format
             )
+        fit_size = (width, height) if sampled_texture else None
+        if (
+            prefer_full_source_for_compositor
+            and self._screen_quad_sampled_texture_requested
+            and not self._screen_quad_full_source_requested
+        ):
+            # The compositor samples the source itself, so the source is the
+            # Quad image: limit it to the footprint the same way.
+            fit_size = quality_size
         if not sampled_texture:
             width = source_width
             height = source_height
@@ -20681,6 +20740,12 @@ class OpenXrVulkanPresenter(
             raise RuntimeError("stereo screen Quad swapchains are unavailable")
         self._screen_quad_texture_extent = (width, height)
         self._screen_quad_sampling_mode = sampling_mode
+        # Published once per Quad, and only when it shrinks the full-size frame.
+        if fit_size is not None and self._source_fit_size is None:
+            full_width = max(source_width, int(getattr(sampling_plan, "source_width", 0)))
+            full_height = max(source_height, int(getattr(sampling_plan, "source_height", 0)))
+            if fit_size[0] < full_width or fit_size[1] < full_height:
+                self._publish_source_fit(fit_size)
         prepare_source = frame.metadata["_vulkan_source_prepare_for_sampling"]
         copy_timeline = 0
 

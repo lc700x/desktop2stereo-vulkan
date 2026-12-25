@@ -278,6 +278,84 @@ def test_quad_keeps_sampled_extent_when_screen_temporarily_leaves_view(slot_avai
         assert "_vulkan_consumer_release_timeline" not in frame.metadata
 
 
+@pytest.mark.parametrize("layer_settings", [False, True])
+def test_quad_publishes_the_footprint_size_as_the_source_limit(layer_settings) -> None:
+    published = []
+    presenter = OpenXrVulkanPresenter(on_source_fit_size=published.append)
+    presenter._can_use_screen_quad_reprojection = lambda _frame: True
+    presenter._screen_quad_sampled_texture_requested = True
+    presenter._composition_layer_settings_supported = layer_settings
+    # The plan is made from the full-size frame, even when a resized one arrives.
+    presenter._active_screen_sampling_plan = SimpleNamespace(
+        quality_size=(1216, 684), source_width=3840, source_height=2160
+    )
+    presenter._quad_swapchains = [SimpleNamespace(handle=eye, resources=[object()]) for eye in (0, 1)]
+    presenter.xr = SimpleNamespace(
+        acquire_swapchain_image=lambda _handle: 0,
+        wait_swapchain_image=lambda *_args: None,
+        release_swapchain_image=lambda _handle: None,
+        SwapchainImageWaitInfo=lambda **kwargs: kwargs,
+        INFINITE_DURATION=1,
+    )
+    presenter.vulkan = SimpleNamespace(copy_image=lambda *_args, **_kwargs: 7)
+    ensured = []
+    presenter._ensure_quad_swapchains = lambda width, height, **_kwargs: ensured.append((width, height))
+    presenter._build_screen_quad_layers = lambda: ([object(), object()], ["Quad", "Quad"])
+    modes = []
+    presenter._vulkan_projection_screen_pass = SimpleNamespace(
+        target_format=43,
+        supports_stereo_quality_image=lambda *_args, **_kwargs: True,
+        screen_quad_quality_slot_available=lambda *_args: True,
+        try_submit_stereo_quality_image=lambda _draws, **kwargs: modes.append(kwargs["mode"]) or 7,
+    )
+    frame_ids = iter(range(1, 10))
+
+    def render(width, height):
+        image = SimpleNamespace(width=width, height=height, image="source")
+        presenter._render_screen_quad_reprojection(
+            VulkanStereoOutputFrame(
+                frame_id=next(frame_ids), timestamp=0.0, left_eye=image, right_eye=image,
+                metadata={
+                    "_vulkan_source_prepare_for_sampling": lambda *_args: None,
+                    "_vulkan_source_consumer_release": lambda *_args, **_kwargs: None,
+                },
+            )
+        )
+
+    render(3840, 2160)
+    assert published == [(1216, 684)]
+    assert ensured[-1] == ((3840, 2160) if layer_settings else (1216, 684))
+
+    if not layer_settings:
+        # A resized source keeps the sharpening pass and cannot shrink the limit.
+        render(1216, 684)
+        assert modes[-1] == "downsample_lanczos_rcas"
+        assert published == [(1216, 684)]
+
+    # A rebuilt Quad publishes again, even if only a resized frame is left
+    # (an idle desktop sends no new one).
+    presenter._quad_swapchains.clear()
+    presenter._destroy_quad_swapchains()
+    assert published[-1] is None
+    presenter._quad_swapchains = [SimpleNamespace(handle=eye, resources=[object()]) for eye in (0, 1)]
+    presenter._active_screen_sampling_plan = SimpleNamespace(
+        quality_size=(1824, 1026), source_width=3840, source_height=2160
+    )
+    render(1216, 684)
+    assert published[-1] == (1824, 1026)
+    assert ensured[-1] == ((1216, 684) if layer_settings else (1824, 1026))
+
+
+def test_quad_source_limit_can_be_disabled(monkeypatch) -> None:
+    monkeypatch.setenv("D2S_OPENXR_SOURCE_FIT", "0")
+    published = []
+    presenter = OpenXrVulkanPresenter(on_source_fit_size=published.append)
+
+    presenter._publish_source_fit((1216, 684))
+
+    assert published == []
+
+
 def test_stereo_swapchain_pair_only_releases_images_that_were_waited() -> None:
     eyes = tuple(SimpleNamespace(handle=eye, resources=[]) for eye in (0, 1))
     released = []

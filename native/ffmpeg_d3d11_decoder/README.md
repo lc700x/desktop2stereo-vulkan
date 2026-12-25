@@ -10,6 +10,8 @@ The bridge is used by `capture.media_d3d11`:
 2. The D3D11 Video Processor performs GPU-resident HDR/PQ or HLG/BT.2020 to
    SDR/BT.709 conversion. SDR full/studio range is selected from the AVFrame.
 3. The bridge writes BGRA8 into shared textures and signals a D3D11 fence.
+   `d2s_ffmpeg_d3d11_create_scaled` makes the Video Processor scale to a
+   requested size; Local Viewer uses it to decode no larger than its display.
 4. HIP imports the texture and fence, copies directly into a preallocated ROCm
    tensor, and signals the consumed fence. No CPU pixel readback is used.
 5. Python reuses one tensor per decoder slot. Queued media keeps an owned GPU

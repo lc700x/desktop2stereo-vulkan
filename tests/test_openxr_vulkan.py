@@ -2220,6 +2220,31 @@ def test_offscreen_projection_keeps_the_last_visible_sampling_plan(monkeypatch) 
     assert presenter._apply_screen_sampling_policy(next_frame, views).quality_size == (1920, 1080)
 
 
+def test_screen_plan_uses_the_unlimited_size_and_is_renewed_with_the_quad(monkeypatch) -> None:
+    presenter = OpenXrVulkanPresenter(on_source_fit_size=lambda _size: None)
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.0, 1.0, (0.0, 0.0, 0.0))
+    presenter._projection_eye_extents = lambda: ((1843, 2016), (1843, 2016))
+    footprint = [(1280.0, 720.0)]
+    presenter._screen_footprint_pixels = lambda _view, _target: footprint[0]
+    monkeypatch.setattr(core_openxr_vulkan.time, "perf_counter", lambda: 1.0)
+
+    def plan_for(width, height):
+        eye = SimpleNamespace(width=width, height=height)
+        frame = VulkanStereoOutputFrame(1, 0.0, eye, eye, metadata={"uncapped_render_size": "3840x2160"})
+        return presenter._apply_screen_sampling_policy(frame, [object(), object()])
+
+    first = plan_for(3840, 2160)
+    footprint[0] = (640.0, 360.0)
+    # A new footprint is normally held back for a while.
+    assert plan_for(1280, 720) == first
+
+    presenter._destroy_quad_swapchains()
+    renewed = plan_for(1280, 720)
+
+    assert (renewed.source_width, renewed.source_height) == (3840, 2160)
+    assert renewed.quality_size[0] < first.quality_size[0]
+
+
 def test_projection_screen_oversample_uses_configured_supersampling(monkeypatch) -> None:
     presenter = OpenXrVulkanPresenter(
         OpenXrVulkanConfig(screen_oversample=1.5)

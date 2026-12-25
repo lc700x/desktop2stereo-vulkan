@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
+from stereo_runtime.pipeline import _attach_pipeline_debug
 from stereo_runtime.render_size import (
     RenderSizeConfig,
     RenderSizePolicy,
     render_size_config_from_settings,
+    resolve_processing_size,
     resolve_render_size,
     runtime_output_size_text,
 )
@@ -40,6 +44,21 @@ def test_render_size_config_from_settings_defaults_invalid_policy_to_scaled():
 
     assert config.policy is RenderSizePolicy.SCALED
     assert config.align == 1
+
+
+def test_processing_size_shrinks_to_the_current_limit_and_never_upscales():
+    limit = [None]
+    config = RenderSizeConfig()
+
+    assert resolve_processing_size((3840, 2160), config, lambda: limit[0]) == (3840, 2160)
+    limit[0] = (1216, 684)
+    assert resolve_processing_size((3840, 2160), config, lambda: limit[0]) == (1216, 684)
+    assert resolve_processing_size((640, 360), config, lambda: limit[0]) == (640, 360)
+    # Aspect is preserved, so a portrait source is bounded by the height.
+    assert resolve_processing_size((1080, 1920), config, (1216, 684)) == (384, 684)
+    # Quality Scale applies first and is not repeated on top of the limit.
+    half = RenderSizeConfig(scale_factor="50%")
+    assert resolve_processing_size((3840, 2160), half, (2560, 1440)) == (1920, 1080)
 
 
 def test_resolve_render_size_native_aligns_capture_size():
@@ -130,3 +149,18 @@ def test_render_scale_roundtrips_old_settings_as_percentages(tmp_path, old, new)
     reloaded = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert render_size_config_from_settings(reloaded) == config
     assert reloaded["Depth Resolution"] == 336
+
+
+def test_pipeline_debug_records_the_size_without_the_output_limit():
+    result = SimpleNamespace(debug_info={})
+
+    _attach_pipeline_debug(
+        result,
+        capture_size=(3840, 2160),
+        render_size=(1216, 684),
+        run_mode="OpenXR",
+        render_size_config=RenderSizeConfig(scale_factor="50%"),
+    )
+
+    assert result.debug_info["render_size"] == "1216x684"
+    assert result.debug_info["uncapped_render_size"] == "1920x1080"

@@ -46,6 +46,17 @@ D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create_on(
     uint64_t adapter_luid,
     char* error,
     int error_capacity);
+// Same as create_on, with the video processor scaling to the given size
+// (0 keeps the source size).
+D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create_scaled(
+    const wchar_t* path,
+    double start_seconds,
+    int ring_size,
+    uint64_t adapter_luid,
+    int output_width,
+    int output_height,
+    char* error,
+    int error_capacity);
 D2S_FFMPEG_D3D11_API int d2s_ffmpeg_d3d11_next(
     void* decoder,
     double target_seconds,

@@ -298,6 +298,49 @@ def test_software_decode_uses_original_dimensions_after_amf_vpp_fallback(monkeyp
         process._media_stderr.close()
 
 
+def test_software_decode_scales_to_the_output_display(monkeypatch):
+    source = object.__new__(MediaCaptureSource)
+    source._video_process = None
+    source._ffmpeg = "ffmpeg"
+    source._input_args = ["-i", "sample.mp4"]
+    source._video_filter = "fps=30,format=nv12"
+    source._frame_pixel_format = "nv12"
+    source._decode_size = (1920, 1080)
+    source.width = 3840
+    source.height = 2160
+    command = []
+    process = SimpleNamespace()
+
+    def fake_popen(args, **_kwargs):
+        command.extend(args)
+        return process
+
+    monkeypatch.setattr("capture.media.subprocess.Popen", fake_popen)
+
+    try:
+        source._start_ffmpeg_video(0.0, realtime=True)
+
+        assert command[command.index("-vf") + 1] == "fps=30,format=nv12,scale=1920:1080"
+        assert (source._decode_width, source._decode_height) == (1920, 1080)
+    finally:
+        process._media_stderr.close()
+
+
+def test_native_macos_media_is_requested_at_the_processing_size():
+    from stereo_runtime.render_size import RenderSizeConfig
+
+    limit = [(1920, 1080)]
+    source = object.__new__(MediaCaptureSource)
+    source.width, source.height = 3840, 2160
+    source.config = SimpleNamespace(
+        render_size_config=RenderSizeConfig(), render_size_limit=lambda: limit[0]
+    )
+
+    assert source._macos_output_size() == (1920, 1080)
+    limit[0] = (3840, 2160)
+    assert source._macos_output_size() is None
+
+
 def test_hardware_unsupported_errors_are_distinguished_from_corrupt_media():
     assert _is_hardware_decode_unavailable(PyNvVCExceptionUnsupported("unsupported codec"))
     assert _is_hardware_decode_unavailable(RuntimeError("Codec not supported on this GPU"))

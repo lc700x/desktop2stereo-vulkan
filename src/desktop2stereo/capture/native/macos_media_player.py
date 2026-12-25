@@ -179,6 +179,8 @@ def _load_library():
             ctypes.c_char_p,
             ctypes.c_int32,
             ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
             ctypes.c_char_p,
             ctypes.c_size_t,
         ]
@@ -251,8 +253,17 @@ class NativeMediaFrame:
 
 
 class MacOSMediaPlayer:
-    def __init__(self, path: str, *, hdr: bool, audio_enabled: bool):
+    def __init__(
+        self,
+        path: str,
+        *,
+        hdr: bool,
+        audio_enabled: bool,
+        output_size: tuple[int, int] | None = None,
+    ):
         self._handle = None
+        self.output_size = output_size
+        width, height = output_size or (0, 0)
         self._temporary_asset_dir = None
         self._library = _load_library()
         error = ctypes.create_string_buffer(1024)
@@ -261,6 +272,8 @@ class MacOSMediaPlayer:
             asset_path.encode("utf-8"),
             int(hdr),
             int(audio_enabled),
+            int(width),
+            int(height),
             error,
             len(error),
         )

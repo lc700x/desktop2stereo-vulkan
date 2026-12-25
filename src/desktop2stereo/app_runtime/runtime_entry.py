@@ -1021,12 +1021,30 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
         effective_output_monitor_index,
         DISPLAY_MODE,
     )
+    # Half-SBS does not divide the display, so this is its full size.
+    local_viewer_display_size = _resolve_local_viewer_render_size_limit(
+        configured_run_mode,
+        effective_output_monitor_index,
+        "half_sbs",
+    )
     if render_size_limit is not None:
         print(
             "[Main] Local Viewer processing limit from target display: "
             f"{render_size_limit[0]}x{render_size_limit[1]} ({DISPLAY_MODE})",
             flush=True,
         )
+    openxr_source_fit: dict[str, tuple[int, int] | None] = {}
+    if _is_openxr_run_mode(configured_run_mode):
+        # Published by the presenter once the headset screen size is known.
+        def render_size_limit():
+            return openxr_source_fit.get("size")
+    elif local_viewer_display_size is not None:
+        # Follows a Display Mode change while running.
+        def render_size_limit():
+            return processing_size_limit_for_display(
+                local_viewer_display_size,
+                context.stereo_runtime.config.output_format,
+            )
     window_capture_exclusion_active = False
     runtime_capture_tool = CAPTURE_TOOL
     if _should_use_monitor_window_exclusion(
@@ -1098,6 +1116,7 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
         output_resolution=OUTPUT_RESOLUTION,
         render_size_config=effective_render_size_config,
         render_size_limit=render_size_limit,
+        decode_size_limit=local_viewer_display_size,
         fps=base_runtime_fps,
         window_title=WINDOW_TITLE,
         capture_mode=CAPTURE_MODE,
@@ -1483,6 +1502,7 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                     (lambda: source_refresh_hz) if source_refresh_hz is not None else None
                 ),
                 preview_queue=preview_q,
+                on_source_fit_size=lambda size: openxr_source_fit.update(size=size),
             )
             presenter_thread = threading.Thread(
                 target=presenter.run_until,

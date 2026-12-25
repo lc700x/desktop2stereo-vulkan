@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from enum import Enum
 
 
@@ -75,6 +77,24 @@ def resolve_render_size(
         return _resolve_dynamic_size(capture_width, capture_height, config, align)
 
     raise ValueError(f"unknown render size policy: {config.policy!r}")
+
+
+def resolve_processing_size(
+    size: tuple[int, int],
+    config: RenderSizeConfig | None = None,
+    limit: tuple[int, int] | Callable[[], tuple[int, int] | None] | None = None,
+) -> tuple[int, int]:
+    """Apply the render-size policy, then shrink to the output-screen limit."""
+    config = config or RenderSizeConfig()
+    # Capture preprocessing requires even dimensions. Resolve that constraint
+    # together with the user's alignment, before preflight and diagnostics.
+    config = replace(config, align=math.lcm(2, max(1, int(config.align))))
+    render_size = resolve_render_size((int(size[0]), int(size[1])), config)
+    if callable(limit):
+        limit = limit()
+    if limit is not None:
+        render_size = fit_size_within_bounds(render_size, limit, align=config.align)
+    return render_size
 
 
 def processing_size_limit_for_display(

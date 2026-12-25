@@ -629,28 +629,39 @@ def _video_filter(info: dict, output_fps: int) -> str:
     return f"fps={max(1.0, fps):.6g},{color}"
 
 
-def _resolve_amf_output_size(info: dict, render_size_config) -> tuple[int, int] | None:
-    if render_size_config is None or _video_pixel_format(info) not in {"nv12", "p010le"}:
-        return None
-    if str(info.get("transfer") or "").casefold() in _HDR_TRANSFERS:
-        # AMF VPP currently emits black P010 frames for HDR sources on the
-        # tested NVIDIA and AMD stacks. Keep the decoded frame intact and let
-        # the GPU preprocessor perform HDR conversion and UI-requested resize.
-        return None
+def _resolve_decode_size(
+    info: dict, render_size_config, size_limit=None
+) -> tuple[int, int] | None:
+    """Size a decoder should emit, or None to keep the source size."""
     source_width = int(info.get("width") or 0)
     source_height = int(info.get("height") or 0)
     if source_width <= 0 or source_height <= 0:
         return None
-    from stereo_runtime.render_size import resolve_render_size
+    from stereo_runtime.render_size import resolve_processing_size
 
-    target_width, target_height = resolve_render_size(
-        (source_width, source_height), render_size_config
+    target_width, target_height = resolve_processing_size(
+        (source_width, source_height), render_size_config, size_limit
     )
     target_width = max(2, int(target_width) // 2 * 2)
     target_height = max(2, int(target_height) // 2 * 2)
     if target_width >= source_width or target_height >= source_height:
         return None
     return target_width, target_height
+
+
+def _resolve_amf_output_size(
+    info: dict, render_size_config, size_limit=None
+) -> tuple[int, int] | None:
+    if render_size_config is None and size_limit is None:
+        return None
+    if _video_pixel_format(info) not in {"nv12", "p010le"}:
+        return None
+    if str(info.get("transfer") or "").casefold() in _HDR_TRANSFERS:
+        # AMF VPP currently emits black P010 frames for HDR sources on the
+        # tested NVIDIA and AMD stacks. Keep the decoded frame intact and let
+        # the GPU preprocessor perform HDR conversion and UI-requested resize.
+        return None
+    return _resolve_decode_size(info, render_size_config, size_limit)
 
 
 def _image_to_bgr(image) -> np.ndarray:
@@ -759,6 +770,8 @@ def _amf_vpp_filter(
 
 class MediaCaptureSource:
     """Decode one local image or video into the shared capture-frame pipeline."""
+
+    _decode_size: tuple[int, int] | None = None
 
     def __init__(self, config):
         self.config = config
@@ -1047,8 +1060,17 @@ class MediaCaptureSource:
         self.height = info["height"]
         self._decode_width = self.width
         self._decode_height = self.height
+        decode_limit = getattr(self.config, "decode_size_limit", None)
         self._amf_output_size = _resolve_amf_output_size(
-            info, getattr(self.config, "render_size_config", None)
+            info, getattr(self.config, "render_size_config", None), decode_limit
+        )
+        # D3D11 and software decoding only shrink to fit the output display.
+        self._decode_size = (
+            _resolve_decode_size(
+                info, getattr(self.config, "render_size_config", None), decode_limit
+            )
+            if decode_limit is not None
+            else None
         )
         self._amf_video_filter = _amf_vpp_filter(
             info, int(self.config.fps), self._amf_output_size
@@ -1088,13 +1110,7 @@ class MediaCaptureSource:
         self._source_frame_index = 0
         self._current_source_frame_identity = None
         if sys.platform == "darwin":
-            from .native.macos_media_player import MacOSMediaPlayer
-
-            self._macos_media_player = MacOSMediaPlayer(
-                self.path,
-                hdr=self.hdr,
-                audio_enabled=self._audio_enabled,
-            )
+            self._macos_media_player = self._create_macos_media_player()
             self._frame_format = (
                 "p010_cv_pixel_buffer" if self.hdr else "bgra_cv_pixel_buffer"
             )
@@ -1108,6 +1124,28 @@ class MediaCaptureSource:
         self._ready = True
         self._reset_frame_buffer(self.position)
         self._start_frame_pump()
+
+    def _macos_output_size(self) -> tuple[int, int] | None:
+        """Size AVFoundation should deliver, or None for the source size."""
+        from stereo_runtime.render_size import resolve_processing_size
+
+        source = (self.width, self.height)
+        size = resolve_processing_size(
+            source,
+            getattr(self.config, "render_size_config", None),
+            getattr(self.config, "render_size_limit", None),
+        )
+        return None if size == source else size
+
+    def _create_macos_media_player(self):
+        from .native.macos_media_player import MacOSMediaPlayer
+
+        return MacOSMediaPlayer(
+            self.path,
+            hdr=self.hdr,
+            audio_enabled=self._audio_enabled,
+            output_size=self._macos_output_size(),
+        )
 
     def _start_video(self, position: float, *, realtime: bool) -> None:
         self._terminate(self._video_process)
@@ -1210,6 +1248,9 @@ class MediaCaptureSource:
         if decoder and getattr(self, "_amf_video_filter", "") and amf_output_size:
             video_filter = self._amf_video_filter
             self._decode_width, self._decode_height = amf_output_size
+        elif not decoder and self._decode_size:
+            self._decode_width, self._decode_height = self._decode_size
+            video_filter = f"{video_filter},scale={self._decode_width}:{self._decode_height}"
         else:
             self._decode_width = int(getattr(self, "width", 0) or 0)
             self._decode_height = int(getattr(self, "height", 0) or 0)
@@ -1958,6 +1999,7 @@ class MediaCaptureSource:
                 start_seconds=position,
                 ring_size=8,
                 adapter_luid=rocm_adapter_luid(),
+                output_size=self._decode_size,
             )
             try:
                 importer = D3D11VideoFrameImporter()
@@ -3408,6 +3450,13 @@ class MediaCaptureSource:
                 or not self.playing
             ):
                 return None, size
+            limit = getattr(getattr(self, "config", None), "render_size_limit", None)
+            if callable(limit) and self._macos_output_size() != getattr(player, "output_size", None):
+                # Display Mode changed: reopen at the new size and position.
+                position = player.position
+                player.close()
+                player = self._macos_media_player = self._create_macos_media_player()
+                self._start_video(position, realtime=True)
             deadline = time.perf_counter() + max(0.0, float(timeout))
             while True:
                 frame = player.copy_frame()

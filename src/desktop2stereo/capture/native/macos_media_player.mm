@@ -49,6 +49,8 @@ struct D2SMediaPlayer {
     BOOL direct_video_output;
     BOOL direct_frame_seen;
     BOOL direct_ready_seen;
+    int32_t output_width;
+    int32_t output_height;
     double direct_started_at;
     BOOL has_last_frame_pts;
     double last_frame_pts;
@@ -187,13 +189,18 @@ static BOOL d2s_media_decode_sample(D2SMediaPlayer *context, CMSampleBufferRef s
             return NO;
         }
         context->format_description = decoder_format;
-        NSDictionary *attributes = @{
+        NSMutableDictionary *attributes = [@{
             (id)kCVPixelBufferPixelFormatTypeKey:
                 @(context->hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
                                : kCVPixelFormatType_32BGRA),
             (id)kCVPixelBufferMetalCompatibilityKey: @YES,
             (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
-        };
+        } mutableCopy];
+        if (context->output_width > 0 && context->output_height > 0) {
+            // VideoToolbox scales into the requested surface.
+            attributes[(id)kCVPixelBufferWidthKey] = @(context->output_width);
+            attributes[(id)kCVPixelBufferHeightKey] = @(context->output_height);
+        }
         VTDecompressionOutputCallbackRecord callback_record = {
             d2s_media_decode_output,
             context,
@@ -337,7 +344,8 @@ static CMSampleBufferRef d2s_media_next_reader_sample(D2SMediaPlayer *context) {
 }
 
 void *d2s_media_player_create(const char *path, int32_t hdr,
-                              int32_t audio_enabled, char *error_buffer,
+                              int32_t audio_enabled, int32_t output_width,
+                              int32_t output_height, char *error_buffer,
                               size_t error_capacity) {
     @autoreleasepool {
         if (path == NULL || path[0] == '\0') {
@@ -352,13 +360,18 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
             return NULL;
         }
         NSURL *url = [NSURL fileURLWithPath:path_string];
-        NSDictionary *pixel_buffer_attributes = hdr == 0
-            ? @{
+        // HDR frames come from the VideoToolbox reader, which scales them itself.
+        NSMutableDictionary *pixel_buffer_attributes = hdr == 0
+            ? [@{
                 (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
                 (id)kCVPixelBufferMetalCompatibilityKey: @YES,
                 (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
-            }
+            } mutableCopy]
             : nil;
+        if (output_width > 0 && output_height > 0) {
+            pixel_buffer_attributes[(id)kCVPixelBufferWidthKey] = @(output_width);
+            pixel_buffer_attributes[(id)kCVPixelBufferHeightKey] = @(output_height);
+        }
         AVPlayerItemVideoOutput *video_output =
             [[AVPlayerItemVideoOutput alloc]
                 initWithPixelBufferAttributes:pixel_buffer_attributes];
@@ -402,6 +415,8 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
         }
 
         context->hdr = hdr != 0;
+        context->output_width = output_width;
+        context->output_height = output_height;
         const char *direct_setting = getenv("D2S_MAC_MEDIA_DIRECT");
         const BOOL direct_disabled =
             direct_setting != NULL &&

@@ -5,6 +5,7 @@ import os
 import queue
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,7 +56,7 @@ class AppRuntimeContext:
     output_transport: str
     # True when the GUI requested the process-local NVIDIA NvFRUC stage.
     nvfruc_frame_generation: bool
-    render_size_limit: tuple[int, int] | None
+    render_size_limit: tuple[int, int] | Callable[[], tuple[int, int] | None] | None
 
 
 def initial_stereo_preset_state(config):
@@ -225,6 +226,7 @@ def create_runtime_context(
     convergence,
     capture_fps_provider=None,
     render_size_limit=None,
+    decode_size_limit=None,
 ):
     render_size_config = render_size_config or RenderSizeConfig()
     base_dir = os.path.dirname(os.path.abspath(file_path))
@@ -349,6 +351,8 @@ def create_runtime_context(
                 )
             ),
             render_size_config=render_size_config,
+            render_size_limit=render_size_limit,
+            decode_size_limit=decode_size_limit,
             **_media_capture_options_from_environment(run_mode, settings, os_name=os_name),
         ),
         render_size_config=render_size_config or RenderSizeConfig(),

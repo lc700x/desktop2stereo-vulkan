@@ -92,7 +92,13 @@ def rocm_adapter_luid(device_id: int | None = None) -> int:
 
 class FFmpegD3D11Decoder:
     def __init__(
-        self, path: str, *, start_seconds: float = 0.0, ring_size: int = 8, adapter_luid: int = 0
+        self,
+        path: str,
+        *,
+        start_seconds: float = 0.0,
+        ring_size: int = 8,
+        adapter_luid: int = 0,
+        output_size: tuple[int, int] | None = None,
     ):
         if os.name != "nt":
             raise RuntimeError("FFmpegD3D11Decoder is Windows-only")
@@ -106,14 +112,17 @@ class FFmpegD3D11Decoder:
         self._library = ctypes.WinDLL(str(dll_path))
         self._configure_signatures()
         error = ctypes.create_string_buffer(4096)
-        self._handle = self._library.d2s_ffmpeg_d3d11_create_on(
+        arguments = [
             ctypes.c_wchar_p(str(path)),
             ctypes.c_double(max(0.0, float(start_seconds))),
             ctypes.c_int(max(2, min(16, int(ring_size)))),
             ctypes.c_uint64(int(adapter_luid)),
-            error,
-            len(error),
-        )
+        ]
+        create = self._library.d2s_ffmpeg_d3d11_create_on
+        if output_size is not None:
+            create = self._library.d2s_ffmpeg_d3d11_create_scaled
+            arguments += [ctypes.c_int(int(output_size[0])), ctypes.c_int(int(output_size[1]))]
+        self._handle = create(*arguments, error, len(error))
         if not self._handle:
             raise RuntimeError(
                 error.value.decode("utf-8", errors="replace").strip()
@@ -141,6 +150,20 @@ class FFmpegD3D11Decoder:
             ctypes.c_int,
         ]
         library.d2s_ffmpeg_d3d11_create_on.restype = ctypes.c_void_p
+        # Absent from a DLL built before decode-time scaling was added.
+        create_scaled = getattr(library, "d2s_ffmpeg_d3d11_create_scaled", None)
+        if create_scaled is not None:
+            create_scaled.argtypes = [
+                ctypes.c_wchar_p,
+                ctypes.c_double,
+                ctypes.c_int,
+                ctypes.c_uint64,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_char_p,
+                ctypes.c_int,
+            ]
+            create_scaled.restype = ctypes.c_void_p
         library.d2s_ffmpeg_d3d11_next.argtypes = [
             ctypes.c_void_p,
             ctypes.c_double,

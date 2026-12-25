@@ -8,7 +8,9 @@
 extern "C" {
 #endif
 
+// output_width/output_height of 0 keep the source size.
 void *d2s_media_player_create(const char *path, int32_t hdr, int32_t audio_enabled,
+                              int32_t output_width, int32_t output_height,
                               char *error_buffer, size_t error_capacity);
 int32_t d2s_media_player_copy_frame(void *handle, void **pixel_buffer,
                                     double *presentation_time);

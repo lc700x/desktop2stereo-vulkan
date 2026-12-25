@@ -94,6 +94,8 @@ def normalize_config(config: CaptureConfig | None = None) -> CaptureConfig:
         media_audio_enabled=bool(config.media_audio_enabled),
         media_presentation_sync=bool(getattr(config, "media_presentation_sync", False)),
         render_size_config=getattr(config, "render_size_config", None),
+        render_size_limit=getattr(config, "render_size_limit", None),
+        decode_size_limit=getattr(config, "decode_size_limit", None),
         window_handle=getattr(config, "window_handle", None),
         window_rect=getattr(config, "window_rect", None),
     )
@@ -157,6 +159,15 @@ def create_capture_source(config: CaptureConfig | None = None):
         kwargs["excluded_window_handles_provider"] = (
             config.excluded_window_handles_provider
         )
+
+        def output_size(width, height):
+            from stereo_runtime.render_size import resolve_processing_size
+
+            return resolve_processing_size(
+                (width, height), config.render_size_config, config.render_size_limit
+            )
+
+        kwargs["output_size"] = output_size
     return source_cls(**kwargs)
 
 

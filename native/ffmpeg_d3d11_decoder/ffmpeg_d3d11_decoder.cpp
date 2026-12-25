@@ -104,6 +104,9 @@ class Decoder {
 public:
     // Zero keeps Windows' default GPU.
     uint64_t adapter_luid = 0;
+    // Zero keeps the source size.
+    uint32_t requested_width = 0;
+    uint32_t requested_height = 0;
 
     Decoder(std::wstring path, double start_seconds, int ring_size)
         : path_(std::move(path)),
@@ -432,12 +435,17 @@ private:
             set_error(error, "video dimensions are unavailable");
             return false;
         }
+        input_width_ = width;
+        input_height_ = height;
+        const bool scaled = requested_width > 0 && requested_height > 0;
+        const UINT output_width = scaled ? requested_width : width;
+        const UINT output_height = scaled ? requested_height : height;
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
         content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
         content.InputWidth = width;
         content.InputHeight = height;
-        content.OutputWidth = width;
-        content.OutputHeight = height;
+        content.OutputWidth = output_width;
+        content.OutputHeight = output_height;
         content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
         HRESULT result = video_device_->CreateVideoProcessorEnumerator(
             &content, &enumerator_);
@@ -451,8 +459,8 @@ private:
             set_error(error, "CreateVideoProcessor failed");
             return false;
         }
-        output_width_ = width;
-        output_height_ = height;
+        output_width_ = output_width;
+        output_height_ = output_height;
         return create_output_slots(error);
     }
 
@@ -559,7 +567,7 @@ private:
             static_cast<int64_t>(frame->crop_left + frame->crop_right);
         const int64_t visible_height = static_cast<int64_t>(frame->height) -
             static_cast<int64_t>(frame->crop_top + frame->crop_bottom);
-        if (visible_width != output_width_ || visible_height != output_height_ ||
+        if (visible_width != input_width_ || visible_height != input_height_ ||
             frame->width <= 0 || frame->height <= 0 ||
             input_desc.Width < static_cast<UINT>(frame->width) ||
             input_desc.Height < static_cast<UINT>(frame->height)) {
@@ -715,6 +723,8 @@ private:
     HANDLE consumed_fence_handle_ = nullptr;
     uint64_t ready_value_ = 0;
     uint32_t next_slot_ = 0;
+    uint32_t input_width_ = 0;
+    uint32_t input_height_ = 0;
     uint32_t output_width_ = 0;
     uint32_t output_height_ = 0;
     uint32_t adapter_luid_low_ = 0;
@@ -738,11 +748,13 @@ extern "C" D2S_FFMPEG_D3D11_API int d2s_ffmpeg_d3d11_probe(
     return 1;
 }
 
-extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create_on(
+extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create_scaled(
     const wchar_t* path,
     double start_seconds,
     int ring_size,
     uint64_t adapter_luid,
+    int output_width,
+    int output_height,
     char* error,
     int error_capacity) {
     if (!path || !*path) {
@@ -753,6 +765,8 @@ extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create_on(
         path, start_seconds,
         ring_size > 0 ? ring_size : kDefaultRingSize);
     decoder->adapter_luid = adapter_luid;
+    decoder->requested_width = output_width > 0 ? static_cast<uint32_t>(output_width) : 0;
+    decoder->requested_height = output_height > 0 ? static_cast<uint32_t>(output_height) : 0;
     std::string detail;
     if (!decoder->open(&detail)) {
         copy_error(detail, error, error_capacity);
@@ -763,6 +777,17 @@ extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create_on(
         error[0] = '\0';
     }
     return decoder;
+}
+
+extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create_on(
+    const wchar_t* path,
+    double start_seconds,
+    int ring_size,
+    uint64_t adapter_luid,
+    char* error,
+    int error_capacity) {
+    return d2s_ffmpeg_d3d11_create_scaled(
+        path, start_seconds, ring_size, adapter_luid, 0, 0, error, error_capacity);
 }
 
 extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create(

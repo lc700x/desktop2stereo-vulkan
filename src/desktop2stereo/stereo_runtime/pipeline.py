@@ -17,8 +17,7 @@ from capture.types import CapturedFrame, compatibility_frame
 from .cadence_governor import StableCadenceGovernor
 from .render_size import (
     RenderSizeConfig,
-    fit_size_within_bounds,
-    resolve_render_size,
+    resolve_processing_size,
     runtime_output_size_text,
 )
 from .settings_snapshot import (
@@ -358,7 +357,8 @@ class RuntimePipelineContext:
     # never a borrowed previous-frame depth.
     media_depth_reuse_disabled: bool = False
     capture_mode: str | None = None
-    render_size_limit: tuple[int, int] | None = None
+    # Output-screen bounds, or a callable returning them when they can change.
+    render_size_limit: tuple[int, int] | Callable[[], tuple[int, int] | None] | None = None
     on_rocm_device_error: Callable[[Exception], bool] | None = None
 
 
@@ -602,21 +602,10 @@ def _prepare_frame_input(ctx, captured_frame, frame_raw):
 def _resolve_pipeline_render_size(
     size,
     config: RenderSizeConfig | None,
-    render_size_limit: tuple[int, int] | None = None,
+    render_size_limit: tuple[int, int] | Callable[[], tuple[int, int] | None] | None = None,
 ):
     if isinstance(size, (tuple, list)) and len(size) == 2:
-        config = config or RenderSizeConfig()
-        # Capture preprocessing requires even dimensions. Resolve that constraint
-        # together with the user's alignment, before preflight and diagnostics.
-        config = replace(config, align=math.lcm(2, max(1, int(config.align))))
-        render_size = resolve_render_size((int(size[0]), int(size[1])), config)
-        if render_size_limit is not None:
-            render_size = fit_size_within_bounds(
-                render_size,
-                render_size_limit,
-                align=config.align,
-            )
-        return render_size
+        return resolve_processing_size(size, config, render_size_limit)
     return size
 
 
@@ -859,6 +848,11 @@ def _attach_pipeline_debug(
         return
     debug_info["capture_size"] = _size_debug_text(capture_size)
     debug_info["render_size"] = _size_debug_text(render_size)
+    if isinstance(capture_size, (tuple, list)) and len(capture_size) == 2:
+        # What render_size would be without the output limit; OpenXR sizes the screen from it.
+        debug_info["uncapped_render_size"] = _size_debug_text(
+            resolve_processing_size(capture_size, render_size_config)
+        )
     debug_info["gpu_pipeline_required"] = int(bool(gpu_required))
     if depth_backend:
         debug_info["depth_backend_actual"] = str(depth_backend)

@@ -525,10 +525,13 @@ class _SCKFrameReceiver(NSObject):
             return dict(self._frame_status_counts)
 
 class DesktopGrabber:
+    _output_size_provider = None
+    _stream_size = None
+
     def __init__(self, output_resolution=1080, fps=60, window_title=None,
                 capture_mode="Monitor", monitor_index=1, with_cursor=True,
                 fps_provider=None, gpu_required=False,
-                excluded_window_handles_provider=None):
+                excluded_window_handles_provider=None, output_size=None):
         # OUTPUT_RESOLUTION may be an int or a (width, height) tuple when
         # "Processing Resolution: Auto"; the grabber needs a target height.
         if isinstance(output_resolution, (tuple, list)):
@@ -566,6 +569,9 @@ class DesktopGrabber:
         self.top = 0
         self.width = 0
         self.height = 0
+        # width/height stay the source geometry; the stream may deliver less.
+        self._output_size_provider = output_size
+        self._stream_size = (0, 0)
 
         content = _sck_get_shareable_content()
         displays = content.displays()
@@ -762,8 +768,9 @@ class DesktopGrabber:
                 self._display, [self._window])
 
         config = SCK.SCStreamConfiguration.alloc().init()
-        config.setWidth_(self.width)
-        config.setHeight_(self.height)
+        self._stream_size = self._output_size()
+        config.setWidth_(self._stream_size[0])
+        config.setHeight_(self._stream_size[1])
         config.setShowsCursor_(self.with_cursor)
         config.setPixelFormat_(CV.kCVPixelFormatType_32BGRA)
         # The local viewers present through an sRGB swapchain/CAMetalLayer.
@@ -893,23 +900,30 @@ class DesktopGrabber:
             )
             return True
 
+    def _output_size(self):
+        """Stream size: the source geometry, shrunk to what the output needs."""
+        provider = self._output_size_provider
+        if not callable(provider):
+            return int(self.width), int(self.height)
+        return provider(int(self.width), int(self.height))
+
     def _sync_capture_fps(self):
         provider = self._fps_provider
-        if not callable(provider):
-            return
         try:
-            target_fps = max(1, min(240, int(provider())))
+            target_fps = max(1, min(240, int(provider() if callable(provider) else self.fps)))
         except (TypeError, ValueError, RuntimeError):
             return
-        if target_fps == self._last_fps_update_request:
+        size = self._output_size()
+        if target_fps == self._last_fps_update_request and size == self._stream_size:
             return
         self._last_fps_update_request = target_fps
         stream = self._stream
         if stream is None:
             return
         config = SCK.SCStreamConfiguration.alloc().init()
-        config.setWidth_(self.width)
-        config.setHeight_(self.height)
+        self._stream_size = size
+        config.setWidth_(size[0])
+        config.setHeight_(size[1])
         config.setShowsCursor_(self.with_cursor)
         config.setPixelFormat_(CV.kCVPixelFormatType_32BGRA)
         try:
