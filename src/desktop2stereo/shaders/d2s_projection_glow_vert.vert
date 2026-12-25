@@ -76,7 +76,7 @@ vec3 soft_edge_support_surface(vec2 uv) {
         // existing light surface reach just past that band on the inside.
         // Its colour UV stays on the light mesh; never duplicate the image.
         vec2 half_size = max(screen.size_curve.xy, vec2(0.00001));
-        vec2 inset = 0.147 * min(half_size.x, half_size.y) / half_size;
+        vec2 inset = 0.078 * min(half_size.x, half_size.y) / half_size;
         uv = mix(inset, vec2(1.0) - inset, uv);
     }
     return screen_surface(uv.x, uv.y);
@@ -148,7 +148,7 @@ void glow_band_range(
     float vo1 = min(1.0, v1 + uv_glow_range);
     if (state.reserved.x > 0.5) {
         // Carry the outer Glow behind the soft image edge as one surface.
-        vec2 inset = 0.294 * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
+        vec2 inset = 0.157 * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
         u0 += inset.x;
         u1 -= inset.x;
         v0 += inset.y;
@@ -312,7 +312,7 @@ void main() {
         float v0 = 0.5 - screen_half_y;
         float v1 = 0.5 + screen_half_y;
         if (state.reserved.x > 0.5) {
-            vec2 inset = 0.294 * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
+            vec2 inset = 0.157 * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
             u0 += inset.x;
             u1 -= inset.x;
             v0 += inset.y;

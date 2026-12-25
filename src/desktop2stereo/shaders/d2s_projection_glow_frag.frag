@@ -57,7 +57,7 @@ vec2 veil_inset() {
         return vec2(0.0);
     }
     vec2 half_size = max(screen.size_curve.xy, vec2(0.00001));
-    return 0.147 * min(half_size.x, half_size.y) / half_size;
+    return 0.078 * min(half_size.x, half_size.y) / half_size;
 }
 
 // The side walls are planar trapezoids: a constant wall parameter is a
@@ -193,7 +193,7 @@ vec3 veil_edge_color(vec2 uv) {
     vec2 inset = vec2(0.0);
     if (state.reserved.x > 0.5) {
         vec2 half_size = max(state.geometry.zw, vec2(0.00001));
-        inset = 0.147 * min(half_size.x, half_size.y) / half_size;
+        inset = 0.078 * min(half_size.x, half_size.y) / half_size;
     }
     vec2 box_min = inset;
     vec2 box_max = vec2(1.0) - inset;

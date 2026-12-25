@@ -16,6 +16,6 @@ vec4 screen_quad_light_curtain(
     sampler2D image, vec2 uv, vec4 crop, vec2 image_size, float width_px, vec3 sharp_color
 ) {
     vec2 size = max(image_size * crop.zw, vec2(1.0));
-    float width = clamp(width_px, 1.0, max(1.0, 0.15 * min(size.x, size.y)));
+    float width = clamp(width_px, 1.0, max(1.0, 0.08 * min(size.x, size.y)));
     return screen_light_curtain(image, (uv - crop.xy) / crop.zw, crop, vec2(width) / size, sharp_color);
 }
