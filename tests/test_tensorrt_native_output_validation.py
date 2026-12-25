@@ -153,6 +153,37 @@ def test_native_tensorrt_refuses_driver_risking_moge_fp32_fallback(monkeypatch, 
     assert provider._safe_fp32_engine_attempted is False
 
 
+def test_native_tensorrt_validates_only_sampled_frames(monkeypatch):
+    import stereo_runtime.providers.nvidia.tensorrt_native as tensorrt_module
+
+    provider = object.__new__(NativeTensorRtDepthProvider)
+    provider.model_id = "lc700x/Distill-Any-Depth-Base-hf"
+    provider.model_name = "Distill-Any-Depth-Base"
+    provider.device = torch.device("cpu")
+    provider.profile_sync = False
+    provider.use_cuda_graph = False
+    provider._cuda_graph_disabled_reason = None
+    provider._frame_count = 0
+    provider._raw_output_validation_interval = 3
+    provider.depth_upsample = "bilinear"
+    provider.depth_upsample_edge_strength = 0.0
+    provider._ensure_artifacts_for_input = lambda height, width: None
+    provider._preprocessor = lambda rgb: rgb
+    provider.load = lambda: lambda tensor, **_: torch.linspace(0.1, 1.0, 16).reshape(1, 1, 4, 4)
+    requested = []
+
+    def fake_postprocess(depth, model_id, *, validate=True):
+        requested.append(validate)
+        return depth
+
+    monkeypatch.setattr(tensorrt_module, "_postprocess_model_depth", fake_postprocess)
+
+    for _ in range(5):
+        provider._predict_profile_once(torch.zeros(1, 3, 4, 4))
+
+    assert requested == [True, True, False, True, False]
+
+
 def test_native_tensorrt_rejects_invalid_fp16_output(monkeypatch):
     provider = object.__new__(NativeTensorRtDepthProvider)
     provider.model_name = "DepthPro2-L"

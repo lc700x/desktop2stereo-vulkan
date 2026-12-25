@@ -1031,6 +1031,7 @@ class DistillAnyDepthBaseNativeTensorRt:
                     close()
             self._engine = None
             self._cuda_graph_prepared = False
+            self._frame_count = 0
         self.onnx_path = onnx_path
         self.engine_path = engine_path
         self.dtype = dtype
@@ -1322,6 +1323,7 @@ class DistillAnyDepthBaseNativeTensorRt:
         self.precision = "fp32"
         self._engine = None
         self._cuda_graph_prepared = False
+        self._frame_count = 0  # validate the new engine's first frames
         previous = self.info.fallback_reason
         fallback_reason = (
             f"FP16 TensorRT output was invalid ({reason}); using GPU FP32/TF32 engine"
@@ -1434,7 +1436,8 @@ class DistillAnyDepthBaseNativeTensorRt:
                 predicted = engine(tensor)
         sync()
         _record_cuda_event(cuda_events, "depth_model_end", predicted)
-        if self._should_validate_raw_output():
+        validate = self._should_validate_raw_output()
+        if validate:
             self._last_raw_output_stats = _tensorrt_output_stats(predicted)
             stats = self._last_raw_output_stats
             cuda_events.update(
@@ -1455,7 +1458,8 @@ class DistillAnyDepthBaseNativeTensorRt:
             start = time.perf_counter()
             _record_cuda_event(cuda_events, "depth_post_start", predicted)
             _record_cuda_event(cuda_events, "depth_norm_start", predicted)
-            depth = _postprocess_model_depth(predicted, self.model_id)
+            # Validation reads back from the GPU, so only sampled frames pay for it.
+            depth = _postprocess_model_depth(predicted, self.model_id, validate=validate)
             _record_cuda_event(cuda_events, "depth_norm_end", depth)
             _record_cuda_event(cuda_events, "depth_upsample_start", depth)
             depth = _upsample_depth_canonical(
