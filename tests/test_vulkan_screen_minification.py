@@ -174,3 +174,77 @@ def test_preview_overlay_preserves_transparent_source_alpha(monkeypatch):
         assert np.max(rendered[20:28, 20:44, :3]) <= 80
         assert int(rendered[32, 32, 0]) >= 200
         assert int(rendered[32, 32, 1]) <= 80
+
+
+@pytest.mark.parametrize("mode", ("downsample_lanczos_rcas", "native_mip"))
+def test_soft_screen_edge_fades_alpha_only_and_leaves_no_dark_pixels(mode):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("vulkan")
+    from viewer.vulkan_context import VulkanCapabilityError, VulkanContext, VulkanUnavailableError
+    from viewer.vulkan_projection_screen import VulkanProjectionScreenPass
+    from viewer.vulkan_resources import VulkanHostImage, VulkanHostReadbackBuffer, VulkanTransientImage
+
+    try:
+        context = VulkanContext.create()
+    except (VulkanCapabilityError, VulkanUnavailableError) as exc:
+        pytest.skip(f"Compatible Vulkan device unavailable: {exc}")
+
+    width, height = (480, 270) if mode == "downsample_lanczos_rcas" else (960, 540)
+    colour = np.array((200, 120, 60), dtype=np.int16)
+    with context, ExitStack() as resources:
+        fmt = context.vk.VK_FORMAT_R8G8B8A8_UNORM
+        upload = VulkanHostImage(context, 960, 540, format=fmt, label="feather-upload")
+        resources.callback(upload.close)
+        rgba = np.full((540, 960, 4), 255, dtype=np.uint8)
+        rgba[..., :3] = colour
+        upload.upload(rgba)
+        readback = VulkanHostReadbackBuffer(context, width, height, label="feather-readback")
+        resources.callback(readback.close)
+        sources, targets = [], []
+        for eye in range(2):
+            source = VulkanTransientImage(context, 960, 540, format=fmt, label=f"feather-source-{eye}")
+            resources.callback(source.close)
+            context.wait_for_timeline(context.copy_image(upload.resource, source.resource, destination_sampled=True))
+            sources.append(source)
+            target = VulkanTransientImage(context, width, height, format=fmt, label=f"feather-target-{eye}")
+            resources.callback(target.close)
+            targets.append(target)
+        screen_pass = VulkanProjectionScreenPass(context, fmt)
+        resources.callback(screen_pass.close)
+
+        def render(frame_slot, edge_pixels):
+            draws = [{
+                "source": sources[eye].resource, "target": targets[eye].resource,
+                "target_rect": (0, 0, width, height), "eye_index": eye, "frame_slot": frame_slot,
+                "wait_semaphore": None, "edge_pixels": edge_pixels,
+            } for eye in range(2)]
+            timeline = screen_pass.try_submit_stereo_quality_image(
+                draws, mode=mode, filter_scale=960 / width, upscale_scale=1.0,
+                quality_width=width, quality_height=height,
+            )
+            assert timeline is not None
+            context.wait_for_timeline(timeline)
+            images = []
+            for target in targets:
+                context.wait_for_timeline(context.copy_image_to_host_buffer(target.resource, readback))
+                images.append(readback.read_rgba().astype(np.int16))
+            return images
+
+        # Soft, hard, soft again: the mip cache has to follow the toggle.
+        band = 0.14 * height
+        first, hard, again = render(0, -band), render(1, 1.5), render(2, -band)
+
+        for soft in (*first, *again):
+            # The colour never darkens or shifts anywhere; only the alpha fades.
+            assert np.max(np.abs(soft[..., :3] - colour)) <= 3
+            alpha = soft[..., 3]
+            assert np.all(alpha[height // 3:2 * height // 3, width // 3:2 * width // 3] == 255)
+            assert np.max(alpha[:, 0]) <= 2 and np.max(alpha[0, :]) <= 2
+            for line in (alpha[height // 2, : width // 2], alpha[: height // 2, width // 2]):
+                steps = np.diff(line)
+                assert steps.min() >= -1 and steps.max() <= 4 * 255 / band
+            # Rounded corner: as far in as a mid-edge pixel that already shows.
+            inset = int(band / 2)
+            assert alpha[inset, inset] <= 2 < alpha[height // 2, inset]
+        for plain in hard:
+            assert np.all(plain[4:-4, 4:-4, 3] == 255)

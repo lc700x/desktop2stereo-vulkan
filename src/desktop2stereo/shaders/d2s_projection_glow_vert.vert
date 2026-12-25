@@ -72,11 +72,12 @@ vec3 screen_surface(float u, float v) {
 
 vec3 soft_edge_support_surface(vec2 uv) {
     if (state.reserved.x > 0.5) {
-        // The image fades over 5.5% of its shorter dimension. Let the
-        // existing light surface reach just past that band on the inside.
+        // The image fades over 14% of its shorter dimension with rounded
+        // corners. Let the existing light surface reach past every see-through
+        // pixel, including the square corner of its own cut-out (17%).
         // Its colour UV stays on the light mesh; never duplicate the image.
         vec2 half_size = max(screen.size_curve.xy, vec2(0.00001));
-        vec2 inset = 0.062 * min(half_size.x, half_size.y) / half_size;
+        vec2 inset = 0.17 * min(half_size.x, half_size.y) / half_size;
         uv = mix(inset, vec2(1.0) - inset, uv);
     }
     return screen_surface(uv.x, uv.y);
@@ -148,7 +149,8 @@ void glow_band_range(
     float vo1 = min(1.0, v1 + uv_glow_range);
     if (state.reserved.x > 0.5) {
         // Carry the outer Glow behind the soft image edge as one surface.
-        vec2 inset = 0.112 * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
+        // Same 17% reach as soft_edge_support_surface; geometry.zw is half.
+        vec2 inset = 0.34 * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
         u0 += inset.x;
         u1 -= inset.x;
         v0 += inset.y;
@@ -309,7 +311,7 @@ void main() {
         float v0 = 0.5 - screen_half_y;
         float v1 = 0.5 + screen_half_y;
         if (state.reserved.x > 0.5) {
-            vec2 inset = 0.112 * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
+            vec2 inset = 0.34 * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
             u0 += inset.x;
             u1 -= inset.x;
             v0 += inset.y;

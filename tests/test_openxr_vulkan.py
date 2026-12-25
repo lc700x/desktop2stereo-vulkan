@@ -6925,11 +6925,11 @@ def test_veil_front_geometry_and_true_border_color() -> None:
     assert "vec3 source = veil_edge_color(uv);" in veil_fragment
     assert "float falloff = pow(max(1.0 - smoothstep(0.0, 1.0, depth), 0.0), 0.58);" in veil_fragment
     # With Soft Screen Edges the support surface box is inset; the border
-    # sample follows the same 0.062 inset to the inner screen border.
-    assert "vec2 inset = 0.062 * min(half_size.x, half_size.y) / half_size;" in vertex
+    # sample follows the same 0.17 inset to the inner screen border.
+    assert "vec2 inset = 0.17 * min(half_size.x, half_size.y) / half_size;" in vertex
     assert "if (state.reserved.x > 0.5) {" in veil_color
     assert "vec2 half_size = max(state.geometry.zw, vec2(0.00001));" in veil_color
-    assert "inset = 0.062 * min(half_size.x, half_size.y) / half_size;" in veil_color
+    assert "inset = 0.17 * min(half_size.x, half_size.y) / half_size;" in veil_color
     assert "vec2 edge_uv = clamp(mix(box_min, box_max, uv), box_min, box_max);" in veil_color
     assert "clamp(edge_uv + tangent, box_min, box_max)" in veil_color
     assert "clamp(edge_uv - tangent, box_min, box_max)" in veil_color
@@ -7080,7 +7080,7 @@ def test_veil_curved_side_wall_ray_reconstruction_is_straight() -> None:
     head = center + np.array([0.12, -0.18, 1.45])
     radius = half_width / curve
     half_size = np.array([half_width, half_height])
-    inset = 0.062 * min(half_size) / half_size
+    inset = 0.17 * min(half_size) / half_size
 
     def screen_surface(u: float, v: float) -> np.ndarray:
         angle = curve * (2.0 * u - 1.0)
@@ -7207,18 +7207,18 @@ def test_veil_edge_uv_maps_all_four_sides_to_border_pixels() -> None:
     }
     # Glow texture is stored in bottom-left convention: row 0 is bottom.
     image = np.zeros((16, 24, 3), dtype=np.float64)
-    # Two-texel bands so both the outer border and the soft-edge inner border
+    # Four-texel bands so both the outer border and the soft-edge inner border
     # fall inside their side's colour.
-    image[-2:, :, :] = border["top"]
-    image[:2, :, :] = border["bottom"]
-    image[:, -2:, :] = border["right"]
-    image[:, :2, :] = border["left"]
+    image[-4:, :, :] = border["top"]
+    image[:4, :, :] = border["bottom"]
+    image[:, -4:, :] = border["right"]
+    image[:, :4, :] = border["left"]
 
     half_size = np.array([1.2, 0.675], dtype=np.float64)
 
     def edge_uv(uv: tuple[float, float], *, soft: bool) -> np.ndarray:
         inset = (
-            0.062 * min(half_size) / half_size
+            0.17 * min(half_size) / half_size
             if soft
             else np.zeros(2, dtype=np.float64)
         )
@@ -14370,7 +14370,7 @@ def test_quad_copy_and_quality_passes_forward_transpose_state() -> None:
             "frame_slot": 0,
             "wait_semaphore": "left-ready",
             "target_rect": (0, 0, 1080, 1920),
-            "edge_pixels": -1.5,
+            "edge_pixels": 1.5,
             "edge_crop": (0.1, 0.2, 0.9, 0.7),
             "transpose_mode": 2,
             "image_size": (1920.0, 1080.0),
@@ -14382,7 +14382,7 @@ def test_quad_copy_and_quality_passes_forward_transpose_state() -> None:
             "frame_slot": 0,
             "wait_semaphore": "right-ready",
             "target_rect": (0, 0, 1080, 1920),
-            "edge_pixels": -1.5,
+            "edge_pixels": 1.5,
             "edge_crop": (0.1, 0.2, 0.9, 0.7),
             "transpose_mode": 2,
             "image_size": (1920.0, 1080.0),
@@ -14397,7 +14397,7 @@ def test_quad_copy_and_quality_passes_forward_transpose_state() -> None:
             "left-source", target.image, {
                 "descriptor_sets": screen_pass.descriptor_sets,
                 "target_rect": (0, 0, 1080, 1920),
-                "edge_pixels": -1.5,
+                "edge_pixels": 1.5,
                 "edge_crop": (0.1, 0.2, 0.9, 0.7),
                 "transpose_mode": 2,
                 "image_size": (1920.0, 1080.0),
@@ -14407,7 +14407,7 @@ def test_quad_copy_and_quality_passes_forward_transpose_state() -> None:
             "right-source", target.image, {
                 "descriptor_sets": screen_pass.descriptor_sets,
                 "target_rect": (0, 0, 1080, 1920),
-                "edge_pixels": -1.5,
+                "edge_pixels": 1.5,
                 "edge_crop": (0.1, 0.2, 0.9, 0.7),
                 "transpose_mode": 2,
                 "image_size": (1920.0, 1080.0),
