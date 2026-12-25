@@ -3371,6 +3371,27 @@ def test_presentation_synced_decimation_uses_pts_not_a_second_emit_phase(monkeyp
     assert source._last_decimated_emit_at == 100.0
 
 
+def test_presentation_sync_wait_releases_the_frame_when_it_becomes_due(monkeypatch):
+    clock = [100.0]
+
+    class AdvancingCondition(type(threading.Condition())):
+        def wait(self, timeout=None):
+            clock[0] += timeout
+
+    source = object.__new__(MediaCaptureSource)
+    source.config = SimpleNamespace(media_presentation_sync=True)
+    source._playback_fps = 60.0
+    source._last_source_frame_duration = 1.0 / 60.0
+    source._frame_pump_decimation_step = 1
+    source._frame_buffer = deque([(10.020, "next", 1)])  # due 11.7 ms from now
+    source._frame_buffer_condition = AdvancingCondition()
+    source._frame_pump_done = False
+    monkeypatch.setattr("capture.media.time", SimpleNamespace(perf_counter=lambda: clock[0]))
+
+    assert source._take_buffered_frame(10.0) == (10.020, "next", 1)
+    assert clock[0] - 100.0 < 0.016
+
+
 def test_presentation_sync_drops_stale_frames_to_keep_wall_clock(monkeypatch):
     source = object.__new__(MediaCaptureSource)
     source.config = SimpleNamespace(media_presentation_sync=True)

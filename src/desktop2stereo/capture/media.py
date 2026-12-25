@@ -2323,7 +2323,8 @@ class MediaCaptureSource:
         preserve_source_order = source_period >= playback_period * 0.95
         max_exact_lateness = 3.0 * max(playback_period, source_period)
         wait_budget = min(0.02, max(0.002, source_period * 1.5))
-        deadline = time.perf_counter() + wait_budget
+        wait_started = time.perf_counter()
+        deadline = wait_started + wait_budget
         with self._frame_buffer_condition:
             while True:
                 if self._frame_buffer and allow_first:
@@ -2337,10 +2338,14 @@ class MediaCaptureSource:
                     # Select the newest decoded frame that is due on the
                     # wall-clock timeline. Keeping older due frames here turns
                     # a slow inference pass into permanent playback lag.
+                    # Playback time moves while this call waits. Against a
+                    # fixed target the next frame never becomes due: the call
+                    # stalls for the whole budget, then releases two at once.
+                    due_position = target_position + (time.perf_counter() - wait_started)
                     dropped_stale = 0
                     while (
                         len(self._frame_buffer) > 1
-                        and float(self._frame_buffer[1][0]) <= target_position
+                        and float(self._frame_buffer[1][0]) <= due_position
                     ):
                         self._frame_buffer.popleft()
                         dropped_stale += 1
@@ -2354,7 +2359,7 @@ class MediaCaptureSource:
                                 f"{dropped_stale} stale frame(s)",
                                 flush=True,
                             )
-                    if self._frame_buffer and float(self._frame_buffer[0][0]) <= target_position + tolerance:
+                    if self._frame_buffer and float(self._frame_buffer[0][0]) <= due_position + tolerance:
                         item = self._frame_buffer.popleft()
                         self._frame_buffer_condition.notify_all()
                         return item
