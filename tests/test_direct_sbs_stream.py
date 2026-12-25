@@ -654,6 +654,48 @@ def test_amd_amf_mux_keeps_initial_idr_and_uses_wallclock(monkeypatch):
     assert "srt://127.0.0.1:8890?streamid=publish:live" in command[-1]
 
 
+def test_amd_amf_mux_puts_loopback_audio_on_the_video_wallclock(monkeypatch):
+    captured = {}
+
+    class RunningProcess:
+        stdin = object()
+        returncode = None
+
+        @staticmethod
+        def poll():
+            return None
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        return RunningProcess()
+
+    def fake_audio_input_args(self):
+        self._soundcard_audio = object()
+        return ["-f", "s16le", "-i", "udp://127.0.0.1:5000"]
+
+    from streaming import amd_encoder
+
+    monkeypatch.setattr(amd_encoder, "AmdAmfSurfaceEncoder", lambda *args, **kwargs: object())
+    monkeypatch.setattr(direct_sbs.AmdAmfDirectSbsOutput, "_audio_input_args", fake_audio_input_args)
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    output = direct_sbs.AmdAmfDirectSbsOutput(
+        base_dir=str(APP_ROOT),
+        protocol="RTMP",
+        port=1122,
+        stream_key="live",
+        fps=25,
+        crf=23,
+        stereo_mix_device="soundcard:Speakers",
+        os_name="Windows",
+    )
+    output._start_amd_encoder(SimpleNamespace(shape=(2160, 3840, 4)))
+
+    command = captured["command"]
+    assert "-copyts" in command
+    assert command[command.index("-af") + 1] == "asetpts=(RTCTIME-100000)/(TB*1000000),aresample=async=1"
+
+
 def test_amd_amf_submit_forces_periodic_idr_and_skips_full_queue(monkeypatch):
     class FakeCuda:
         @staticmethod
@@ -874,6 +916,28 @@ def test_stream_rate_uses_stable_windows_and_fixed_pacing():
     assert selected_fps == [30]
     assert not output.should_submit_frame(first_submit_at + 0.01)
     assert output.should_submit_frame(first_submit_at + 0.04)
+
+
+def test_stream_pacing_keeps_jittered_frames_at_the_stream_rate():
+    output = FfmpegDirectSbsOutput(
+        base_dir=str(APP_ROOT),
+        protocol="RTMP",
+        port=1935,
+        stream_key="live",
+        fps=60,
+        crf=20,
+        os_name="Windows",
+    )
+    output._stream_rate_calibrated = True
+
+    def submitted(source_fps, frames):
+        output._next_submit_at = 0.0
+        times = (index / source_fps + (0.002 if index % 2 else 0.0) for index in range(1, frames + 1))
+        return sum(output.should_submit_frame(timestamp) for timestamp in times)
+
+    assert submitted(60.0, 600) == 600
+    assert submitted(120.0, 1200) == pytest.approx(600, abs=2)
+    assert submitted(75.0, 750) == pytest.approx(600, abs=2)
 
 
 def test_stream_rate_selector_keeps_headroom_across_gpu_speeds():

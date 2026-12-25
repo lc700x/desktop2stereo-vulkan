@@ -1173,7 +1173,13 @@ def _media_presentation_preroll_pending(ctx, captured_frame) -> bool:
 
 def _runtime_media_depth_prefetch_enabled(ctx) -> bool:
     """Use exact future-frame depth jobs only when a safe slot pair exists."""
-    default = "0" if getattr(ctx, "run_mode", None) == "OpenXR" else "1"
+    # Streaming sinks have no presentation clock to prefetch for: a finished job
+    # waited for the next source frame, which halved the delivered frame rate.
+    prefetch_off = (
+        getattr(ctx, "run_mode", None) == "OpenXR"
+        or getattr(ctx, "output_transport", None) == "encoded_stream"
+    )
+    default = "0" if prefetch_off else "1"
     value = os.environ.get("D2S_MEDIA_DEPTH_PREFETCH", default)
     if str(value or "0").strip().lower() in {"0", "false", "no", "off"}:
         return False

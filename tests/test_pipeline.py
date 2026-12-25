@@ -777,6 +777,27 @@ def test_openxr_media_depth_prefetch_is_disabled_by_default(monkeypatch):
     assert _runtime_parallel_adaptive_backoff_enabled(context) is False
 
 
+def test_streaming_media_depth_prefetch_is_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("D2S_MEDIA_DEPTH_PREFETCH", raising=False)
+    context = SimpleNamespace(
+        run_mode="Viewer",
+        output_transport="encoded_stream",
+        capture_mode="File",
+        runtime_config=SimpleNamespace(
+            parallel_inference=False,
+            parallel_inference_workers=1,
+            use_coreml=False,
+        ),
+        stereo_runtime=SimpleNamespace(
+            depth_provider=SimpleNamespace(pipeline_slot_count=2)
+        ),
+    )
+
+    assert _runtime_media_depth_prefetch_enabled(context) is False
+    context.output_transport = "local_fullscreen"
+    assert _runtime_media_depth_prefetch_enabled(context) is True
+
+
 
 def test_coreml_viewer_parallel_adaptive_backoff_can_be_disabled(monkeypatch):
     monkeypatch.setenv("D2S_RUNTIME_PARALLEL_ADAPTIVE_BACKOFF", "0")

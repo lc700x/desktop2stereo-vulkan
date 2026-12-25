@@ -1888,7 +1888,10 @@ class FfmpegDirectSbsOutput:
             return True
 
         interval = 1.0 / float(self.fps)
-        if timestamp + 1e-9 < self._next_submit_at:
+        # A source running at the stream rate jitters around the deadline, so
+        # accept slightly early frames. The deadline still advances by whole
+        # intervals, which keeps the average at or below the stream rate.
+        if timestamp + 0.25 * interval < self._next_submit_at:
             return False
         if timestamp - self._next_submit_at > interval:
             self._next_submit_at = timestamp + interval
@@ -2048,7 +2051,7 @@ class FfmpegDirectSbsOutput:
             flush=True,
         )
 
-    def _audio_filter_graph(self) -> str:
+    def _audio_filter_graph(self, *, absolute_clock: bool = False) -> str:
         """Audio timeline filter for every FFmpeg/native muxer.
 
         The Windows WASAPI loopback input (s16le over UDP) must NOT use
@@ -2062,6 +2065,11 @@ class FfmpegDirectSbsOutput:
         both produce an empty audio stream on this build). The v2.5.0
         ``-itsoffset`` audio delay is folded into the RTCTIME offset
         because asetpts overwrites the demuxer PTS that the offset shifted.
+
+        ``absolute_clock`` converts RTCTIME (microseconds) into the audio
+        timebase. Use it only with ``-copyts``, which keeps the wall-clock
+        video timestamps absolute too. Without the pair FFmpeg sees the two
+        inputs far apart and stalls the video pipe on the audio.
 
         macOS keeps the configured delay and async resampling, but uses a
         relative audio clock. The bundled FFmpeg build can emit no packets
@@ -2078,7 +2086,10 @@ class FfmpegDirectSbsOutput:
             )
         elif self._soundcard_audio is not None:
             delay_us = int(round(float(self.audio_delay) * 1e6))
-            graph = f"asetpts=RTCTIME{delay_us:+d},{graph}"
+            clock = f"RTCTIME{delay_us:+d}"
+            if absolute_clock:
+                clock = f"({clock})/(TB*1000000)"
+            graph = f"asetpts={clock},{graph}"
         return graph
 
     def _audio_input_args(self) -> list[str]:
@@ -4631,11 +4642,15 @@ class _AmdAmfDirectSbsOutputMixin:
             if audio_args
             else []
         )
+        # The WASAPI loopback audio has no timestamps of its own. Put it on the
+        # video's wall clock: otherwise the pipe write blocks on every frame.
+        wall_clock_audio = bool(audio_args) and self.os_name == "Windows" and self._soundcard_audio is not None
         command = [
             str(self.ffmpeg_path),
             "-hide_banner",
             "-loglevel",
             "warning",
+            *(["-copyts"] if wall_clock_audio else []),
             "-flags",
             "low_delay",
             # Do NOT pass -fflags nobuffer on this raw H.264 pipe: during input
@@ -4668,7 +4683,8 @@ class _AmdAmfDirectSbsOutputMixin:
             "copy",
         ]
         if audio_args:
-            command.extend(["-map", "1:a:0", "-af", self._audio_filter_graph()])
+            audio_filter = self._audio_filter_graph(absolute_clock=wall_clock_audio)
+            command.extend(["-map", "1:a:0", "-af", audio_filter])
             if self.protocol == "WEBRTC":
                 command.extend(
                     [

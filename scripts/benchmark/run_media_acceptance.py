@@ -8,6 +8,7 @@ import json
 import math
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -30,7 +31,13 @@ def _file_fingerprint(path: Path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--backend", choices=["cuda", "rocm"], required=True)
-    parser.add_argument("--mode", choices=["local", "openxr", "moonlight"], required=True)
+    parser.add_argument("--mode", choices=["local", "openxr", "moonlight", "rtmp"], required=True)
+    parser.add_argument(
+        "--setting",
+        action="append",
+        default=[],
+        help="KEY=VALUE (YAML value) applied to this run's settings only, e.g. 'Capture Mode=Monitor'",
+    )
     parser.add_argument(
         "--synthetic-moonlight-client",
         action="store_true",
@@ -167,6 +174,7 @@ def main():
                 "local": "Local Viewer",
                 "openxr": "OpenXR Link",
                 "moonlight": "Moonlight Streamer",
+                "rtmp": "RTMP Streamer",
             }[args.mode],
             "Capture Mode": "File",
             "TensorRT": args.backend == "cuda",
@@ -199,6 +207,15 @@ def main():
     next_positions = args.next_position or [args.start_position] * len(next_media)
     if any(not math.isfinite(position) or position < 0.0 for position in next_positions):
         parser.error("--next-position must be finite and nonnegative")
+    if args.mode == "rtmp":
+        # Plain RTMP so the loopback receiver below can count what arrives.
+        settings.update({"Stream Protocol": "RTMP", "Streamer Port": 1122, "Stream Key": "live"})
+    if args.setting:
+        import yaml
+
+        for item in args.setting:
+            key, value = item.split("=", 1)
+            settings[key] = yaml.safe_load(value)
     utils._settings = settings
     utils._runtime_exports = None
     from stereo_runtime.hot_reload import StereoHotReloader
@@ -299,6 +316,43 @@ def main():
 
         MoonlightSbsOutput.submit_runtime_result = record_moonlight_submit
 
+    # Streaming modes have no presentation clock: record each new frame the sink takes.
+    stream_frames, sink_frames = [], []
+    if args.mode in {"moonlight", "rtmp"}:
+        from streaming.direct_sbs import DirectSbsOutputConsumer
+
+        original_take = DirectSbsOutputConsumer._take_latest
+
+        def take_latest(consumer):
+            item = original_take(consumer)
+            if item is not None:
+                now = time.perf_counter()
+                captured_at = getattr(item[0], "capture_timestamp", item[1])
+                stream_frames.append({"t": now - started, "latency_ms": (now - float(captured_at)) * 1000.0})
+            return item
+
+        DirectSbsOutputConsumer._take_latest = take_latest
+
+    def receive_rtmp():
+        ffmpeg = APP / "streaming" / "rtmp" / "ffmpeg" / "bin" / "ffmpeg.exe"
+        command = [
+            str(ffmpeg), "-v", "error", "-rtmp_live", "live", "-i", "rtmp://127.0.0.1:1122/live",
+            "-map", "0:v:0", "-c", "copy", "-flush_packets", "1", "-f", "framecrc", "pipe:1",
+        ]
+        while not scenario_stop.is_set():
+            receiver = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            rtmp_receivers.append(receiver)
+            for line in receiver.stdout:
+                if not line.startswith("#"):
+                    sink_frames.append(time.perf_counter() - started)
+            receiver.wait()
+            scenario_stop.wait(2.0)  # the stream was not published yet
+
+    rtmp_receivers = []
+
     def record(target, metadata):
         metadata = metadata or {}
         target.append(
@@ -390,7 +444,7 @@ def main():
     original_session_update = RuntimeCallbacks.capture_session_update
     def session_update(self, session, control):
         previous = self.capture_session
-        if session is None and previous is not None:
+        if session is None and previous is not None and hasattr(previous, "media_generation"):
             generation = previous.media_generation
             media_sessions.setdefault(generation, {}).update(
                 final_decode_backend=previous._decode_backend,
@@ -408,7 +462,7 @@ def main():
         while not scenario_stop.wait(0.5):
             owner = callback_owner[0]
             source = getattr(owner, "capture_session", None)
-            if source is None:
+            if source is None or not hasattr(source, "audio_sync_metrics"):
                 continue
             observations.append(
                 {
@@ -770,12 +824,17 @@ def main():
             name="SyntheticMoonlightClient",
             daemon=True,
         ).start()
+    if args.mode == "rtmp":
+        threading.Thread(target=receive_rtmp, name="RtmpReceiver", daemon=True).start()
     rc = None
     try:
         rc = run_processing_runtime(max_seconds=args.seconds)
     finally:
         scenario_stop.set()
-        if not presents and not moonlight_submissions and rc == 0:
+        for receiver in rtmp_receivers:
+            if receiver.poll() is None:
+                receiver.kill()
+        if not presents and not moonlight_submissions and not sink_frames and rc == 0:
             rc = 3
         if (
             args.mode == "moonlight"
@@ -844,6 +903,8 @@ def main():
                     "perf_counter_start": started,
                     "captures": captures,
                     "presents": presents,
+                    "stream_frames": stream_frames,
+                    "rtmp_sink_frames": sink_frames,
                     "observations": observations,
                     "scenario_events": scenario_events,
                     "scenario_errors": scenario_errors,
