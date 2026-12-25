@@ -48,17 +48,65 @@ def test_native_audio_pacing_uses_20ms_opus_clock():
     assert delay == 0.0
     assert deadline == pytest.approx(10.02)
 
-    delay, deadline = _audio_pacing_step(deadline, 10.005)
+    delay, deadline = _audio_pacing_step(deadline, 10.005, 10.0)
     assert delay == pytest.approx(0.015)
     assert deadline == pytest.approx(10.04)
 
-    delay, deadline = _audio_pacing_step(deadline, 10.048)
+    # A late wake sends at once and keeps the sample clock.
+    delay, deadline = _audio_pacing_step(deadline, 10.1, 10.02)
     assert delay == 0.0
-    assert deadline == pytest.approx(10.068)
+    assert deadline == pytest.approx(10.06)
 
-    delay, deadline = _audio_pacing_step(deadline, 10.2)
-    assert delay == 0.0
-    assert deadline == pytest.approx(10.22)
+    # Still behind: catch up at twice the packet rate, not in a burst.
+    delay, deadline = _audio_pacing_step(deadline, 10.1, 10.1)
+    assert delay == pytest.approx(0.01)
+    assert deadline == pytest.approx(10.08)
+
+
+def test_native_audio_loop_keeps_the_capture_rate_when_wakes_are_late(monkeypatch):
+    from types import SimpleNamespace
+
+    from streaming import native_rtsp_output
+
+    clock = {"now": 100.0}
+
+    class CaptureSocket:
+        """Real-time 48 kHz stereo PCM on the fake clock."""
+
+        def __init__(self):
+            self.blocking = True
+            self.read = 0
+
+        def settimeout(self, value):
+            self.blocking = value != 0.0
+
+        def recv(self, size):
+            if self.blocking:
+                clock["now"] += 0.005
+            count = min(size, int((clock["now"] - 100.0) * 192000) - self.read) // 4 * 4
+            if count <= 0:
+                raise BlockingIOError
+            self.read += count
+            return bytes(count)
+
+    output = NativeRtspAvOutput(object(), host="127.0.0.1", port=8554, stream_key="live", fps=60)
+
+    def sleep(seconds):
+        clock["now"] += seconds + 0.006  # every wake is late, e.g. waiting for the GIL
+        if clock["now"] >= 110.0:
+            output._audio_stop.set()
+
+    fake_time = SimpleNamespace(perf_counter=lambda: clock["now"], monotonic=lambda: clock["now"], sleep=sleep)
+    monkeypatch.setattr(native_rtsp_output, "time", fake_time)
+    output._media_clock_started = 100.0
+    output._audio_socket = CaptureSocket()
+    output._opus = SimpleNamespace(encode=lambda _pcm: b"x")
+    output._interleaved = lambda *_args, **_kwargs: None
+    output._send_rtcp_sender_report = lambda *_args, **_kwargs: None
+    output._audio_loop()
+
+    assert output._audio_rtp_packets == pytest.approx(500, abs=10)
+    assert len(output._audio_buffer) / 192000 < 0.2
 
 
 def test_native_audio_prebuffers_six_opus_packets(monkeypatch):

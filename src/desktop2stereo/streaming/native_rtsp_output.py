@@ -44,12 +44,16 @@ def _ntp_timestamp(now: float | None = None) -> tuple[int, int]:
     return seconds & 0xFFFFFFFF, fraction
 
 
-def _audio_pacing_step(deadline: float | None, now: float) -> tuple[float, float]:
+def _audio_pacing_step(deadline: float | None, now: float, sent_at: float | None = None) -> tuple[float, float]:
+    """Return the wait before the next Opus packet and the due time of the one after it.
+
+    Due times follow the sample clock, so a late wake is made up at no more than twice the packet rate.
+    """
     packet_seconds = 960 / 48000
-    if deadline is None or now - deadline > packet_seconds / 4:
+    if deadline is None:
         deadline = now
-    delay = max(0.0, deadline - now)
-    return delay, deadline + packet_seconds
+    send_at = deadline if sent_at is None else max(deadline, sent_at + packet_seconds / 2)
+    return max(0.0, send_at - now), deadline + packet_seconds
 
 
 class _Opus:
@@ -515,6 +519,7 @@ class NativeRtspAvOutput:
         prebuffer_size = self._audio_prebuffer_frames * 2 * 2
         packet_seconds = 960 / 48000
         next_send_at: float | None = None
+        sent_at: float | None = None
         underruns = 0
 
         while not self._audio_stop.is_set():
@@ -535,27 +540,21 @@ class NativeRtspAvOutput:
                 # WASAPI returns 4096-frame blocks about every 85 ms. Starting
                 # only after six Opus packets are buffered prevents those block
                 # boundaries from becoming alternating 25/15 ms RTP intervals.
-                next_send_at = time.monotonic()
+                next_send_at = time.perf_counter()
+                self._audio_socket.settimeout(0.0)
 
-            now = time.monotonic()
-            if now < next_send_at:
-                self._audio_socket.settimeout(
-                    max(0.001, min(packet_seconds, next_send_at - now))
-                )
-                try:
+            # Pace with perf_counter and sleep: on Windows a socket timeout
+            # and monotonic() both round up to 15.6 ms timer ticks.
+            now = time.perf_counter()
+            delay, following_send_at = _audio_pacing_step(next_send_at, now, sent_at)
+            if delay > 0.0:
+                time.sleep(min(delay, packet_seconds))
+                continue
+            try:
+                while True:
                     self._audio_buffer.extend(self._audio_socket.recv(65536))
-                    continue
-                except socket.timeout:
-                    pass
-                now = time.monotonic()
-                if now < next_send_at:
-                    continue
-
-            # Do not emit catch-up bursts after Python scheduling or a video
-            # socket write stalls this thread. A packet more than 5 ms late
-            # restarts the wall clock; the RTP timestamp still advances by
-            # exactly 960 samples.
-            _delay, following_send_at = _audio_pacing_step(next_send_at, now)
+            except BlockingIOError:
+                pass
 
             if len(self._audio_buffer) >= frame_size:
                 pcm = bytes(self._audio_buffer[:frame_size])
@@ -590,6 +589,7 @@ class NativeRtspAvOutput:
             self._interleaved(2, header + encoded, priority=0)
             self._send_rtcp_sender_report("audio", self._last_audio_timestamp)
             next_send_at = following_send_at
+            sent_at = now
 
     def submit_cuda_frame(self, frame: Any) -> None:
         for packet in self.encoder.encode_timed(frame):
