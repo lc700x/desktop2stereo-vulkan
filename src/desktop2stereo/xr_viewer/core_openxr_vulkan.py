@@ -20650,7 +20650,7 @@ class OpenXrVulkanPresenter(
 
         # Negative width selects the colour curtain; positive retains the old AA.
         edge_pixels = (
-            -0.055 * min(width * edge_crop[2], height * edge_crop[3])
+            -0.15 * min(width * edge_crop[2], height * edge_crop[3])
             if self._screen_edge_softening else 1.5
         )
         previous_texture_extent = self._screen_quad_texture_extent
