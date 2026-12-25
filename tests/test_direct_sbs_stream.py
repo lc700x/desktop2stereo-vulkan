@@ -2182,3 +2182,53 @@ def test_nv12_registered_destination_reuses_exact_existing_gpu_planes(monkeypatc
     for invalid in (target.float(), target[:32], target[:, ::2], target.transpose(0, 1)):
         with pytest.raises(ValueError, match="NV12 destination"):
             nvidia_encoder.rgb_cuda_to_nv12(image, destination=invalid)
+
+
+@pytest.mark.parametrize(
+    "source_fps, sink_fps, expected",
+    [
+        (5.0, 5.0, 60),  # idle screen
+        (24.0, 24.0, 60),  # slow content on screen
+        (60.0, 57.9, 60),  # nothing lost between source and sink
+        (60.0, 37.0, 30),  # the pipeline is the limit
+    ],
+)
+def test_stream_rate_probe_lowers_only_for_a_pipeline_limit(source_fps, sink_fps, expected):
+    captured = [0]
+    output = FfmpegDirectSbsOutput(
+        base_dir=str(APP_ROOT),
+        protocol="RTMP",
+        port=1935,
+        stream_key="live",
+        fps=60,
+        crf=20,
+        os_name="Windows",
+        source_frame_total=lambda: captured[0],
+    )
+
+    for index in range(int(20 * sink_fps)):
+        timestamp = index / sink_fps
+        captured[0] = int(timestamp * source_fps) + 1
+        if output.should_submit_frame(timestamp):
+            break
+
+    assert output.fps == expected
+
+
+def test_stream_rate_probe_keeps_the_requested_rate_after_a_still_screen():
+    captured = [1]
+    output = FfmpegDirectSbsOutput(
+        base_dir=str(APP_ROOT),
+        protocol="RTMP",
+        port=1935,
+        stream_key="live",
+        fps=60,
+        crf=20,
+        os_name="Windows",
+        source_frame_total=lambda: captured[0],
+    )
+
+    assert not output.should_submit_frame(0.0)
+    captured[0] = 2  # the next change on screen comes 20 seconds later
+    assert output.should_submit_frame(20.0)
+    assert output.fps == 60

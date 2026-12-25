@@ -22,6 +22,9 @@ def _bare_output() -> VideoToolboxDirectSbsOutput:
     output._timestamp_muxer = None
     output._encoded_size = None
     output._encoded_frame_index = 0
+    output._video_started = None
+    output._video_pts = -1
+    output.fps = 30
     output._force_keyframe = True
     output._metrics_started = 0.0
     output._metrics_encoded = 0
@@ -310,3 +313,30 @@ def test_native_rtmp_muxer_command_copies_video_packets():
     # ``nobuffer`` would drop the SPS/PPS-carrying first access unit.
     assert "nobuffer" not in command[command.index("-fflags") + 1]
     assert command[command.index("-probesize") + 1] == "32768"
+
+
+def test_native_rtmp_timestamps_follow_the_clock_across_idle_frames(monkeypatch):
+    from streaming import videotoolbox_output
+
+    now = [50.0]
+    monkeypatch.setattr(videotoolbox_output.time, "monotonic", lambda: now[0])
+    output = _bare_output()
+    output.fps = 30
+    output._encoder = SimpleNamespace(encode_native_frame=lambda _frame, **_kwargs: {"data": b"x"})
+    output._muxer = SimpleNamespace(stdin=SimpleNamespace(write=lambda _data: None, flush=lambda: None))
+    sent = []
+    output._timestamp_muxer = SimpleNamespace(wrap=lambda packet: sent.append(packet.pts) or b"")
+    output._encoded_size = (1920, 1080)
+
+    for offset in (0.0, 0.0, 25.0):
+        now[0] = 50.0 + offset
+        output._process_submission(
+            _NativeSubmission(
+                native_frame=SimpleNamespace(release=lambda: None),
+                output_format="half_sbs",
+                target_size=(1920, 1080),
+                capture_timestamp_ns=1,
+            )
+        )
+
+    assert sent == [0, 1, 750]

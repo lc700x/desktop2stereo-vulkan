@@ -146,7 +146,6 @@ class NativeRtspAvOutput:
         # browser can synchronize the two tracks instead of treating them as
         # independent streams.
         self._media_clock_started = time.monotonic()
-        self._video_first_pts: int | None = None
         self._video_timestamp = 0
         self._audio_capture_origin: float | None = None
         self._audio_timestamp = 0
@@ -595,18 +594,12 @@ class NativeRtspAvOutput:
     def submit_cuda_frame(self, frame: Any) -> None:
         for packet in self.encoder.encode_timed(frame):
             if packet.data:
-                pts = int(packet.pts)
-                if self._video_first_pts is None:
-                    self._video_first_pts = pts
-                    self._video_timestamp = max(
-                        0,
-                        int((time.monotonic() - self._media_clock_started) * 90000),
-                    )
-                else:
-                    self._video_timestamp = max(
-                        0,
-                        int((pts - self._video_first_pts) * 90000 // self.fps),
-                    )
+                # Frames arrive at the source's pace, so stamp them on the audio's
+                # clock. Counting frames falls behind whenever the screen is idle.
+                self._video_timestamp = max(
+                    self._video_timestamp + 1,
+                    int((time.monotonic() - self._media_clock_started) * 90000),
+                )
                 self._send_h264(packet.data, self._video_timestamp)
 
     def close(self) -> None:

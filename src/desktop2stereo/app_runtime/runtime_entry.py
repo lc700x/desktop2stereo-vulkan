@@ -1714,6 +1714,9 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                     on_calibration_fps=adaptive_capture_rate.set_calibration_limit,
                     calibration_fingerprint=build_calibration_fingerprint(settings),
                     on_stream_fps_selected=adaptive_capture_rate.finish_stream_probe,
+                    # NvFRUC sends two frames for each captured one.
+                    source_frame_total=lambda: callbacks.captured_frame_total()
+                    * (2 if context.nvfruc_frame_generation else 1),
                     gpu_required=bool(context.capture_config.gpu_required),
                 )
                 backend_decision = resolve_network_video_backend(

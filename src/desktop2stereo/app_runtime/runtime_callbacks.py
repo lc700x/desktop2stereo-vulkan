@@ -96,9 +96,16 @@ class RuntimeCallbacks:
         # The first model execution can still initialize its engine/context.
         calibrate(max(samples[1:]))
 
+    _capture_frame_total = 0
+
+    def captured_frame_total(self) -> int:
+        """Frames delivered by the capture source so far."""
+        return self._capture_frame_total
+
     def breakdown_inc(self, name, amount=1):
         self.context.fps_breakdown.inc(name, amount)
         if name == "capture":
+            self._capture_frame_total += max(0, int(amount))
             now = time.perf_counter()
             for _ in range(max(0, int(amount))):
                 self._capture_frame_ts.append(now)

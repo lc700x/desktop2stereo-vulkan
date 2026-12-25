@@ -1398,6 +1398,7 @@ class FfmpegDirectSbsOutput:
         on_calibration_fps: Callable[[int], Any] | None = None,
         calibration_fingerprint: dict[str, str] | None = None,
         on_stream_fps_selected: Callable[[int], Any] | None = None,
+        source_frame_total: Callable[[], int] | None = None,
         gpu_required: bool = False,
     ) -> None:
         self.base_dir = Path(base_dir)
@@ -1483,6 +1484,8 @@ class FfmpegDirectSbsOutput:
         self._rate_window_started: float | None = None
         self._rate_window_frames = 0
         self._rate_window_fps: list[float] = []
+        self._source_frame_total = source_frame_total
+        self._rate_window_source_start = 0
         self._rate_probe_min_seconds = 5.0
         self._rate_probe_max_seconds = 15.0
         self._stream_rate_calibrated = False
@@ -1842,6 +1845,14 @@ class FfmpegDirectSbsOutput:
             return 1.0
         return float(ordered[max(0, int((len(ordered) - 1) * 0.20))])
 
+    def _kept_up_with_source(self) -> bool:
+        """Whether this probe window received every frame the source delivered."""
+        if self._source_frame_total is None:
+            return False
+        captured = self._source_frame_total() - self._rate_window_source_start
+        # A frame can still be inside the pipeline at the window edge.
+        return self._rate_window_frames >= captured - max(1.0, 0.05 * captured)
+
     def should_submit_frame(self, now: float | None = None) -> bool:
         self._apply_pending_calibration_tier()
         timestamp = time.perf_counter() if now is None else float(now)
@@ -1850,16 +1861,23 @@ class FfmpegDirectSbsOutput:
                 self._rate_probe_started = timestamp
                 self._rate_window_started = timestamp
                 self._rate_window_frames = 1
+                if self._source_frame_total is not None:
+                    self._rate_window_source_start = self._source_frame_total()
                 return False
 
             self._rate_window_frames += 1
             window_elapsed = timestamp - float(self._rate_window_started)
             if window_elapsed >= 1.0:
-                self._rate_window_fps.append(
-                    self._rate_window_frames / window_elapsed
-                )
+                window_fps = self._rate_window_frames / window_elapsed
+                if self._kept_up_with_source():
+                    # An idle or slow screen sends few frames. That is the source's
+                    # rate, not the pipeline's limit: do not lower the stream for it.
+                    window_fps = float(self.requested_fps)
+                self._rate_window_fps.append(window_fps)
                 self._rate_window_started = timestamp
                 self._rate_window_frames = 0
+                if self._source_frame_total is not None:
+                    self._rate_window_source_start = self._source_frame_total()
 
             elapsed = timestamp - self._rate_probe_started
             stable_fps = self._stable_rate_sample(self._rate_window_fps)

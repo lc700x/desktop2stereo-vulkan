@@ -214,3 +214,25 @@ def test_native_bridge_registers_cudaarray_and_abgr():
     assert "actions/upload-artifact@v6" in workflow
     assert "actions/download-artifact@v7" in workflow
     assert "src/desktop2stereo/streaming/nvenc_cudaarray_bridge" in workflow
+
+
+def test_native_video_timestamps_follow_the_clock_across_idle_frames(monkeypatch):
+    from types import SimpleNamespace
+
+    from streaming import native_rtsp_output
+
+    class Encoder:
+        def encode_timed(self, _frame):
+            return [SimpleNamespace(data=b"\x00\x00\x00\x01\x65x", pts=0)]
+
+    now = [100.0]
+    monkeypatch.setattr(native_rtsp_output.time, "monotonic", lambda: now[0])
+    output = NativeRtspAvOutput(Encoder(), host="127.0.0.1", port=8554, stream_key="live", fps=60)
+    sent = []
+    monkeypatch.setattr(output, "_send_h264", lambda _data, timestamp: sent.append(timestamp))
+
+    for offset in (1.0, 1.0, 26.0):  # two frames at once, then 25 idle seconds
+        now[0] = 100.0 + offset
+        output.submit_cuda_frame(object())
+
+    assert sent == [90000, 90001, 26 * 90000]

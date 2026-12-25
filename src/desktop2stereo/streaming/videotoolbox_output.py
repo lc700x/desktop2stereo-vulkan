@@ -53,6 +53,8 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
         self._timestamp_muxer: H264MpegTsTimestampMuxer | None = None
         self._encoded_size: tuple[int, int] | None = None
         self._encoded_frame_index = 0
+        self._video_started: float | None = None
+        self._video_pts = -1
         self._force_keyframe = True
         self._metrics_started = time.monotonic()
         self._metrics_encoded = 0
@@ -158,6 +160,10 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
             "32768",
             "-analyzeduration",
             "0",
+            # An idle screen leaves gaps in the timestamps. FFmpeg would treat one
+            # over 10 s as a discontinuity and close it, shifting video off the audio.
+            "-dts_delta_threshold",
+            "86400",
             "-f",
             "mpegts",
             "-i",
@@ -237,6 +243,8 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
                 fps=max(1, int(self.fps)), codec=codec
             )
             self._encoded_frame_index = 0
+            self._video_started = None
+            self._video_pts = -1
             self._force_keyframe = True
         print(
             f"[DirectSbsStream] native VideoToolbox RTMP active: "
@@ -290,10 +298,16 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
                 force_keyframe=force_keyframe,
             )
             encode_ms = (time.perf_counter() - encode_started) * 1000.0
+            # Timestamps (in 1/fps ticks) follow the clock, not the frame count:
+            # an idle screen sends fewer frames than the stream rate.
+            now = time.monotonic()
+            if self._video_started is None:
+                self._video_started = now
+            self._video_pts = max(self._video_pts + 1, round((now - self._video_started) * self.fps))
             packet = SimpleNamespace(
                 data=bytes(access_unit["data"]),
-                pts=frame_index,
-                dts=frame_index,
+                pts=self._video_pts,
+                dts=self._video_pts,
                 duration=1,
             )
             transport = muxer.wrap(packet)
