@@ -80,8 +80,31 @@ struct OutputSlot {
     uint64_t last_ready_value = 0;
 };
 
+// DXGI index of the GPU with this LUID, as FFmpeg's device string; empty if absent.
+std::string adapter_index_for_luid(uint64_t luid) {
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        return {};
+    }
+    ComPtr<IDXGIAdapter> adapter;
+    for (UINT index = 0;
+         SUCCEEDED(factory->EnumAdapters(index, adapter.ReleaseAndGetAddressOf()));
+         ++index) {
+        DXGI_ADAPTER_DESC desc{};
+        if (SUCCEEDED(adapter->GetDesc(&desc)) &&
+            desc.AdapterLuid.LowPart == static_cast<DWORD>(luid) &&
+            desc.AdapterLuid.HighPart == static_cast<LONG>(luid >> 32)) {
+            return std::to_string(index);
+        }
+    }
+    return {};
+}
+
 class Decoder {
 public:
+    // Zero keeps Windows' default GPU.
+    uint64_t adapter_luid = 0;
+
     Decoder(std::wstring path, double start_seconds, int ring_size)
         : path_(std::move(path)),
           start_seconds_(std::max(0.0, start_seconds)),
@@ -124,8 +147,17 @@ public:
             return false;
         }
 
+        std::string adapter;
+        if (adapter_luid != 0) {
+            adapter = adapter_index_for_luid(adapter_luid);
+            if (adapter.empty()) {
+                set_error(error, "the requested GPU has no DXGI adapter");
+                return false;
+            }
+        }
         result = av_hwdevice_ctx_create(
-            &hw_device_, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0);
+            &hw_device_, AV_HWDEVICE_TYPE_D3D11VA,
+            adapter.empty() ? nullptr : adapter.c_str(), nullptr, 0);
         if (result < 0) {
             set_error(error, std::string("D3D11VA device create: ") +
                                 ffmpeg_error(result));
@@ -706,10 +738,11 @@ extern "C" D2S_FFMPEG_D3D11_API int d2s_ffmpeg_d3d11_probe(
     return 1;
 }
 
-extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create(
+extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create_on(
     const wchar_t* path,
     double start_seconds,
     int ring_size,
+    uint64_t adapter_luid,
     char* error,
     int error_capacity) {
     if (!path || !*path) {
@@ -719,6 +752,7 @@ extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create(
     auto* decoder = new Decoder(
         path, start_seconds,
         ring_size > 0 ? ring_size : kDefaultRingSize);
+    decoder->adapter_luid = adapter_luid;
     std::string detail;
     if (!decoder->open(&detail)) {
         copy_error(detail, error, error_capacity);
@@ -729,6 +763,16 @@ extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create(
         error[0] = '\0';
     }
     return decoder;
+}
+
+extern "C" D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create(
+    const wchar_t* path,
+    double start_seconds,
+    int ring_size,
+    char* error,
+    int error_capacity) {
+    return d2s_ffmpeg_d3d11_create_on(
+        path, start_seconds, ring_size, 0, error, error_capacity);
 }
 
 extern "C" D2S_FFMPEG_D3D11_API int d2s_ffmpeg_d3d11_next(

@@ -38,6 +38,14 @@ D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create(
     int ring_size,
     char* error,
     int error_capacity);
+// Same as create, on the GPU with this LUID (0 keeps Windows' default GPU).
+D2S_FFMPEG_D3D11_API void* d2s_ffmpeg_d3d11_create_on(
+    const wchar_t* path,
+    double start_seconds,
+    int ring_size,
+    uint64_t adapter_luid,
+    char* error,
+    int error_capacity);
 D2S_FFMPEG_D3D11_API int d2s_ffmpeg_d3d11_next(
     void* decoder,
     double target_seconds,

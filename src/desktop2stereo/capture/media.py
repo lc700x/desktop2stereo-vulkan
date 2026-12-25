@@ -1948,6 +1948,7 @@ class MediaCaptureSource:
                 D3D11VideoFrameImporter,
                 FFmpegD3D11Decoder,
                 d3d11_decoder_available,
+                rocm_adapter_luid,
             )
 
             if not d3d11_decoder_available():
@@ -1956,6 +1957,7 @@ class MediaCaptureSource:
                 self._nvdec_source_path,
                 start_seconds=position,
                 ring_size=8,
+                adapter_luid=rocm_adapter_luid(),
             )
             try:
                 importer = D3D11VideoFrameImporter()

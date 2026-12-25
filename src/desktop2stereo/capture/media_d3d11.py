@@ -18,6 +18,7 @@ from wc_rocm import (
     _HipExternalMemoryMipmappedArrayDesc,
     _HipExternalSemaphoreHandleDesc,
     _HipExtSemWaitParams,
+    get_luid,
 )
 
 
@@ -78,8 +79,21 @@ def _ffmpeg_bin_path() -> Path:
     )
 
 
+def rocm_adapter_luid(device_id: int | None = None) -> int:
+    """Windows adapter LUID of the ROCm GPU, which must also run the decoder."""
+    if device_id is None:
+        device_id = torch.cuda.current_device()
+    luid = get_luid(int(device_id))
+    if isinstance(luid, (tuple, list)):
+        low, high = (int(value) & 0xFFFFFFFF for value in luid)
+        return (high << 32) | low
+    return int(luid or 0)
+
+
 class FFmpegD3D11Decoder:
-    def __init__(self, path: str, *, start_seconds: float = 0.0, ring_size: int = 8):
+    def __init__(
+        self, path: str, *, start_seconds: float = 0.0, ring_size: int = 8, adapter_luid: int = 0
+    ):
         if os.name != "nt":
             raise RuntimeError("FFmpegD3D11Decoder is Windows-only")
         dll_path = _decoder_dll_path()
@@ -92,10 +106,11 @@ class FFmpegD3D11Decoder:
         self._library = ctypes.WinDLL(str(dll_path))
         self._configure_signatures()
         error = ctypes.create_string_buffer(4096)
-        self._handle = self._library.d2s_ffmpeg_d3d11_create(
+        self._handle = self._library.d2s_ffmpeg_d3d11_create_on(
             ctypes.c_wchar_p(str(path)),
             ctypes.c_double(max(0.0, float(start_seconds))),
             ctypes.c_int(max(2, min(16, int(ring_size)))),
+            ctypes.c_uint64(int(adapter_luid)),
             error,
             len(error),
         )
@@ -117,6 +132,15 @@ class FFmpegD3D11Decoder:
             ctypes.c_int,
         ]
         library.d2s_ffmpeg_d3d11_create.restype = ctypes.c_void_p
+        library.d2s_ffmpeg_d3d11_create_on.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_double,
+            ctypes.c_int,
+            ctypes.c_uint64,
+            ctypes.c_char_p,
+            ctypes.c_int,
+        ]
+        library.d2s_ffmpeg_d3d11_create_on.restype = ctypes.c_void_p
         library.d2s_ffmpeg_d3d11_next.argtypes = [
             ctypes.c_void_p,
             ctypes.c_double,
@@ -225,6 +249,9 @@ class HipExternalSemaphore:
             ctypes.byref(self._semaphore), ctypes.byref(desc)
         )
         if error != 0:
+            # HIP keeps the error until it is read; PyTorch would otherwise
+            # report it from its next, unrelated call.
+            self._hip.hipGetLastError()
             raise RuntimeError(f"hipImportExternalSemaphore failed: {error}")
         self._params = _HipExtSemWaitParams()
         if not hasattr(self._hip, "hipSignalExternalSemaphoresAsync"):

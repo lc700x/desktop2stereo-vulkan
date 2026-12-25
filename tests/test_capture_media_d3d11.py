@@ -156,3 +156,9 @@ def test_d3d11_importer_rebinds_texture_when_a_slot_changes(monkeypatch):
     assert textures[0].closed is True
     assert textures[1].shared_handle == 0x101
     assert len(importer._tensors) == 1
+
+
+def test_rocm_adapter_luid_packs_the_low_and_high_parts(monkeypatch):
+    monkeypatch.setattr(media_d3d11, "get_luid", lambda _device_id: (0x1A7C6, 2))
+
+    assert media_d3d11.rocm_adapter_luid(0) == (2 << 32) | 0x1A7C6
