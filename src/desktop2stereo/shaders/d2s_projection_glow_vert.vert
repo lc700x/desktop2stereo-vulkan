@@ -162,9 +162,12 @@ void glow_band_range(
 
     inner_flag = band >= 8 ? 1.0 : 0.0;
     // Horizontal curves subdivide bands along u; vertical curves bend along v,
-    // so every band subdivides its t range instead.
+    // so their bands subdivide the t range instead. The top and bottom outer
+    // bands (1 and 4) are the exception: they share their side edges with the
+    // single-quad corners, and slicing those edges along t lets the chords part
+    // once Soft Screen Edges moves the band into the arc (black corner cones).
     along_u = screen.curve_info.x > 0.5
-        ? false
+        ? (band == 1 || band == 4)
         : (band < 6 || (band >= 8 && band < 10));
     steps = GLOW_BAND_SEGMENTS;
     if (band == 0 || band == 2 || band == 3 || band == 5) {

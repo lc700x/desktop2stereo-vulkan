@@ -13239,6 +13239,8 @@ def test_vertical_curve_shader_branches_match_cpu_geometry():
     assert "float radius = half_height / screen.size_curve.z;" in glow_vert
     assert "result += tangent * (local_y - clamped_y);" in glow_vert
     assert "along_u = screen.curve_info.x > 0.5" in glow_vert
+    # Sliced along t, bands 1/4 split from the one-quad corners: black cones.
+    assert "? (band == 1 || band == 4)" in glow_vert
     assert "bool right_wall = quad >= wall_quads;" in glow_vert
     assert "veil_wall = right_wall ? 4 : 3;" in glow_vert
     assert "bool top_wall = quad == wall_quads * 2 + 1;" in glow_vert
