@@ -410,8 +410,9 @@ class MJPEGStreamer:
                         display_mode=self.display_mode,
                         input_size=self.input_size,
                     )
-                    # OpenCV expects BGR
-                    processed_bgr = processed[..., ::-1]
+                    # OpenCV expects BGR. Convert first: handed a reversed view,
+                    # imencode takes more than twice as long for the same image.
+                    processed_bgr = cv2.cvtColor(processed, cv2.COLOR_RGB2BGR)
                     success, buf = cv2.imencode(".jpg", processed_bgr, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
                     if success:
                         self._publish_encoded(buf.tobytes())
@@ -486,7 +487,7 @@ class MJPEGStreamer:
         if self.profile.resize_size is not None:
             frame = cv2.resize(frame, self.profile.resize_size, interpolation=cv2.INTER_AREA)
         if self.profile.pixel_format == "rgb":
-            frame = frame[..., ::-1]
+            frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
         elif self.profile.pixel_format == "bgra":
             frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
         elif self.profile.pixel_format == "bgr":

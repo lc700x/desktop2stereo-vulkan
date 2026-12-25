@@ -788,20 +788,18 @@ def _resolve_local_viewer_render_size_config(settings, run_mode, device):
 
 
 def _use_native_video_toolbox_output(
-    os_name: str, run_mode: str, protocol: str
+    os_name: str, run_mode: str, protocol: str, *, native_frames: bool = False
 ) -> bool:
-    """Return whether the macOS native VideoToolbox RTMP sink should be used.
+    """Return whether the macOS native VideoToolbox sink should be used.
 
-    The native sink is an RTMP-only optimization. Other protocols selectable in
-    the same "RTMP Streamer" run mode (HLS / HLS M3U8 / RTSP / WebRTC) must keep
-    the proven FFmpeg path: routing them through the RTMP-oriented native sink
-    regressed HLS playback (MediaMTX HLS on the stream port stopped working).
+    RTMP always uses it. RTSP and WebRTC use it when the pipeline can deliver
+    native Core ML frames. HLS keeps the FFmpeg path: routing it through the
+    native sink stopped MediaMTX HLS on the stream port from working.
     """
-    return (
-        os_name == "Darwin"
-        and run_mode == "RTMP Streamer"
-        and str(protocol or "").strip().upper() == "RTMP"
-    )
+    if os_name != "Darwin" or run_mode != "RTMP Streamer":
+        return False
+    selected = str(protocol or "").strip().upper()
+    return selected == "RTMP" or (native_frames and selected in {"RTSP", "WEBRTC"})
 
 
 def run_processing_runtime(*, max_seconds: float | None = None) -> int:
@@ -1737,7 +1735,16 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                     flush=True,
                 )
                 if _use_native_video_toolbox_output(
-                    OS_NAME, configured_run_mode, stream_config.protocol
+                    OS_NAME,
+                    configured_run_mode,
+                    stream_config.protocol,
+                    native_frames=(
+                        str(settings.get("CoreML", False)).strip().lower()
+                        in {"1", "true", "yes", "on"}
+                        and str(CAPTURE_MODE).strip().casefold() != "image"
+                        # The calibration probe is an FFmpeg source.
+                        and not output_kwargs["auto_calibration"]
+                    ),
                 ):
                     from streaming.videotoolbox_output import (
                         VideoToolboxDirectSbsOutput,

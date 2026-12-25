@@ -440,6 +440,9 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
         [context->video_output requestNotificationOfMediaDataChangeWithAdvanceInterval:0.03];
         context->player = [AVPlayer playerWithPlayerItem:context->item];
         context->player.automaticallyWaitsToMinimizeStalling = NO;
+        // The caller pauses or loops at the end. AVPlayer's own end-of-item pause
+        // can land after the loop's seek and play, leaving it stopped at zero.
+        context->player.actionAtItemEnd = AVPlayerActionAtItemEndNone;
         context->player.allowsExternalPlayback = NO;
         context->player.muted = audio_enabled == 0;
         context->player.volume = audio_enabled == 0 ? 0.0f : 1.0f;

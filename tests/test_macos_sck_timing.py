@@ -97,3 +97,36 @@ def test_sck_uses_display_ceiling_for_variable_refresh_screens(monkeypatch):
 
     assert source._source_refresh_hz() == 120
     assert CMTimeGetSeconds(source._minimum_frame_interval(60)) == pytest.approx(1 / 60)
+
+
+@pytest.mark.parametrize("native_consumer", [False, True])
+def test_sck_callback_copies_to_host_only_without_a_native_consumer(monkeypatch, native_consumer):
+    if sck._get_metal_device() is None or sck._get_cv_metal_cache() is None:
+        pytest.skip("Metal is unavailable")
+    error, pixel_buffer = sck.CV.CVPixelBufferCreate(
+        None,
+        64,
+        32,
+        sck.CV.kCVPixelFormatType_32BGRA,
+        {sck.CV.kCVPixelBufferMetalCompatibilityKey: True, sck.CV.kCVPixelBufferIOSurfacePropertiesKey: {}},
+        None,
+    )
+    assert error == 0
+    monkeypatch.setattr(sck, "CMSampleBufferGetImageBuffer", lambda _sample: pixel_buffer)
+    # The other sample-buffer calls must not see the fake sample: it is not a CMSampleBuffer.
+    monkeypatch.setattr(sck, "CMSampleBufferGetPresentationTimeStamp", lambda _sample: None)
+    monkeypatch.setattr(sck, "CMSampleBufferGetSampleAttachmentsArray", lambda _sample, _create: None)
+    monkeypatch.delenv("D2S_SCK_NATIVE_ONLY", raising=False)
+    monkeypatch.delenv("D2S_SCK_ZEROCOPY_TEX", raising=False)
+    receiver = sck._SCKFrameReceiver.alloc().init()
+    if native_consumer:
+        assert receiver.take_latest_zero_copy() is None
+
+    receiver.stream_didOutputSampleBuffer_ofType_(None, object(), 0)
+
+    assert receiver.frame_count == 1
+    assert (receiver._latest_frame is None) is native_consumer
+    owned = receiver.take_latest_zero_copy()
+    assert owned is not None and owned.mtl_texture() is not None
+    assert owned.to_cpu_frame().shape == (32, 64, 4)
+    owned.release()

@@ -48,6 +48,7 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
         self._worker: threading.Thread | None = None
         self._worker_lock = threading.Lock()
         self._resource_lock = threading.Lock()
+        self._write_lock = threading.RLock()  # one user of the encoder and muxer pipe
         self._encoder: VideoToolboxEncoder | None = None
         self._muxer: subprocess.Popen | None = None
         self._timestamp_muxer: H264MpegTsTimestampMuxer | None = None
@@ -56,12 +57,36 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
         self._video_started: float | None = None
         self._video_pts = -1
         self._force_keyframe = True
+        self._last_idr_at = 0.0
         self._metrics_started = time.monotonic()
         self._metrics_encoded = 0
         self._metrics_sent = 0
         self._metrics_dropped = 0
         self._metrics_encode_ms = 0.0
         self._metrics_send_ms = 0.0
+
+    def accepts_runtime_result(self, runtime_result: Any) -> bool:
+        """Choose the encoder for this frame, keeping only one publisher alive.
+
+        Stereo settings the native Metal pack cannot express (temporal, refine,
+        cross-eyed, color adjustments) yield ordinary frames; those go to the
+        inherited FFmpeg path.
+        """
+        if getattr(runtime_result, "native_stream_frame", None) is not None:
+            if self.ffmpeg_process is not None:
+                self._stop_ffmpeg_publisher()
+                self.ffmpeg_process = None
+                self._frame_size = None
+            return True
+        self._submission_queue.join()  # includes a frame still being encoded
+        if self._muxer is not None:
+            self._close_pipeline()
+        return False
+
+    def submit_frame(self, frame: Any) -> None:
+        # The consumer reuses its conversion buffer for synchronous sinks, but
+        # the inherited FFmpeg writer reads the frame on another thread.
+        super().submit_frame(frame.copy())
 
     def submit_runtime_result(
         self,
@@ -164,16 +189,22 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
             # over 10 s as a discontinuity and close it, shifting video off the audio.
             "-dts_delta_threshold",
             "86400",
-            "-f",
-            "mpegts",
-            "-i",
-            "pipe:0",
         ]
+        # Stamp both inputs from one wall clock and keep those timestamps.
+        # Otherwise FFmpeg restarts each input at zero, so the video leads the
+        # audio by the time the capture device took to open, and FFmpeg stops
+        # reading the video pipe to let the audio catch up (it never does).
+        wall_clock = ["-use_wallclock_as_timestamps", "1"] if audio_args else []
+        if wall_clock:
+            command.extend(["-copyts", *wall_clock])
+        command.extend(["-f", "mpegts", "-i", "pipe:0"])
         if audio_args:
-            command.extend(["-thread_queue_size", "512", *audio_args])
+            command.extend(["-thread_queue_size", "512", *wall_clock, *audio_args])
         command.extend(["-map", "0:v:0"])
         if audio_args:
-            command.extend(["-map", "1:a:0", "-af", self._audio_filter_graph()])
+            command.extend(
+                ["-map", "1:a:0", "-af", self._audio_filter_graph(absolute_clock=True)]
+            )
         command.extend(["-c:v", "copy", "-an" if not audio_args else "-c:a"])
         if audio_args:
             # RTMP transport requires AAC; Opus is only valid on the WebRTC
@@ -184,6 +215,8 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
                 )
             else:
                 command.extend(["aac", "-ar", "48000", "-b:a", "128k"])
+            # RTMP timestamps are 32-bit milliseconds: start the output at zero.
+            command.extend(["-output_ts_offset", f"{-time.time():.3f}"])
         command.extend(
             [
                 "-muxdelay",
@@ -235,6 +268,14 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
                 "VideoToolbox RTMP muxer exited during startup: "
                 + detail.decode("utf-8", errors="replace")[-512:]
             )
+        # Unread warnings fill the pipe, FFmpeg blocks on it, and the next
+        # video write then never returns.
+        threading.Thread(
+            target=self._drain_muxer_stderr,
+            args=(process,),
+            name="D2SVideoToolboxMuxerLog",
+            daemon=True,
+        ).start()
         with self._resource_lock:
             self._encoder = encoder
             self._muxer = process
@@ -247,13 +288,37 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
             self._video_pts = -1
             self._force_keyframe = True
         print(
-            f"[DirectSbsStream] native VideoToolbox RTMP active: "
+            f"[DirectSbsStream] native VideoToolbox {self.protocol} active: "
             f"{width}x{height}@{self.fps} codec={codec} "
             f"bitrate={bitrate_mbps}M zero_readback=True",
             flush=True,
         )
 
+    @staticmethod
+    def _drain_muxer_stderr(process: subprocess.Popen) -> None:
+        stream = process.stderr
+        if stream is None:
+            return
+        printed = 0
+        try:
+            for raw in stream:
+                if printed < 5:
+                    printed += 1
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    print(f"[DirectSbsStream] VideoToolbox muxer: {line}", flush=True)
+        except (OSError, ValueError):
+            pass  # closed with the muxer
+
     def _close_pipeline(self) -> None:
+        # Bounded: a muxer write that never returns must not hang shutdown.
+        locked = self._write_lock.acquire(timeout=3.0)
+        try:
+            self._close_pipeline_locked()
+        finally:
+            if locked:
+                self._write_lock.release()
+
+    def _close_pipeline_locked(self) -> None:
         with self._resource_lock:
             encoder = self._encoder
             process = self._muxer
@@ -272,6 +337,8 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
             encoder.close()
 
     def _process_submission(self, submission: _NativeSubmission) -> None:
+        # The native frame holds a depth ring slot, so release it once encoded
+        # rather than after a muxer write that can block.
         encode_started = time.perf_counter()
         try:
             with self._resource_lock:
@@ -291,50 +358,92 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
                     frame_index = self._encoded_frame_index
                     force_keyframe = self._force_keyframe
             assert muxer is not None and process is not None and encoder is not None
+            # One keyframe per second, as the FFmpeg path sends, so a viewer
+            # joining WebRTC or RTSP does not wait longer for a picture.
+            if time.monotonic() - self._last_idr_at >= 1.0:
+                force_keyframe = True
             access_unit = encoder.encode_native_frame(
                 submission.native_frame,
                 output_format=submission.output_format,
                 frame_index=frame_index,
                 force_keyframe=force_keyframe,
             )
-            encode_ms = (time.perf_counter() - encode_started) * 1000.0
-            # Timestamps (in 1/fps ticks) follow the clock, not the frame count:
-            # an idle screen sends fewer frames than the stream rate.
-            now = time.monotonic()
-            if self._video_started is None:
-                self._video_started = now
-            self._video_pts = max(self._video_pts + 1, round((now - self._video_started) * self.fps))
-            packet = SimpleNamespace(
-                data=bytes(access_unit["data"]),
-                pts=self._video_pts,
-                dts=self._video_pts,
-                duration=1,
-            )
-            transport = muxer.wrap(packet)
-            send_started = time.perf_counter()
-            if process.stdin is None:
-                raise RuntimeError("VideoToolbox RTMP stdin is unavailable")
-            process.stdin.write(transport)
-            process.stdin.flush()
-            send_ms = (time.perf_counter() - send_started) * 1000.0
-            with self._resource_lock:
-                self._encoded_frame_index += 1
-                self._force_keyframe = False
-            self._metrics_encoded += 1
-            self._metrics_sent += 1
-            self._metrics_encode_ms += encode_ms
-            self._metrics_send_ms += send_ms
+            data = bytes(access_unit["data"])
         finally:
             submission.native_frame.release()
+        self._send_access_unit(
+            data, force_keyframe, (time.perf_counter() - encode_started) * 1000.0
+        )
+
+    def _repeat_last_frame(self) -> None:
+        """Keep video moving while the source is still.
+
+        FFmpeg holds the audio back until the video advances, and the server
+        drops a publisher that sends nothing for ten seconds.
+        """
+        with self._write_lock:
+            encoder = self._encoder
+            if encoder is None or self._muxer is None or not self._encoded_frame_index:
+                return
+            started = time.perf_counter()
+            force_keyframe = time.monotonic() - self._last_idr_at >= 1.0
+            access_unit = encoder.repeat_last_frame(
+                frame_index=self._encoded_frame_index, force_keyframe=force_keyframe
+            )
+            self._send_access_unit(
+                bytes(access_unit["data"]),
+                force_keyframe,
+                (time.perf_counter() - started) * 1000.0,
+            )
+
+    def _send_access_unit(self, data: bytes, force_keyframe: bool, encode_ms: float) -> None:
+        muxer, process = self._timestamp_muxer, self._muxer
+        if muxer is None or process is None:
+            return
+        # Timestamps (in 1/fps ticks) follow the clock, not the frame count:
+        # an idle screen sends fewer frames than the stream rate.
+        now = time.monotonic()
+        if self._video_started is None:
+            self._video_started = now
+        self._video_pts = max(self._video_pts + 1, round((now - self._video_started) * self.fps))
+        packet = SimpleNamespace(
+            data=data,
+            pts=self._video_pts,
+            dts=self._video_pts,
+            duration=1,
+        )
+        transport = muxer.wrap(packet)
+        send_started = time.perf_counter()
+        if process.stdin is None:
+            raise RuntimeError("VideoToolbox RTMP stdin is unavailable")
+        process.stdin.write(transport)
+        process.stdin.flush()
+        send_ms = (time.perf_counter() - send_started) * 1000.0
+        with self._resource_lock:
+            self._encoded_frame_index += 1
+            self._force_keyframe = False
+        if force_keyframe:
+            self._last_idr_at = time.monotonic()
+        self._metrics_encoded += 1
+        self._metrics_sent += 1
+        self._metrics_encode_ms += encode_ms
+        self._metrics_send_ms += send_ms
 
     def _run_worker(self) -> None:
+        # Longer than the gap between frames of a moving source, so only a still
+        # one is filled in.
+        idle_after = max(0.1, 1.5 / max(1, int(self.fps)))
         while not self._worker_stop.is_set():
             try:
-                submission = self._submission_queue.get(timeout=0.1)
+                submission = self._submission_queue.get(timeout=idle_after)
             except queue.Empty:
-                continue
+                submission = None
             try:
-                self._process_submission(submission)
+                if submission is None:
+                    self._repeat_last_frame()
+                else:
+                    with self._write_lock:
+                        self._process_submission(submission)
             except Exception as exc:  # noqa: BLE001 - keep sink alive for the next frame
                 self._metrics_dropped += 1
                 print(
@@ -344,7 +453,8 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
                 )
                 self._close_pipeline()
             finally:
-                self._submission_queue.task_done()
+                if submission is not None:
+                    self._submission_queue.task_done()
                 self._report_metrics()
 
     def _report_metrics(self) -> None:
@@ -364,7 +474,7 @@ class VideoToolboxDirectSbsOutput(FfmpegDirectSbsOutput):
         self._metrics_encode_ms = 0.0
         self._metrics_send_ms = 0.0
         print(
-            "[DirectSbsStream] VideoToolbox RTMP: "
+            f"[DirectSbsStream] VideoToolbox {getattr(self, 'protocol', 'RTMP')}: "
             f"encoded={encoded / elapsed:.1f} fps, sent={sent / elapsed:.1f} fps, "
             f"dropped={dropped}, encode={encode_total / max(1, encoded):.1f} ms, "
             f"send={send_total / max(1, sent):.1f} ms",

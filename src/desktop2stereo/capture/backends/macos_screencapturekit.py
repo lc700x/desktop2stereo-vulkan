@@ -245,6 +245,8 @@ class _SCKFrameReceiver(NSObject):
         self._latest_frame = None
         self._latest_mtl_texture = None
         self._latest_owned = None
+        # Set once a consumer takes IOSurfaces; host bytes are then unused.
+        self._native_consumer = False
         self._native_only = os.environ.get("D2S_SCK_NATIVE_ONLY", "0").strip().lower() in {
             "1", "true", "yes", "on"
         }
@@ -391,6 +393,13 @@ class _SCKFrameReceiver(NSObject):
                                     # taker never sees a freed ref.
                                     if replaced is not None:
                                         replaced.release()
+                                    if self._native_consumer:
+                                        # The consumer reads the IOSurface, so
+                                        # skip the full-frame host copy below.
+                                        with self._condition:
+                                            self._frame_count += 1
+                                            self._condition.notify_all()
+                                        return
                                 else:
                                     cv_tex.release()
                     finally:
@@ -504,6 +513,7 @@ class _SCKFrameReceiver(NSObject):
         ``release()`` when done drawing (or let GC do it).
         """
         with self._condition:
+            self._native_consumer = True
             if self._latest_owned is None and timeout > 0.0:
                 deadline = time.monotonic() + float(timeout)
                 while self._latest_owned is None:

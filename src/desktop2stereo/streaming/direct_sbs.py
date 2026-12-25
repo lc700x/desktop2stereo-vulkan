@@ -789,6 +789,11 @@ class DirectSbsOutputConsumer:
                 submit_runtime_result = getattr(
                     self.output, "submit_runtime_result", None
                 )
+                accepts = getattr(self.output, "accepts_runtime_result", None)
+                if callable(accepts) and not accepts(runtime_result):
+                    # A host frame for a sink that also encodes native ones.
+                    submit_runtime_result = None
+                    self.gpu_required = self.output.gpu_required = False
                 if callable(submit_runtime_result):
                     submit_started = self._clock()
                     submit_runtime_result(
@@ -2084,10 +2089,12 @@ class FfmpegDirectSbsOutput:
         ``-itsoffset`` audio delay is folded into the RTCTIME offset
         because asetpts overwrites the demuxer PTS that the offset shifted.
 
-        ``absolute_clock`` converts RTCTIME (microseconds) into the audio
-        timebase. Use it only with ``-copyts``, which keeps the wall-clock
-        video timestamps absolute too. Without the pair FFmpeg sees the two
-        inputs far apart and stalls the video pipe on the audio.
+        ``absolute_clock`` keeps wall-clock timestamps absolute (on Windows it
+        converts RTCTIME, in microseconds, into the audio timebase; on macOS
+        both inputs already carry wall-clock demuxer timestamps). Use it only
+        with ``-copyts``, which keeps the video timestamps absolute too.
+        Without the pair FFmpeg sees the two inputs far apart and stalls the
+        video pipe on the audio.
 
         macOS keeps the configured delay and async resampling, but uses a
         relative audio clock. The bundled FFmpeg build can emit no packets
@@ -2098,10 +2105,8 @@ class FfmpegDirectSbsOutput:
         graph = "aresample=async=1"
         if self.os_name == "Darwin":
             delay_us = int(round(float(self.audio_delay) * 1e6))
-            graph = (
-                "asetpts=PTS-STARTPTS"
-                f"{delay_us:+d}/(1000000*TB),{graph}"
-            )
+            start = "" if absolute_clock else "-STARTPTS"
+            graph = f"asetpts=PTS{start}{delay_us:+d}/(1000000*TB),{graph}"
         elif self._soundcard_audio is not None:
             delay_us = int(round(float(self.audio_delay) * 1e6))
             clock = f"RTCTIME{delay_us:+d}"

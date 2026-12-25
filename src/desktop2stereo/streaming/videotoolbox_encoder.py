@@ -145,6 +145,7 @@ class VideoToolboxEncoder:
         self.display_mode = str(display_mode or "Half-SBS")
         self.input_size = input_size
         self._library = _native_library()
+        self._last_layout: tuple[int, int, Any] | None = None
         error = ctypes.create_string_buffer(512)
         self._handle = self._library.d2s_videotoolbox_create(
             self.width,
@@ -224,6 +225,21 @@ class VideoToolboxEncoder:
             packed_size,
             output_format,
         )
+        self._last_layout = (
+            len(regions),
+            int(normalized_output == "half_sbs"),
+            region_array,
+        )
+        return self._encode(frame_index, force_keyframe)
+
+    def repeat_last_frame(self, *, frame_index: int, force_keyframe: bool) -> dict[str, Any]:
+        """Encode the last picture again; it is still in the encoder's Metal buffer."""
+        if not self._handle or self._last_layout is None:
+            raise RuntimeError("VideoToolbox encoder has no frame to repeat")
+        return self._encode(frame_index, force_keyframe)
+
+    def _encode(self, frame_index: int, force_keyframe: bool) -> dict[str, Any]:
+        region_count, half_sbs, region_array = self._last_layout
         output = ctypes.POINTER(ctypes.c_uint8)()
         output_size = ctypes.c_size_t()
         keyframe = ctypes.c_int()
@@ -232,8 +248,8 @@ class VideoToolboxEncoder:
             self._handle,
             int(frame_index),
             int(bool(force_keyframe)),
-            len(regions),
-            int(normalized_output == "half_sbs"),
+            region_count,
+            half_sbs,
             region_array,
             ctypes.byref(output),
             ctypes.byref(output_size),

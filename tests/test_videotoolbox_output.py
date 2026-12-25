@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ def _bare_output() -> VideoToolboxDirectSbsOutput:
     output._worker = None
     output._worker_lock = threading.Lock()
     output._resource_lock = threading.Lock()
+    output._write_lock = threading.RLock()
     output._encoder = None
     output._muxer = None
     output._timestamp_muxer = None
@@ -26,6 +28,8 @@ def _bare_output() -> VideoToolboxDirectSbsOutput:
     output._video_pts = -1
     output.fps = 30
     output._force_keyframe = True
+    output._last_idr_at = 0.0
+    output.ffmpeg_process = None
     output._metrics_started = 0.0
     output._metrics_encoded = 0
     output._metrics_sent = 0
@@ -144,6 +148,38 @@ def test_mpegts_muxer_sets_pes_pts_flags():
     assert data[pes + 9] == 0x21  # '0010' + (9000 >> 30)<<1 | 1
 
 
+def test_native_sink_repeats_the_last_picture_while_the_source_is_still():
+    repeated = []
+    written = []
+
+    class Encoder:
+        def repeat_last_frame(self, *, frame_index, force_keyframe):
+            repeated.append(frame_index)
+            if len(repeated) == 2:
+                output._worker_stop.set()
+            return {"data": b"picture"}
+
+        def close(self):
+            pass
+
+    output = _bare_output()
+    output._encoder = Encoder()
+    output._muxer = SimpleNamespace(
+        stdin=SimpleNamespace(write=written.append, flush=lambda: None)
+    )
+    output._timestamp_muxer = SimpleNamespace(wrap=lambda packet: packet.data)
+    output._metrics_started = time.monotonic()
+
+    output._repeat_last_frame()  # nothing has been encoded yet
+    assert repeated == []
+
+    output._encoded_frame_index = 1
+    output._run_worker()
+
+    assert repeated == [1, 2]
+    assert written == [b"picture", b"picture"]
+
+
 def test_native_rtmp_muxer_command_uses_pipe_safe_probesize_and_aac_audio():
     output = _bare_output()
     output.ffmpeg_path = Path("ffmpeg")
@@ -151,13 +187,36 @@ def test_native_rtmp_muxer_command_uses_pipe_safe_probesize_and_aac_audio():
     output.protocol = "RTMP"
     output.port = 1935
     output._audio_input_args = lambda: ["-f", "avfoundation", "-i", ":0"]
-    output._audio_filter_graph = lambda: "aresample=async=1"
+    output._audio_filter_graph = lambda **_: "aresample=async=1"
 
     command = output._muxer_command(1920, 1080, "h264")
 
     assert command[command.index("-probesize") + 1] == "32768"
     assert "aac" in command
     assert "libopus" not in command
+
+
+def test_native_muxer_stamps_video_and_audio_from_one_clock():
+    output = _bare_output()
+    output.ffmpeg_path = Path("ffmpeg")
+    output.stream_key = "live"
+    output.protocol = "RTMP"
+    output.port = 1935
+    output.os_name = "Darwin"
+    output.audio_delay = 0.25
+    output._audio_input_args = lambda: ["-f", "avfoundation", "-i", ":0"]
+
+    command = output._muxer_command(1920, 1080, "h264")
+
+    clock = ["-use_wallclock_as_timestamps", "1"]
+    video_input = command.index("pipe:0")
+    audio_input = command.index(":0")
+    assert "-copyts" in command[:video_input]
+    assert command[: video_input - 3][-2:] == clock
+    assert command[video_input + 1 : audio_input].count("-use_wallclock_as_timestamps") == 1
+    # The absolute audio clock keeps the configured delay, and RTMP output restarts at zero.
+    assert command[command.index("-af") + 1] == "asetpts=PTS+250000/(1000000*TB),aresample=async=1"
+    assert float(command[command.index("-output_ts_offset") + 1]) < 0
 
 
 def test_native_rtmp_muxer_command_is_video_only_without_audio():
@@ -167,12 +226,13 @@ def test_native_rtmp_muxer_command_is_video_only_without_audio():
     output.protocol = "RTMP"
     output.port = 1935
     output._audio_input_args = list
-    output._audio_filter_graph = lambda: "anull"
+    output._audio_filter_graph = lambda **_: "anull"
 
     command = output._muxer_command(1920, 1080, "h264")
 
     assert "-an" in command
     assert "aac" not in command
+    assert "-copyts" not in command
 
 
 def test_consumer_paces_before_native_sink_submission():
@@ -302,7 +362,7 @@ def test_native_rtmp_muxer_command_copies_video_packets():
     output.protocol = "RTMP"
     output.port = 1122
     output._audio_input_args = list
-    output._audio_filter_graph = lambda: "anull"
+    output._audio_filter_graph = lambda **_: "anull"
 
     command = output._muxer_command(1920, 1080, "hevc")
 
@@ -340,3 +400,21 @@ def test_native_rtmp_timestamps_follow_the_clock_across_idle_frames(monkeypatch)
         )
 
     assert sent == [0, 1, 750]
+
+
+def test_native_sink_keeps_one_publisher_when_frame_kind_changes(monkeypatch):
+    output = _bare_output()
+    stopped, closed = [], []
+    monkeypatch.setattr(output, "_stop_ffmpeg_publisher", lambda: stopped.append(True))
+    monkeypatch.setattr(output, "_close_pipeline", lambda: closed.append(True))
+    output.ffmpeg_process = None
+    host = SimpleNamespace(native_stream_frame=None)
+    native = SimpleNamespace(native_stream_frame=object())
+
+    assert output.accepts_runtime_result(native)
+    assert not output.accepts_runtime_result(host) and not closed
+    output._muxer = object()
+    assert not output.accepts_runtime_result(host) and closed == [True]
+    output.ffmpeg_process = object()
+    assert output.accepts_runtime_result(native)
+    assert stopped == [True] and output.ffmpeg_process is None
