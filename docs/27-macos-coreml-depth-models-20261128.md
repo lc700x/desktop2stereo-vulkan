@@ -42,6 +42,9 @@ second normalization is applied inside a model wrapper.
 - Core ML fixed-shape `.mlpackage` artifacts cached under `models/coreml/`.
 - GPU hard gate through `MLComputePlan`: every non-constant operation must
   support and prefer GPU. CPU-only operations fail the model.
+- One exception: FlashDepth runs on the Neural Engine when at most 2 operations
+  stay on the CPU and its Float16 export matches PyTorch there. Otherwise it uses
+  the GPU. `D2S_COREML_FAMILY_ANE=0` keeps it on the GPU.
 - New-family `auto`/`all` requests are normalized to GPU; explicit ANE or CPU
   requests are rejected.
 - Local Viewer resolves compute units by model family before launch, so the

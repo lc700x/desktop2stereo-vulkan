@@ -3067,6 +3067,10 @@ class RuntimePipelineLoop:
                     except Exception as exc:
                         if not native_sck or native_capture is None:
                             raise
+                        if type(exc).__name__ == "NativeCoreMLBusy":
+                            # Backpressure, not a failure: the outer handler
+                            # drops this capture while the sink drains a slot.
+                            raise
                         if ctx.gpu_required or native_media:
                             native_capture.release()
                             raise GPURequiredError(

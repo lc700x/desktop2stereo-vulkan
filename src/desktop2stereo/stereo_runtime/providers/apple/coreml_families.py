@@ -32,6 +32,8 @@ from ...model_impl.custom_models import (
 from ...model_registry import FAMILY_INPUT_MULTIPLE
 from ...new_model_providers import _FamilyProvider
 from ...output import ensure_bchw
+from .coreml_export_check import export_matches_source
+from .coreml_export_compat import export_copy, fixed_shape_export
 from .coreml_quantization import (
     CoreMLQuantizationMetrics,
     deterministic_coreml_inputs,
@@ -52,6 +54,10 @@ class CoreMLFamilyAccelerationError(RuntimeError):
 
 
 FAMILY_EXPORT_SCHEMA_VERSION = 1
+
+# FlashDepth keeps two operations on the CPU and still runs about twice as fast on
+# the Neural Engine as on the GPU. No other family or compute unit may use the CPU.
+ANE_CPU_OPERATOR_ALLOWANCE = {"flashdepth": 2}
 
 
 def depth_to_d2s_response(depth: torch.Tensor, semantics: str) -> torch.Tensor:
@@ -141,9 +147,9 @@ def summarize_compute_plan_usages(usages: list[Any]) -> dict[str, Any]:
     }
 
 
-def compute_plan_passes(report: dict[str, Any], unit: str) -> bool:
+def compute_plan_passes(report: dict[str, Any], unit: str, max_cpu_operators: int = 0) -> bool:
     operation_count = int(report.get("operation_count", 0))
-    if operation_count <= 0 or int(report.get("cpu_only_operator_count", 0)) > 0:
+    if operation_count <= 0 or int(report.get("cpu_only_operator_count", 0)) > max_cpu_operators:
         return False
     expected = {
         "gpu": "MLGPUComputeDevice",
@@ -152,7 +158,8 @@ def compute_plan_passes(report: dict[str, Any], unit: str) -> bool:
     if expected is None:
         return False
     preferred = report.get("preferred") or {}
-    return int(preferred.get(expected, 0)) == operation_count
+    on_cpu = int(preferred.get("MLCPUComputeDevice", 0))
+    return on_cpu <= max_cpu_operators and int(preferred.get(expected, 0)) + on_cpu == operation_count
 
 
 def _coreml_compute_unit(unit: str):
@@ -170,7 +177,7 @@ def _coreml_compute_unit(unit: str):
         ) from exc
 
 
-def _inspect_compute_plans(model_path: Path, requested: str) -> dict[str, Any]:
+def _inspect_compute_plans(model_path: Path, requested: str, family: str = "") -> dict[str, Any]:
     import coremltools as ct
     from coremltools.models.compute_plan import MLComputePlan
 
@@ -200,7 +207,8 @@ def _inspect_compute_plans(model_path: Path, requested: str) -> dict[str, Any]:
                     )
                 )
         report = summarize_compute_plan_usages(usages)
-        report["passes"] = compute_plan_passes(report, unit)
+        allowance = ANE_CPU_OPERATOR_ALLOWANCE.get(family, 0) if unit == "ane" else 0
+        report["passes"] = compute_plan_passes(report, unit, allowance)
         candidates[unit] = report
 
     if requested == "auto":
@@ -360,6 +368,118 @@ class _CoreMLFamilyProvider(_FamilyProvider):
             "export_schema_version": FAMILY_EXPORT_SCHEMA_VERSION,
         }
 
+    def _float16_export(
+        self,
+        input_height: int,
+        input_width: int,
+        calibration_rgb: torch.Tensor | None,
+    ) -> bool:
+        """Ensure a Float16 package that matches PyTorch; ``False`` means use Float32.
+
+        Plain Float16 conversion of these graphs fails or overflows, so the
+        export applies ``fixed_shape_export``. The verdict is stored, so a model
+        is converted and checked once.
+        """
+        import coremltools as ct
+        import numpy as np
+
+        model_path, manifest_path = self._artifact_paths(input_height, input_width, "fp16")
+        status_path = model_path.with_name(f"{model_path.stem}.float16.json")
+        manifest = self._manifest_payload(input_height, input_width, "fp16")
+        manifest.pop("requested_compute_units")
+        try_ane = (
+            self.family in ANE_CPU_OPERATOR_ALLOWANCE
+            and os.environ.get("D2S_COREML_FAMILY_ANE", "1").strip() != "0"
+        )
+        if try_ane:
+            manifest["max_cpu_operators"] = ANE_CPU_OPERATOR_ALLOWANCE[self.family]
+        # An earlier input size may have selected the Neural Engine.
+        self.coreml_compute_units = "gpu"
+        try:
+            status = {} if self.recompile_coreml else json.loads(status_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            status = {}
+        if status.get("manifest") == manifest and (not status.get("units") or model_path.is_dir()):
+            if status.get("units"):
+                self.coreml_compute_units = status["units"]
+            return bool(status.get("units"))
+
+        install_coremltools_workarounds()
+        previous_dtype = self.dtype
+        self.dtype = torch.float32
+        try:
+            torch_model = self._load()
+        finally:
+            self.dtype = previous_dtype
+        units = ""
+        try:
+            source = export_copy(self._wrap_model(torch_model, input_height, input_width))
+            if calibration_rgb is not None and calibration_rgb.device.type != "meta":
+                inputs = [{"pixel_values": self._prepare_input(calibration_rgb).detach().float().cpu().numpy()}]
+            else:
+                inputs = deterministic_coreml_inputs("pixel_values", (1, 3, input_height, input_width))
+            example = torch.from_numpy(inputs[0]["pixel_values"]).float()
+            print(f"[CoreMLFamily] converting {self.spec.name} to Float16", flush=True)
+            with torch.no_grad(), fixed_shape_export(source, example), coreml_safe_interpolate(), \
+                    coreml_safe_dinov2_positions(source.model):
+                traced = torch.jit.freeze(torch.jit.trace(source, example, strict=False))
+            if self.family == "flashdepth":
+                precision = ct.precision.FLOAT16
+            else:
+                # These two give NaN or infinity in Float16 attention.
+                precision = ct.transform.FP16ComputePrecision(
+                    op_selector=lambda op: op.op_type not in {"reduce_max", "sub"}
+                )
+            mlmodel = ct.convert(
+                traced,
+                inputs=[ct.TensorType(name="pixel_values", shape=tuple(example.shape), dtype=np.float32)],
+                compute_precision=precision,
+                compute_units=ct.ComputeUnit.CPU_AND_GPU,
+                minimum_deployment_target=ct.target.macOS15,
+            )
+            model_path.parent.mkdir(parents=True, exist_ok=True)
+            mlmodel.save(str(model_path))
+
+            def reference() -> list:
+                outputs = []
+                for sample in inputs:
+                    pixels = torch.from_numpy(sample["pixel_values"]).float()
+                    with torch.no_grad(), fixed_shape_export(source, pixels), \
+                            coreml_safe_dinov2_positions(source.model):
+                        outputs.append(source(pixels).float())
+                return outputs
+
+            for unit in ("ane", "gpu") if try_ane else ("gpu",):
+                try:
+                    plan = _inspect_compute_plans(model_path, unit, self.family)
+                    if not export_matches_source(
+                        model_path, self.spec.model_id, inputs, reference, unit, recheck=True
+                    ):
+                        continue
+                except Exception as exc:  # the GPU remains available
+                    if unit == "gpu":
+                        raise
+                    print(f"[CoreMLFamily] Neural Engine unavailable for {self.spec.name}: {exc}", flush=True)
+                    continue
+                units = unit
+                manifest_path.write_text(
+                    json.dumps({**manifest, "requested_compute_units": units, "compute_plan": plan}, indent=2),
+                    encoding="utf-8",
+                )
+                break
+        except Exception as exc:  # noqa: BLE001 - Float32 remains available
+            print(
+                f"[CoreMLFamily] Float16 unavailable for {self.spec.name}: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
+        finally:
+            self._model = None
+        status_path.parent.mkdir(parents=True, exist_ok=True)
+        status_path.write_text(json.dumps({"manifest": manifest, "units": units}, indent=2), encoding="utf-8")
+        if units:
+            self.coreml_compute_units = units
+        return bool(units)
+
     def _compile_engine(
         self,
         input_height: int,
@@ -369,10 +489,8 @@ class _CoreMLFamilyProvider(_FamilyProvider):
         import coremltools as ct
         import numpy as np
 
-        # Core MLTools 9 crashes or stalls compiling FP16 graphs for the
-        # DINOv3/DINOv2 transformer families. FP32 GPU is the reliable
-        # accelerator-only path for these artifacts.
-        precision = "fp32"
+        # Float16 where it reproduces the PyTorch model, otherwise Float32.
+        precision = "fp16" if self._float16_export(input_height, input_width, calibration_rgb) else "fp32"
         model_path, manifest_path = self._artifact_paths(
             input_height, input_width, precision
         )
@@ -448,7 +566,7 @@ class _CoreMLFamilyProvider(_FamilyProvider):
             )
             model_path.parent.mkdir(parents=True, exist_ok=True)
             mlmodel.save(str(model_path))
-            plan = _inspect_compute_plans(model_path, self.coreml_compute_units)
+            plan = _inspect_compute_plans(model_path, self.coreml_compute_units, self.family)
             selected_units = str(plan["selected"])
             manifest["compute_plan"] = plan
             manifest_path.write_text(
@@ -468,7 +586,7 @@ class _CoreMLFamilyProvider(_FamilyProvider):
                 cached_manifest = manifest
             plan = cached_manifest.get("compute_plan")
             if not plan:
-                plan = _inspect_compute_plans(model_path, self.coreml_compute_units)
+                plan = _inspect_compute_plans(model_path, self.coreml_compute_units, self.family)
             cached_manifest = {**manifest, "compute_plan": plan}
             manifest_path.write_text(
                 json.dumps(cached_manifest, indent=2, ensure_ascii=False),
@@ -543,6 +661,7 @@ class _CoreMLFamilyProvider(_FamilyProvider):
                 quantized_plan = _inspect_compute_plans(
                     quantized_path,
                     self.coreml_compute_units,
+                    self.family,
                 )
             except Exception as exc:  # noqa: BLE001 - fall back to the validated float model
                 print(

@@ -152,8 +152,8 @@ def test_zipdepth_download_cache_uses_variant_checkpoint(monkeypatch, tmp_path):
         assert _model_cache_is_complete(spec, model_dir)
 
 
-def test_zipdepth_only_exposes_small_to_coreml_and_migraphx():
-    assert "zipdepth-base" in DISABLE_COREML_KEYWORDS
+def test_zipdepth_exposes_both_sizes_to_coreml_and_only_small_to_migraphx():
+    assert not any(keyword in "zipdepth-base" for keyword in DISABLE_COREML_KEYWORDS)
     assert "zipdepth-base" in DISABLE_MIGRAPHX_KEYWORDS
     assert not any(keyword in "zipdepth-small" for keyword in DISABLE_COREML_KEYWORDS)
     assert not any(keyword in "zipdepth-small" for keyword in DISABLE_MIGRAPHX_KEYWORDS)

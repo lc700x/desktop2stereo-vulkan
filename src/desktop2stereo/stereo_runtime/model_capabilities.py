@@ -48,14 +48,10 @@ COMPILE_FIX_KEYWORDS = [
 ]
 
 DISABLE_COREML_KEYWORDS = [
-    "video-depth-anything",
-    "da3-",
-    "da3nested",
+    "da3nested",  # not verified on macOS
     "dpt-beit",
     "zoedepth",
     "depthpro-large",
-    "infinidepth",
-    "zipdepth-base",
 ]
 
 DISABLE_OPENVINO_KEYWORDS = [

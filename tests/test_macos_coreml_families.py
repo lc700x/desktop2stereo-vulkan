@@ -70,6 +70,17 @@ def test_compute_plan_rejects_cpu_only_and_mixed_preference():
     assert compute_plan_passes(mixed, "gpu") is False
 
 
+def test_cpu_operator_allowance_is_bounded_and_opt_in():
+    ane = _usage(MLNeuralEngineComputeDevice(), [MLCPUComputeDevice(), MLNeuralEngineComputeDevice()])
+    cpu = _usage(MLCPUComputeDevice(), [MLCPUComputeDevice()], "cast")
+    two = summarize_compute_plan_usages([ane, cpu, cpu])
+    three = summarize_compute_plan_usages([ane, cpu, cpu, cpu])
+
+    assert compute_plan_passes(two, "ane") is False
+    assert compute_plan_passes(two, "ane", 2) is True
+    assert compute_plan_passes(three, "ane", 2) is False
+
+
 def test_official_depth_outputs_share_distill_near_high_direction():
     metric_z = torch.tensor([1.0, 2.0, 4.0, 0.0])
     response = depth_to_d2s_response(metric_z, "metric_z_depth")

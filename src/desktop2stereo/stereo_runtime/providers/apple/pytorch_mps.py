@@ -26,6 +26,8 @@ from stereo_runtime.depth_provider import (
 )
 from stereo_runtime.depth_upsample import DepthUpsampleMode
 
+from .coreml_export_compat import export_copy, fixed_shape_export
+
 
 def is_mps_torch_available() -> bool:
     try:
@@ -119,6 +121,8 @@ class ModelForCoreML(torch.nn.Module):
             out = self.model(pixel_values=x)
         except TypeError:
             out = self.model(x)
+        if isinstance(out, torch.Tensor):
+            return out
         if hasattr(out, "predicted_depth"):
             return out.predicted_depth
         if isinstance(out, dict):
@@ -426,6 +430,18 @@ class _CoreMLMixin:
         # temporal cross-frame state, so two slots can overlap safely.
         return 2 if self._coreml_enabled() else 1
 
+    def _input_normalization(self, device) -> tuple[torch.Tensor, torch.Tensor]:
+        from stereo_runtime.depth_provider import _normalization_tensors_for_model
+
+        return _normalization_tensors_for_model(self.model_id, device, torch.float32)
+
+    def _coreml_compute_units(self) -> str:
+        return os.environ.get("D2S_COREML_COMPUTE_UNITS", "all").strip().lower()
+
+    def _coreml_export_usable(self, model_path, inputs, compute_units: str) -> bool:
+        """Hook for models whose Core ML export must be proven against PyTorch."""
+        return True
+
     def _coreml_enabled(self) -> bool:
         return bool(getattr(self, "use_coreml", False)) and sys.platform == "darwin"
 
@@ -475,7 +491,6 @@ class _CoreMLMixin:
     ):
         from stereo_runtime.depth_provider import (
             _model_input_size_for_model,
-            _normalization_tensors_for_model,
             _postprocess_generic_depth,
         )
         from stereo_runtime.depth_upsample import _upsample_depth_canonical
@@ -537,9 +552,7 @@ class _CoreMLMixin:
                 align_corners=False,
                 antialias=False,
             )
-        mean, std = _normalization_tensors_for_model(
-            self.model_id, torch.device("cpu"), torch.float32
-        )
+        mean, std = self._input_normalization(torch.device("cpu"))
         tensor = (tensor - mean) / std
         preprocess_ms = (time.perf_counter() - start) * 1000.0
 
@@ -694,6 +707,43 @@ class _CoreMLMixin:
                 model_input=model_input,
             )
 
+    def _export_coreml(self, ct, torch_model, path: Path, input_h: int, input_w: int) -> None:
+        """Trace ``torch_model`` and save it as a Float16 ML Program."""
+        install_coremltools_workarounds()
+        wrapped = ModelForCoreML(torch_model).float().eval()
+        # Trace on the same device as the model weights; the converted
+        # mlpackage is device-independent.
+        trace_device = next(torch_model.parameters()).device
+        dummy_factory = torch.rand if "zipdepth" in self.model_id.lower() else torch.randn
+        dummy = dummy_factory(1, 3, input_h, input_w, device=trace_device, dtype=torch.float32)
+        with torch.no_grad(), coreml_safe_interpolate(), coreml_safe_dinov2_positions(
+            torch_model
+        ):
+            traced = torch.jit.trace(wrapped, dummy, strict=False)
+            traced = torch.jit.freeze(traced)
+        mlmodel = ct.convert(
+            traced,
+            inputs=[
+                ct.TensorType(
+                    name="pixel_values",
+                    shape=dummy.shape,
+                    dtype=__import__("numpy").float32,
+                )
+            ],
+            compute_precision=ct.precision.FLOAT16,
+            compute_units=ct.ComputeUnit.ALL,
+            minimum_deployment_target=ct.target.macOS13,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mlmodel.save(str(path))
+
+    def _run_coreml_source(self, torch_model, sample: dict) -> object:
+        """Depth from the PyTorch source model, the reference for Core ML exports."""
+        parameter = next(torch_model.parameters())
+        pixels = torch.from_numpy(sample["pixel_values"]).to(parameter.device, parameter.dtype)
+        with torch.no_grad(), coreml_safe_dinov2_positions(torch_model):
+            return ModelForCoreML(torch_model)(pixels).float().cpu().numpy()
+
     def _coreml_engine_create_locked(
         self,
         key,
@@ -730,35 +780,10 @@ class _CoreMLMixin:
                 "(this may take a while on first run)...",
                 flush=True,
             )
-            install_coremltools_workarounds()
-            torch_model = self._load_torch_model_for_coreml()
-            wrapped = ModelForCoreML(torch_model).float().eval()
-            # Trace on the same device as the model weights (MPS); the
-            # converted mlpackage is device-independent.
-            trace_device = self.device if self.device.type != "cpu" else "cpu"
-            dummy_factory = torch.rand if "zipdepth" in self.model_id.lower() else torch.randn
-            dummy = dummy_factory(1, 3, input_h, input_w, device=trace_device, dtype=torch.float32)
             try:
-                with torch.no_grad(), coreml_safe_interpolate(), coreml_safe_dinov2_positions(
-                    torch_model
-                ):
-                    traced = torch.jit.trace(wrapped, dummy, strict=False)
-                    traced = torch.jit.freeze(traced)
-                mlmodel = ct.convert(
-                    traced,
-                    inputs=[
-                        ct.TensorType(
-                            name="pixel_values",
-                            shape=dummy.shape,
-                            dtype=__import__("numpy").float32,
-                        )
-                    ],
-                    compute_precision=ct.precision.FLOAT16,
-                    compute_units=ct.ComputeUnit.ALL,
-                    minimum_deployment_target=ct.target.macOS13,
+                self._export_coreml(
+                    ct, self._load_torch_model_for_coreml(), model_path, input_h, input_w
                 )
-                model_dir.mkdir(parents=True, exist_ok=True)
-                mlmodel.save(str(model_path))
                 print(f"[CoreML] Model saved to {model_path}", flush=True)
             except Exception as exc:
                 self._set_coreml_info(
@@ -772,7 +797,7 @@ class _CoreMLMixin:
 
         active_model_path = model_path
         quantization = None
-        compute_units = os.environ.get("D2S_COREML_COMPUTE_UNITS", "all").strip().lower()
+        compute_units = self._coreml_compute_units()
         try:
             calibration_inputs = None
             if (
@@ -789,13 +814,7 @@ class _CoreMLMixin:
                         antialias=False,
                     )
                 if not model_input:
-                    from stereo_runtime.depth_provider import _normalization_tensors_for_model
-
-                    mean, std = _normalization_tensors_for_model(
-                        self.model_id,
-                        self.device,
-                        torch.float32,
-                    )
+                    mean, std = self._input_normalization(self.device)
                     tensor = (tensor - mean) / std
                 if self.device.type == "mps":
                     torch.mps.synchronize()
@@ -813,10 +832,32 @@ class _CoreMLMixin:
                     "pixel_values",
                     (1, 3, int(input_h), int(input_w)),
                 )
+            if not self._coreml_export_usable(model_path, calibration_inputs, compute_units):
+                self._set_coreml_info(fallback_reason="coreml_output_rejected")
+                engines[key] = None
+                return None
+
+            from .coreml_ane import select_ane_layout
             from .coreml_quantization import (
                 quantization_profiles_for_mode,
                 select_quantized_coreml_model,
             )
+
+            try:
+                model_path = active_model_path = select_ane_layout(
+                    model_path,
+                    load_model=self._load_torch_model_for_coreml,
+                    export=lambda model, path: self._export_coreml(ct, model, path, input_h, input_w),
+                    run_source=self._run_coreml_source,
+                    inputs=calibration_inputs,
+                    compute_units=compute_units,
+                    recompile=self.recompile_coreml,
+                )
+            except Exception as exc:  # noqa: BLE001 - the layout is an optional speedup
+                print(
+                    f"[CoreML] Neural Engine layout skipped: {type(exc).__name__}: {exc}",
+                    flush=True,
+                )
 
             quantization_profiles = quantization_profiles_for_mode(
                 getattr(self, "coreml_quantization", "auto")
@@ -849,10 +890,12 @@ class _CoreMLMixin:
 
         print("[CoreML] Loading inference runtime and Metal pipelines...", flush=True)
         engine = CoreMLEngine(active_model_path, self.device, compute_units_choice=compute_units)
+        mean, std = self._input_normalization(torch.device("cpu"))
         engine.enable_native_io(
             active_model_path,
             input_w,
             input_h,
+            normalization=(tuple(mean.flatten().tolist()), tuple(std.flatten().tolist())),
             compute_units=compute_units,
             temporal_history_weight=(
                 quantization.temporal_history_weight
@@ -891,7 +934,7 @@ class _CoreMLMixin:
                 else None
             ),
         )
-        units_label = os.environ.get("D2S_COREML_COMPUTE_UNITS", "all").strip().lower()
+        units_label = compute_units
         native_label = (
             "native_io=active"
             if engine.native_io is not None
@@ -990,6 +1033,119 @@ class GenericAutoDepthMpsProvider(_CoreMLMixin, _MpsInfoMixin, GenericAutoDepthP
         self.info = self._mark_mps_info(self.info)
 
 
+def uses_export_loader(model_id: str) -> bool:
+    """Checkpoints Transformers cannot read; the ONNX exporter's loaders can."""
+    lowered = str(model_id).lower()
+    return any(token in lowered for token in ("/da3", "video-depth-anything", "infinidepth"))
+
+
+class ExportWrapperDepthProvider(GenericAutoDepthProvider):
+    """DA3, Video-Depth-Anything and InfiniDepth as ``pixel_values -> depth`` modules.
+
+    Video-Depth-Anything runs one frame at a time, as in the compiled backends.
+    """
+
+    def load(self):
+        if self._model is not None:
+            return self._model
+        from stereo_runtime.model_artifacts import ensure_model_downloaded
+        from stereo_runtime.model_registry import ModelRegistry
+        from stereo_runtime.onnx_export import load_model_for_dtype
+
+        try:
+            ensure_model_downloaded(
+                ModelRegistry.default().get(self.model_id),
+                cache_dir=self.cache_dir,
+                local_files_only=self.local_files_only,
+                force_download=self.force_download,
+            )
+        except KeyError:
+            pass  # a model outside the registry; the loader reports what is missing
+        self._model = load_model_for_dtype(
+            None,
+            self.model_id,
+            model_name=self.model_name,
+            dtype=torch.float32,
+            device=torch.device("cpu"),
+            cache_dir=self.cache_dir,
+            local_files_only=self.local_files_only,
+            force_download=False,
+            height=0,
+            width=0,
+        ).to(self.device)
+        return self._model
+
+
+class ExportWrapperDepthMpsProvider(_CoreMLMixin, _MpsInfoMixin, ExportWrapperDepthProvider):
+    """The same models with a Core ML export that is checked before use."""
+
+    def __init__(self, *, use_coreml=False, recompile_coreml=False, coreml_quantization="auto", **kwargs):
+        if "infinidepth" in str(kwargs.get("model_id", "")).lower():
+            kwargs["patch_size"] = 16
+        super().__init__(**kwargs)
+        self.use_coreml = bool(use_coreml)
+        self.recompile_coreml = bool(recompile_coreml)
+        self.coreml_quantization = str(coreml_quantization).strip().casefold()
+        self.info = self._mark_mps_info(self.info)
+
+    def _input_normalization(self, device):
+        if "infinidepth" not in self.model_id.lower():
+            return super()._input_normalization(device)
+        # InfiniDepth takes RGB in [0, 1] and normalizes inside the model.
+        return torch.zeros(1, 3, 1, 1, device=device), torch.ones(1, 3, 1, 1, device=device)
+
+    def _run_depth_model(self, tensor: torch.Tensor):
+        if "infinidepth" in self.model_id.lower():
+            # The shared preprocessing applies ImageNet normalization; undo it.
+            from stereo_runtime.depth_provider import _normalization_tensors_for_model
+
+            mean, std = _normalization_tensors_for_model(self.model_id, tensor.device, tensor.dtype)
+            tensor = tensor * std + mean
+        return super()._run_depth_model(tensor)
+
+    def _coreml_compute_units(self) -> str:
+        # Verified on the GPU. InfiniDepth fails to run on the Neural Engine.
+        return "gpu"
+
+    def _export_coreml(self, ct, torch_model, path: Path, input_h: int, input_w: int) -> None:
+        install_coremltools_workarounds()
+        source = export_copy(torch_model)
+        example = torch.rand(1, 3, input_h, input_w)
+        with torch.no_grad(), fixed_shape_export(source, example), coreml_safe_interpolate():
+            traced = torch.jit.freeze(torch.jit.trace(source, example, strict=False))
+        precision = ct.precision.FLOAT16
+        if "infinidepth" in self.model_id.lower():
+            # In Float16 these two give NaN or infinity in its attention.
+            precision = ct.transform.FP16ComputePrecision(
+                op_selector=lambda op: op.op_type not in {"reduce_max", "sub"}
+            )
+        mlmodel = ct.convert(
+            traced,
+            inputs=[ct.TensorType(name="pixel_values", shape=tuple(example.shape), dtype=__import__("numpy").float32)],
+            compute_precision=precision,
+            compute_units=ct.ComputeUnit.CPU_AND_GPU,
+            minimum_deployment_target=ct.target.macOS15,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mlmodel.save(str(path))
+
+    def _coreml_export_usable(self, model_path, inputs, compute_units: str) -> bool:
+        from .coreml_export_check import export_matches_source
+
+        def reference() -> list:
+            source = export_copy(self._load_torch_model_for_coreml())
+            outputs = []
+            for sample in inputs:
+                pixels = torch.from_numpy(sample["pixel_values"]).float()
+                with torch.no_grad(), fixed_shape_export(source, pixels):
+                    outputs.append(source(pixels).float())
+            return outputs
+
+        return export_matches_source(
+            model_path, self.model_id, inputs, reference, compute_units, recheck=self.recompile_coreml
+        )
+
+
 class ZipDepthMpsProvider(_CoreMLMixin, _MpsInfoMixin, ZipDepthProvider):
     def __init__(
         self,
@@ -1026,6 +1182,14 @@ class ZipDepthMpsProvider(_CoreMLMixin, _MpsInfoMixin, ZipDepthProvider):
         self.recompile_coreml = bool(recompile_coreml)
         self.coreml_quantization = str(coreml_quantization).strip().casefold()
         self.info = self._mark_mps_info(replace(self.info, runtime="zipdepth-mps"))
+
+    def _coreml_compute_units(self) -> str:
+        # On the Neural Engine depth differs from PyTorch about 20 times more, at the same speed.
+        return "gpu"
+
+    def _export_coreml(self, ct, torch_model, path: Path, input_h: int, input_w: int) -> None:
+        # ZipDepth-Base pools to sizes MPS cannot handle at some frame shapes, so trace on the CPU.
+        super()._export_coreml(ct, export_copy(torch_model), path, input_h, input_w)
 
 
 TorchMpsDepthProvider = DistillAnyDepthBaseMps
@@ -1067,7 +1231,8 @@ def create_pytorch_mps_provider(
                 coreml_quantization=coreml_quantization,
                 use_torch_compile=use_torch_compile,
             )
-        return GenericAutoDepthMpsProvider(
+        provider_class = ExportWrapperDepthMpsProvider if uses_export_loader(model_id) else GenericAutoDepthMpsProvider
+        return provider_class(
             model_id=model_id,
             model_name=model_name,
             device=device,
