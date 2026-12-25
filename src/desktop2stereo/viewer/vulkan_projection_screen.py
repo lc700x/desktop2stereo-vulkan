@@ -48,8 +48,6 @@ class VulkanProjectionScreenPass:
     _DESCRIPTOR_COUNT = 6
     _PREVIEW_DESCRIPTOR_COUNT = 64
     _QUALITY_SLOT_COUNT = 3
-    # Soft screen edges blur from mip levels; level 6 covers the widest band.
-    _FEATHER_MIP_LEVELS = 7
     _DEFAULT_MIP_LOD_BIAS = -0.35
     _DEFAULT_MAX_MIP_LOD = 0.35
     _DEFAULT_RCAS_SHARPNESS = 0.5
@@ -2412,7 +2410,6 @@ class VulkanProjectionScreenPass:
         if not self._supports_linear_blit(int(draws[0]["target"].format)):
             return None
         key = (int(source.width), int(source.height), int(draws[0]["target"].format))
-        self._drop_mip_images_with_other_levels(key, math.floor(math.log2(max(key[0], key[1]))) + 1)
         quality_images = None
         if use_rcas:
             quality_images = self.quality_images.get(key)
@@ -2589,11 +2586,7 @@ class VulkanProjectionScreenPass:
             return False
         indices = ((eye * 3 + frame_slot) % self._DESCRIPTOR_COUNT for eye in range(2))
         if mode == "native_mip":
-            # A soft edge also uses the mip images of this slot.
-            return self.mip_slot_timelines[frame_slot % self._QUALITY_SLOT_COUNT] <= completed and all(
-                max(self.descriptor_timelines[index], self.quality_descriptor_timelines[index]) <= completed
-                for index in indices
-            )
+            return all(self.descriptor_timelines[index] <= completed for index in indices)
         slot = frame_slot % self._QUALITY_SLOT_COUNT
         return (
             self.quality_slot_timelines[slot] <= completed
@@ -2629,12 +2622,6 @@ class VulkanProjectionScreenPass:
             for index in descriptor_indices
         ):
             return None
-        if self._wants_feather(draws):
-            return self._submit_feathered_image_copy(
-                draws, descriptor_indices, completed,
-                wait_for_timeline=wait_for_timeline,
-                extra_wait_semaphores=extra_wait_semaphores,
-            )
         prepared: list[dict[str, Any]] = []
         for item, descriptor_index in zip(draws, descriptor_indices):
             try:
@@ -2677,105 +2664,6 @@ class VulkanProjectionScreenPass:
         self.last_submit_profile = submit_profile
         for draw in prepared:
             self._complete_draw(draw, timeline)
-        self._last_submit_timeline = int(timeline)
-        return int(timeline)
-
-    @staticmethod
-    def _wants_feather(draws: list[dict[str, Any]]) -> bool:
-        # A negative edge width selects the soft-edge curtain in the copy shader.
-        return any(
-            float(item.get("edge_pixels", 0.0)) < 0.0 or item.get("edge_softening")
-            for item in draws
-        )
-
-    def _feather_mip_levels(self, width: int, height: int) -> int:
-        return min(self._FEATHER_MIP_LEVELS, int(math.log2(max(width, height))) + 1)
-
-    def _drop_mip_images_with_other_levels(self, key: tuple[int, int, int], mip_levels: int) -> None:
-        """Rebuild the mip cache after Soft screen edges changes."""
-        images = self.mip_images.get(key)
-        if not images or int(getattr(images[0], "mip_levels", mip_levels)) == mip_levels:
-            return
-        timeline = int(max(self.mip_slot_timelines))
-        if timeline:
-            self.context.wait_for_timeline(timeline)
-        for image in self.mip_images.pop(key):
-            image.close()
-
-    def _submit_feathered_image_copy(
-        self,
-        draws: list[dict[str, Any]],
-        descriptor_indices: list[int],
-        completed: int,
-        *,
-        wait_for_timeline: int,
-        extra_wait_semaphores: list[Any] | tuple[Any, ...],
-    ) -> int | None:
-        """Full-resolution copy with a soft edge: source -> mip chain -> eye."""
-        frame_slot = int(draws[0]["frame_slot"]) % self._QUALITY_SLOT_COUNT
-        in_use = [self.mip_slot_timelines[frame_slot]]
-        in_use.extend(self.quality_descriptor_timelines[index] for index in descriptor_indices)
-        if any(int(value) > int(completed) for value in in_use):
-            return None
-        source = draws[0]["source"]
-        key = (int(source.width), int(source.height), int(draws[0]["target"].format))
-        if not self._supports_linear_blit(key[2]):
-            return None
-        mip_levels = self._feather_mip_levels(key[0], key[1])
-        self._drop_mip_images_with_other_levels(key, mip_levels)
-        images = self.mip_images.get(key)
-        if images is None:
-            if self.mip_images:
-                self._close_quality_image_cache()
-            images = [
-                VulkanTransientImage(
-                    self.context, key[0], key[1], format=key[2],
-                    label=f"projection-feather-eye{eye}-slot{slot}", mip_levels=mip_levels,
-                )
-                for eye in range(2)
-                for slot in range(self._QUALITY_SLOT_COUNT)
-            ]
-            self.mip_images[key] = images
-        copy_draws = []
-        screen_draws = []
-        for item, descriptor_index in zip(draws, descriptor_indices):
-            mip = images[int(item["eye_index"]) * self._QUALITY_SLOT_COUNT + frame_slot].resource
-            copy_draws.append(self._prepare_copy_draw(item["source"], mip, descriptor_index))
-            screen_draws.append(self._prepare_copy_draw(
-                mip, item["target"], descriptor_index,
-                source_ready_in_submission=True,
-                descriptor_sets=self.descriptor_sets,
-                target_rect=item.get("target_rect"),
-                edge_pixels=float(item.get("edge_pixels", 0.0)),
-                edge_crop=item.get("edge_crop", (0.0, 0.0, 1.0, 1.0)),
-                transpose_mode=int(item.get("transpose_mode", 0)),
-                image_size=item.get("image_size"),
-            ))
-        wait_semaphores = [
-            item["wait_semaphore"] for item in draws if item.get("wait_semaphore") is not None
-        ]
-        wait_semaphores.extend(item for item in extra_wait_semaphores if item is not None)
-        submit_profile: dict[str, float] = {}
-
-        def record_stereo(command_buffer: Any) -> None:
-            for copy_draw, screen_draw in zip(copy_draws, screen_draws):
-                self._record_copy_draw(command_buffer, copy_draw)
-                self._record_generate_mips(
-                    command_buffer, copy_draw["target"], int(copy_draw["target_old_layout"])
-                )
-                self._record_copy_draw(command_buffer, screen_draw)
-
-        timeline = self.context.submit_on(
-            "graphics",
-            record_stereo,
-            wait_semaphore=wait_semaphores,
-            wait_for_timeline=int(wait_for_timeline),
-            on_submit_profile=submit_profile.update,
-        )
-        self.last_submit_profile = submit_profile
-        for copy_draw, screen_draw in zip(copy_draws, screen_draws):
-            self._complete_mip_draw(copy_draw, screen_draw, timeline)
-        self.mip_slot_timelines[frame_slot] = int(timeline)
         self._last_submit_timeline = int(timeline)
         return int(timeline)
 
@@ -2887,9 +2775,7 @@ class VulkanProjectionScreenPass:
         # The Quad copy has no scale, crop or color conversion at this extent.
         # Let RCAS write straight into the acquired eye images in that case.
         # A transposed vertical-curved copy also needs the final shader pass.
-        # A soft edge blurs from mips, so it needs the mipmapped intermediate.
-        feather = self._wants_feather(draws)
-        direct_quad = final_copy and use_rcas and allow_direct_quad and not feather and all(
+        direct_quad = final_copy and use_rcas and allow_direct_quad and all(
             (int(item["target"].width), int(item["target"].height)) == (quality_width, quality_height)
             and item.get("target_rect") in (None, (0, 0, quality_width, quality_height))
             and int(item.get("transpose_mode", 0)) == 0
@@ -2939,15 +2825,12 @@ class VulkanProjectionScreenPass:
                 return None
             quality_images = created_quality_images
             self.quality_images[key] = quality_images
-        mip_levels = self._feather_mip_levels(quality_width, quality_height) if feather else 1
-        if not direct_quad:
-            self._drop_mip_images_with_other_levels(key, mip_levels)
         mip_images = self.mip_images.get(key)
         if mip_images is None and not direct_quad:
             # The quality pass already converts to the projected screen
             # footprint and RCAS follows that conversion. A second mip chain
-            # would only blur the final sample; native-mip mode owns mipmaps,
-            # and Soft screen edges uses a short chain for its edge blur.
+            # would only blur the final sample; native-mip mode owns mipmaps.
+            mip_levels = 1
             created_mip_images: list[VulkanTransientImage] = []
             try:
                 for eye in range(2):

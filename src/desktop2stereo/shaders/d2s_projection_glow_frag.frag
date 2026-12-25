@@ -57,7 +57,7 @@ vec2 veil_inset() {
         return vec2(0.0);
     }
     vec2 half_size = max(screen.size_curve.xy, vec2(0.00001));
-    return 0.17 * min(half_size.x, half_size.y) / half_size;
+    return 0.062 * min(half_size.x, half_size.y) / half_size;
 }
 
 // The side walls are planar trapezoids: a constant wall parameter is a
@@ -187,13 +187,13 @@ void screen_glow() {
 
 // Veil reads the exact screen border in the producer's bottom-left convention
 // (q.y = 0 bottom, q.y = 1 top). With Soft Screen Edges the support surface
-// is inset by the same 0.17 band as soft_edge_support_surface, so the border
+// is inset by the same 0.062 band as soft_edge_support_surface, so the border
 // sample moves to that inner edge instead of the outer texture border.
 vec3 veil_edge_color(vec2 uv) {
     vec2 inset = vec2(0.0);
     if (state.reserved.x > 0.5) {
         vec2 half_size = max(state.geometry.zw, vec2(0.00001));
-        inset = 0.17 * min(half_size.x, half_size.y) / half_size;
+        inset = 0.062 * min(half_size.x, half_size.y) / half_size;
     }
     vec2 box_min = inset;
     vec2 box_max = vec2(1.0) - inset;
