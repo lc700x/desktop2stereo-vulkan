@@ -53,6 +53,9 @@ def _install_crash_logging() -> None:
         faulthandler.register(
             getattr(signal, "SIGBREAK", signal.SIGTERM),
             file=open(crash_path, "a", encoding="utf-8"),
+            # Without chaining, the dump replaces the signal's default action
+            # and SIGTERM no longer stops the process.
+            chain=True,
         )
     except Exception:
         pass
