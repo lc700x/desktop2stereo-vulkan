@@ -3470,3 +3470,18 @@ def test_ffmpeg_paths_unpack_the_packaged_archive_when_not_yet_extracted(monkeyp
     monkeypatch.setattr(runtime_manager, "ensure_runtime", fake_ensure_runtime)
 
     assert media._ffmpeg_paths() == (str(bin_dir / executable), str(bin_dir / probe))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows timer resolution")
+def test_media_player_raises_the_windows_timer_resolution(monkeypatch):
+    """At the default 15.6 ms tick, 5 ms frame waits cap 120 fps playback near 64 fps."""
+    import ctypes
+    from capture import media
+
+    periods = []
+    winmm = SimpleNamespace(timeBeginPeriod=periods.append)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(winmm=winmm))
+
+    media._raise_windows_timer_resolution()
+
+    assert periods == [1]

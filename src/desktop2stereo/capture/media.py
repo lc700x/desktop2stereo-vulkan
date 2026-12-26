@@ -256,6 +256,22 @@ def _media_gpu_vendor() -> str:
     return "unknown"
 
 
+def _raise_windows_timer_resolution() -> None:
+    """Make the player's few-millisecond waits last a few milliseconds.
+
+    Windows ticks at ~15.6 ms by default, so a 5 ms wait for the next frame
+    slept past two 120 fps frames and playback stalled near 64 fps.
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except (AttributeError, OSError):
+        pass
+
+
 def _resolve_media_playback_cadence(
     source_fps: float,
     width: int,
@@ -918,6 +934,7 @@ class MediaCaptureSource:
         self._frame_buffer_stale_drops = 0
         self._frame_buffer_drop_log_at = 0.0
         self._decode_lock = threading.RLock()
+        _raise_windows_timer_resolution()
         try:
             self._open()
             self._browser_mode = False

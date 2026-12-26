@@ -9,6 +9,7 @@ import time
 import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass, is_dataclass, replace
 from pathlib import Path
 
@@ -2522,6 +2523,16 @@ class RuntimePipelineLoop:
                         continue
                     self._retain_latest_raw_while_cuda_pending()
                     continue
+                scheduler = self._parallel_depth_scheduler
+                if (
+                    scheduler is not None
+                    and len(scheduler.pending) >= self._pending_depth_limit()
+                    and not scheduler.pending[0].future.done()
+                ):
+                    # Same for a depth job still running: a frame taken from
+                    # raw_q now has no free slot and would only be discarded.
+                    wait_futures((scheduler.pending[0].future,), timeout=0.002)
+                    continue
 
                 _apply_latest_settings_snapshot(ctx)
 
@@ -2866,6 +2877,10 @@ class RuntimePipelineLoop:
                 if depth_profile is None and self._parallel_depth_scheduler is not None:
                     scheduler = self._parallel_depth_scheduler
                     self._parallel_recover_if_ready()
+                    # Collect a finished job before submitting. Submitting first
+                    # found the only slot still taken and discarded this frame,
+                    # so a fast model delivered every second source frame.
+                    job = scheduler.pop_ready()
                     admission_limit = self._pending_depth_limit()
                     if scheduler.can_submit() and len(scheduler.pending) < admission_limit:
                         native_capture = (
@@ -2899,9 +2914,10 @@ class RuntimePipelineLoop:
                         ctx.source_stat_inc("runtime_presenter_backpressure")
                         ctx.breakdown_inc("runtime_presenter_backpressure")
                     scheduler.trim(self._pending_depth_limit())
-                    job = scheduler.pop_ready(
-                        block=_media_presentation_preroll_pending(ctx, captured_frame)
-                    )
+                    if job is None:
+                        job = scheduler.pop_ready(
+                            block=_media_presentation_preroll_pending(ctx, captured_frame)
+                        )
                     if job is None:
                         media_reuse = self._media_depth_reuse_candidate(
                             ctx,

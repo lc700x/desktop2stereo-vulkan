@@ -1985,3 +1985,39 @@ def test_ordered_media_pending_queue_keeps_oldest_identity(monkeypatch, older_co
     assert loop._publish_ready_pending_items() == 1
     assert published[-1] == (newest,)
     assert loop._pending_runtime_items == []
+
+
+def test_running_depth_job_leaves_the_next_frame_queued(monkeypatch):
+    """A frame taken while every depth slot is busy is discarded, halving 120 fps media."""
+    from stereo_runtime import pipeline
+
+    shutdown = threading.Event()
+    raw_q = queue.Queue()
+    raw_q.put("next frame")
+    loop = RuntimePipelineLoop(SimpleNamespace(
+        run_mode="Viewer",
+        shutdown_event=shutdown,
+        raw_q=raw_q,
+        runtime_q=queue.Queue(),
+        is_hard_idle=lambda: False,
+        is_source_paused=lambda: False,
+        log_source_health=lambda: None,
+        source_stat_inc=lambda *_args, **_kwargs: None,
+    ))
+    running = SimpleNamespace(done=lambda: False)
+    loop._parallel_depth_scheduler = SimpleNamespace(
+        pending=[SimpleNamespace(future=running)], close=lambda: None
+    )
+    loop._pending_depth_limit = lambda: 1
+    waits = []
+
+    def wait(futures, timeout):
+        waits.append(futures)
+        shutdown.set()
+
+    monkeypatch.setattr(pipeline, "wait_futures", wait)
+
+    loop.run()
+
+    assert waits == [(running,)]
+    assert raw_q.qsize() == 1
