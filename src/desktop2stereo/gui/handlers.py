@@ -88,6 +88,13 @@ def _row_has_visible_content(row):
     return any(_control_has_visible_content(child) for child in controls)
 
 # A hidden PowerShell process does not naturally own the foreground window.
+# PowerShell writes in the console code page (936 on Chinese Windows) while the
+# launcher runs Python in UTF-8 mode: a non-ASCII path then failed to decode and
+# left stdout as None.
+_WINDOWS_PICKER_UTF8_OUTPUT = (
+    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
+)
+
 # Give common dialogs a tiny transparent top-most owner so Windows activates
 # Explorer in front of the Flet GUI instead of behind it.
 _WINDOWS_PICKER_OWNER_SETUP = (
@@ -146,7 +153,8 @@ def _native_media_picker(
         env["D2S_PICKER_INITIAL_DIRECTORY"] = initial
         if directory:
             script = (
-                "Add-Type -AssemblyName System.Windows.Forms; "
+                _WINDOWS_PICKER_UTF8_OUTPUT
+                + "Add-Type -AssemblyName System.Windows.Forms; "
                 "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; "
                 "$dialog.Description = $env:D2S_PICKER_TITLE; "
                 "if ($env:D2S_PICKER_INITIAL_DIRECTORY) { "
@@ -159,7 +167,8 @@ def _native_media_picker(
             )
         else:
             script = (
-                "Add-Type -AssemblyName System.Windows.Forms; "
+                _WINDOWS_PICKER_UTF8_OUTPUT
+                + "Add-Type -AssemblyName System.Windows.Forms; "
                 "$dialog = New-Object System.Windows.Forms.OpenFileDialog; "
                 "$dialog.Title = $env:D2S_PICKER_TITLE; "
                 "$dialog.Filter = 'Media files|*.*'; "
@@ -177,7 +186,7 @@ def _native_media_picker(
                 "-WindowStyle", "Hidden", "-Command", script,
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             env=env,

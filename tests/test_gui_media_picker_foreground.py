@@ -51,6 +51,8 @@ def test_windows_media_picker_uses_foreground_owner(
     assert "$owner.Dispose()" in script
     assert expected_property in script
     assert kwargs["creationflags"]
+    assert "[Console]::OutputEncoding" in script
+    assert kwargs["encoding"] == "utf-8"
 
 
 @pytest.mark.parametrize("directory", (False, True))
@@ -103,3 +105,18 @@ def test_media_picker_does_not_block_the_gui_event_loop(
     assert picker_threads
     assert picker_threads[0] != main_thread
     assert picker_calls[0]["directory"] is directory
+
+
+@pytest.mark.skipif(handlers.OS_NAME != "Windows", reason="Windows PowerShell output encoding")
+def test_windows_media_picker_returns_non_ascii_paths(monkeypatch):
+    """The real PowerShell round trip, with a stand-in for the dialog."""
+    path = "F:\\Videos\\\u4fa7\u8033\u503e\u542c.mp4"
+    real_run = handlers.subprocess.run
+
+    def run_without_dialog(command, **kwargs):
+        script = handlers._WINDOWS_PICKER_UTF8_OUTPUT + "[Console]::Out.Write($env:D2S_PICKER_TITLE)"
+        return real_run([*command[:-1], script], **kwargs)
+
+    monkeypatch.setattr(handlers.subprocess, "run", run_without_dialog)
+
+    assert handlers._native_media_picker(directory=False, title=path) == path
