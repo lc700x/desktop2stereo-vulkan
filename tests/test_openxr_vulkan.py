@@ -14545,3 +14545,20 @@ def test_layer_limit_survives_a_runtime_that_closes_the_rejected_frame() -> None
     presenter._end_openxr_frame(1, layers, fallback_layer_pointers=layers[:1])
 
     assert presenter._openxr_layer_limit == 16
+
+
+@pytest.mark.parametrize("fill", [0, 252, 255])
+def test_premultiply_overlay_matches_the_table_for_every_alpha_around_a_fill(fill):
+    """The dominant-alpha shortcut must not change any pixel."""
+    from xr_viewer.core_openxr_vulkan import _premultiply_overlay, _srgb_premultiply_table
+
+    source = np.random.default_rng(0).integers(0, 256, (64, 96, 4), dtype=np.uint8)
+    source[8:, :, 3] = fill
+    before = source.copy()
+    table = _srgb_premultiply_table()
+    expected = source.copy()
+    expected[..., :3] = table[source[..., 3:], source[..., :3]]
+    expected[source[..., 3] == 0] = 0
+
+    assert np.array_equal(_premultiply_overlay(source), expected)
+    assert np.array_equal(source, before)

@@ -316,6 +316,34 @@ class MediaBrowserThumbnailCache:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
 
+class BackgroundPanelPaint:
+    """Repaint a large panel off the presentation thread, one job at a time.
+
+    The media browser takes tens of milliseconds to paint. The viewer keeps
+    showing the last panel meanwhile, so a hover change never stalls a frame.
+    """
+
+    def __init__(self) -> None:
+        self._pool = None
+        self._job = None
+
+    def poll(self, key, shown_key, paint):
+        """Return ``(key, pixels)`` when a job finishes and start the next one."""
+        finished = None
+        if self._job is not None and self._job[1].done():
+            job_key, future = self._job
+            self._job = None
+            finished = (job_key, future.result())
+            shown_key = job_key
+        if self._job is None and key != shown_key:
+            if self._pool is None:
+                from concurrent.futures import ThreadPoolExecutor
+
+                self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="media-panel-paint")
+            self._job = (key, self._pool.submit(paint))
+        return finished
+
+
 @dataclass
 class MediaHoverAnimation:
     """Shared hover timing for Local Viewer and OpenXR media surfaces."""

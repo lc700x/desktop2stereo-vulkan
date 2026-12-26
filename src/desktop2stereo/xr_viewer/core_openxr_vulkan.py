@@ -15,7 +15,7 @@ import time
 import traceback
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -61,6 +61,7 @@ from media_ui import (
     MEDIA_BROWSER_TEXTURE_SIZE,
     MEDIA_BROWSER_XR_MAX_HEIGHT_FRACTION,
     MEDIA_BROWSER_XR_MAX_WIDTH_FRACTION,
+    BackgroundPanelPaint,
     MediaHoverAnimation,
     MediaBrowserThumbnailCache,
     build_media_bar_rgba,
@@ -332,14 +333,27 @@ def _srgb_premultiply_table() -> np.ndarray:
 
 def _premultiply_overlay(rgba: np.ndarray) -> np.ndarray:
     """Premultiply here: runtimes can ignore or skip UNPREMULTIPLIED_ALPHA and show hidden white."""
-    alpha = rgba[..., 3]
-    visible = alpha != 0
-    result = rgba * visible[..., None]
-    pixels = result.reshape(-1, 4)
-    translucent = np.flatnonzero(visible & (alpha != 255))
-    values = pixels[translucent]
-    pixels[translucent, :3] = _srgb_premultiply_table()[values[:, 3:], values[:, :3]]
+    import cv2
+
+    table = _srgb_premultiply_table()
+    alpha = rgba[..., 3].reshape(-1)
+    # A panel is mostly one translucent fill, so that level goes through a
+    # single lookup and only the other pixels need the two-index table.
+    fill = int(np.bincount(alpha[::16], minlength=256).argmax())
+    lut = np.stack((table[fill],) * 3 + (np.arange(256, dtype=np.uint8),), axis=1)
+    result = cv2.LUT(np.ascontiguousarray(rgba), lut[None])
+    others = np.flatnonzero(alpha != fill)
+    values = rgba.reshape(-1, 4)[others]
+    result.reshape(-1, 4)[others, :3] = table[values[:, 3:], values[:, :3]]
     return result
+
+
+def _paint_media_browser(state: dict, **options) -> tuple[np.ndarray, np.ndarray]:
+    """Paint the browser and premultiply it, both off the XR frame thread."""
+    rgba = build_media_browser_rgba(
+        state, width=MEDIA_BROWSER_TEXTURE_SIZE[0], height=MEDIA_BROWSER_TEXTURE_SIZE[1], **options
+    )
+    return rgba, _premultiply_overlay(rgba)
 
 
 def _sbs_capture_options() -> dict[str, Any] | None:
@@ -1782,6 +1796,8 @@ class OpenXrVulkanPresenter(
         self._media_overlay_last_activity = 0.0
         self._media_overlay_hover: str | None = None
         self._media_overlay_hover_animation = MediaHoverAnimation()
+        self._media_browser_paint = BackgroundPanelPaint()
+        self._media_browser_premultiplied = None
         self._media_overlay_scroll = 0
         self._media_overlay_scroll_next_at = 0.0
         self._media_overlay_scroll_drag_hand: int | None = None
@@ -22074,6 +22090,9 @@ class OpenXrVulkanPresenter(
             browser_font_scale = (
                 self._media_browser_font_scale() if browser_visible else 1.0
             )
+            # The browser highlights without the bar's fade: every fade step
+            # is another full repaint of a 2048x1536 panel.
+            browser_hover = media_hover_visual_key(self._media_overlay_hover)
             browser_key = (
                 media_state.get("browser_revision"),
                 browser_visible,
@@ -22082,8 +22101,7 @@ class OpenXrVulkanPresenter(
                 media_state.get("browser_path"),
                 media_state.get("browser_parent"),
                 media_state.get("browser_selection"),
-                hover_visual,
-                round(hover_progress * 8) / 8,
+                browser_hover,
                 self._media_overlay_scroll,
                 tuple(
                     (entry.get("path"), entry.get("kind"))
@@ -22124,24 +22142,24 @@ class OpenXrVulkanPresenter(
                 round(hover_progress * 8) / 8,
             )
             if browser_visible:
-                if (
-                    browser_key != self._media_overlay_browser_key
-                    or self._tool_quad_texture_cache.get("media_browser") is None
-                ):
-                    self._tool_quad_texture_cache["media_browser"] = (
-                        build_media_browser_rgba(
-                            browser_state,
-                            width=MEDIA_BROWSER_TEXTURE_SIZE[0],
-                            height=MEDIA_BROWSER_TEXTURE_SIZE[1],
-                            hover=hover_visual,
-                            hover_progress=hover_progress,
-                            scroll_offset=self._media_overlay_scroll,
-                            thumbnails=thumbnails,
-                            lang=language,
-                            font_scale=browser_font_scale,
-                        )
+                paint = partial(
+                    _paint_media_browser,
+                    browser_state,
+                    hover=browser_hover,
+                    scroll_offset=self._media_overlay_scroll,
+                    thumbnails=thumbnails,
+                    lang=language,
+                    font_scale=browser_font_scale,
+                )
+                if self._tool_quad_texture_cache.get("media_browser") is None:
+                    painted = (browser_key, paint())
+                else:
+                    painted = self._media_browser_paint.poll(
+                        browser_key, self._media_overlay_browser_key, paint
                     )
-                    self._media_overlay_browser_key = browser_key
+                if painted is not None:
+                    self._media_overlay_browser_key, self._media_browser_premultiplied = painted
+                    self._tool_quad_texture_cache["media_browser"] = painted[1][0]
                 rgba = self._tool_quad_texture_cache["media_browser"]
                 matrix, size = self._media_overlay_matrix(browser=True)
             else:
@@ -23243,7 +23261,10 @@ class OpenXrVulkanPresenter(
             )
             entry["staging_size"] = (width, height)
         if entry.get("content") is not rgba or entry.get("image_index") is None:
-            entry["staging"].upload(_premultiply_overlay(rgba))
+            ready = getattr(self, "_media_browser_premultiplied", None)
+            entry["staging"].upload(
+                ready[1] if ready is not None and ready[0] is rgba else _premultiply_overlay(rgba)
+            )
             with _acquired_swapchain_image(
                 self.xr,
                 _EyeSwapchain(

@@ -17,6 +17,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from media_ui import (
     MEDIA_BROWSER_LAYOUT_SIZE,
     MEDIA_BROWSER_TEXTURE_SIZE,
     MEDIA_POINTER_IDLE_SECONDS,
+    BackgroundPanelPaint,
     MediaHoverAnimation,
     build_media_bar_rgba,
     build_media_browser_rgba,
@@ -185,6 +187,13 @@ def choose_srgb_surface_format(formats: Any, vk: Any) -> tuple[Any, bool]:
         if selected is not None:
             return selected, True
     return formats[0], False
+
+
+def _paint_media_browser(state: dict, **options) -> bytes:
+    """Paint the browser panel; runs off the presentation thread."""
+    return build_media_browser_rgba(
+        state, width=MEDIA_BROWSER_TEXTURE_SIZE[0], height=MEDIA_BROWSER_TEXTURE_SIZE[1], **options
+    ).tobytes()
 
 
 def choose_present_mode(
@@ -1111,6 +1120,7 @@ class VulkanLocalViewer:
         self._media_last_cursor_position: tuple[float, float] | None = None
         self._media_bar_hover: str | None = None
         self._media_hover_animation = MediaHoverAnimation()
+        self._media_browser_paint = BackgroundPanelPaint()
         self._media_hover_hit: str | None = None
         self._media_hover_progress = 0.0
         self._media_bar_rects: tuple[tuple[int, int, int, int], ...] = ()
@@ -1585,8 +1595,7 @@ class VulkanLocalViewer:
             state.get("browser_path"),
             state.get("browser_parent"),
             state.get("browser_selection"),
-            self._media_hover_hit,
-            round(self._media_hover_progress * 8) / 8,
+            media_hover_visual_key(getattr(self, "_media_bar_hover", None)),
             self._media_browser_scroll,
             tuple(
                 (entry.get("path"), entry.get("kind"))
@@ -1668,21 +1677,21 @@ class VulkanLocalViewer:
         media_browser_overlay = getattr(self, "_media_browser_overlay", None)
         if media_browser_overlay is not None and self._media_browser_visible():
             key = self._media_browser_texture_key_value()
-            if key != self._media_browser_texture_key:
-                rgba = build_media_browser_rgba(
-                    self._media_state,
-                    width=MEDIA_BROWSER_TEXTURE_SIZE[0],
-                    height=MEDIA_BROWSER_TEXTURE_SIZE[1],
-                    hover=self._media_hover_hit,
-                    hover_progress=self._media_hover_progress,
-                    scroll_offset=self._media_browser_scroll,
-                    lang=language,
-                    font_scale=self._media_browser_font_scale(),
-                )
-                media_browser_overlay.set_rgba(
-                    rgba.tobytes(), MEDIA_BROWSER_TEXTURE_SIZE
-                )
-                self._media_browser_texture_key = key
+            paint = partial(
+                _paint_media_browser,
+                dict(self._media_state),
+                hover=media_hover_visual_key(getattr(self, "_media_bar_hover", None)),
+                scroll_offset=self._media_browser_scroll,
+                lang=language,
+                font_scale=self._media_browser_font_scale(),
+            )
+            if self._media_browser_texture_key is None:
+                painted = (key, paint())
+            else:
+                painted = self._media_browser_paint.poll(key, self._media_browser_texture_key, paint)
+            if painted is not None:
+                self._media_browser_texture_key, pixels = painted
+                media_browser_overlay.set_rgba(pixels, MEDIA_BROWSER_TEXTURE_SIZE)
 
     def _media_hit(self, u: float, v: float) -> str | None:
         if not (0.0 <= u <= 1.0 and 0.0 <= v <= 1.0):
@@ -1724,7 +1733,6 @@ class VulkanLocalViewer:
                     self._media_state.get("browser_revision", 0) or 0
                 ) + 1,
             }
-            self._media_browser_texture_key = None
             refresh = getattr(self, "_refresh_media_textures", None)
             if callable(refresh):
                 refresh()
@@ -1739,7 +1747,6 @@ class VulkanLocalViewer:
                 self._media_browser_scroll = int(path or 0)
             except (TypeError, ValueError):
                 return
-            self._media_browser_texture_key = None
             self._refresh_media_textures()
             return
         if action in {"playlist_add", "playlist_remove"} and path:
@@ -1964,7 +1971,6 @@ class VulkanLocalViewer:
                     self._media_state,
                     hit_v * MEDIA_BROWSER_LAYOUT_SIZE[1],
                 )
-                self._media_browser_texture_key = None
             self._media_panel_hovered = expanded and 0.0 <= hit_u <= 1.0 and 0.0 <= hit_v <= 1.0
             if not expanded and hit == "wake":
                 self._media_last_activity = time.monotonic()

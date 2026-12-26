@@ -1252,3 +1252,24 @@ def test_local_file_sort_control_dispatches_shared_command():
     viewer._dispatch_media_hit("browser_sort")
 
     assert actions == [("browser_sort", {"descending": True})]
+
+
+def test_background_panel_paint_never_blocks_the_caller():
+    """A browser repaint on the presentation thread stalled every hover change."""
+    import threading
+
+    from media_ui import BackgroundPanelPaint
+
+    release = threading.Event()
+    painter = BackgroundPanelPaint()
+
+    def slow():
+        release.wait(5.0)
+        return "new panel"
+
+    assert painter.poll("hover-a", "idle", slow) is None
+    assert painter.poll("hover-b", "idle", slow) is None
+    release.set()
+    painter._job[1].result(timeout=5.0)
+    assert painter.poll("hover-a", "idle", slow) == ("hover-a", "new panel")
+    assert painter._job is None
