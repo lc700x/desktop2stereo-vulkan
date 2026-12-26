@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 
 try:
@@ -6,6 +8,19 @@ except ImportError:
     xr = None
 
 from .xr_math import _xr_quat_to_mat4
+
+
+def _raw_offset(origin: tuple[float, float, float], pitch_deg: float) -> np.ndarray:
+    matrix = np.eye(4)
+    cosine, sine = math.cos(math.radians(pitch_deg)), math.sin(math.radians(pitch_deg))
+    matrix[1:3, 1:3] = ((cosine, -sine), (sine, cosine))
+    matrix[:3, 3] = origin
+    return matrix
+
+
+# huawei_controller_right.json openxr_grip / openxr_aim, mirrored in x.
+_HUAWEI_LEFT_RAW_TO_GRIP = _raw_offset((0.007, -0.00182941, 0.1019482), 20.6)
+_HUAWEI_LEFT_RAW_TO_AIM = _raw_offset((0.007, -0.03894766, 0.00949694), -39.4)
 
 
 class CoreControllerPoseMixin:
@@ -40,6 +55,33 @@ class CoreControllerPoseMixin:
                     setattr(self, mat_attr, None)
             except Exception:
                 setattr(self, mat_attr, None)
+
+    def _steamvr_runtime_active(self) -> bool:
+        return "steamvr" in str(getattr(self, "_openxr_runtime_name", "") or "").casefold()
+
+    def _restore_huawei_left_poses(self) -> None:
+        """Rebuild the left grip and aim poses the huaweiVR SteamVR driver omits.
+
+        Its left controller defines no openxr_grip/openxr_aim, so SteamVR returns
+        the raw pose for both. A fixed driver reports them apart, which skips this.
+        """
+        grip, aim = self._grip_mat_l, self._aim_mat_l
+        if (
+            grip is None or aim is None or not self._steamvr_runtime_active()
+            or "huawei" not in str(getattr(self, "_runtime_system_name", "") or "").casefold()
+            # Both equal to raw: same position and orientation.
+            or not np.allclose(grip, aim, atol=2e-3)
+        ):
+            return
+        self._grip_mat_l = grip @ _HUAWEI_LEFT_RAW_TO_GRIP
+        self._aim_mat_l = grip @ _HUAWEI_LEFT_RAW_TO_AIM
+        if not getattr(self, "_huawei_left_pose_logged", False):
+            self._huawei_left_pose_logged = True
+            print(
+                "[OpenXRViewer] SteamVR huaweiVR left controller has no OpenXR grip/aim pose; "
+                "restored both from the right controller's definition",
+                flush=True,
+            )
 
     def _update_grip_poses(self, display_time):
         """Locate controller grip spaces and cache 4x4 world-space matrices.

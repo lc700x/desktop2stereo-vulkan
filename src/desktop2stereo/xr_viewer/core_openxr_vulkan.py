@@ -15,6 +15,7 @@ import time
 import traceback
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -313,6 +314,32 @@ def _env_number(name: str, default: float, *, minimum: float) -> float:
     if not math.isfinite(value):
         value = float(default)
     return max(float(minimum), value)
+
+
+@lru_cache(maxsize=1)
+def _srgb_premultiply_table() -> np.ndarray:
+    """sRGB colour times alpha in linear light, indexed by ``[alpha, colour]``."""
+    value = np.arange(256) / 255.0
+    linear = np.where(value <= 0.04045, value / 12.92, ((value + 0.055) / 1.055) ** 2.4)
+    product = linear * value[:, None]
+    encoded = np.where(
+        product <= 0.0031308,
+        product * 12.92,
+        1.055 * product ** (1.0 / 2.4) - 0.055,
+    )
+    return np.rint(encoded * 255.0).astype(np.uint8)
+
+
+def _premultiply_overlay(rgba: np.ndarray) -> np.ndarray:
+    """Premultiply here: runtimes can ignore or skip UNPREMULTIPLIED_ALPHA and show hidden white."""
+    alpha = rgba[..., 3]
+    visible = alpha != 0
+    result = rgba * visible[..., None]
+    pixels = result.reshape(-1, 4)
+    translucent = np.flatnonzero(visible & (alpha != 255))
+    values = pixels[translucent]
+    pixels[translucent, :3] = _srgb_premultiply_table()[values[:, 3:], values[:, :3]]
+    return result
 
 
 def _sbs_capture_options() -> dict[str, Any] | None:
@@ -2487,6 +2514,8 @@ class OpenXrVulkanPresenter(
                 )
                 self._apply_runtime_headset_identity(system_properties)
                 graphics = getattr(system_properties, "graphics_properties", None)
+                self._openxr_layer_limit = int(getattr(graphics, "max_layer_count", 0) or 0) or None
+                graphics = getattr(system_properties, "graphics_properties", None)
                 width = int(getattr(graphics, "max_swapchain_image_width", 0) or 0)
                 height = int(getattr(graphics, "max_swapchain_image_height", 0) or 0)
                 if min(width, height) >= 16:
@@ -2866,6 +2895,7 @@ class OpenXrVulkanPresenter(
             ):
                 self._update_aim_poses(frame_state.predicted_display_time)
                 self._update_grip_poses(frame_state.predicted_display_time)
+                self._restore_huawei_left_poses()
                 self._smooth_controller_poses()
             self._grip_l_now = bool(
                 self._controller_input(0).get("grip", 0.0) > 0.5
@@ -3244,6 +3274,15 @@ class OpenXrVulkanPresenter(
                 with getattr(self.vulkan, "_lock", nullcontext()):
                     self.xr.end_frame(self.session, recovery_info)
             except Exception as exc:
+                if type(exc).__name__ == "CallOrderInvalidError":
+                    # SteamVR closes the frame it rejects: skip it, and cap the next one.
+                    self._openxr_layer_limit = len(layer_pointers) - 1
+                    print(
+                        f"[OpenXRViewer] OpenXR rejected {len(layer_pointers)} layers and closed the frame; "
+                        f"capping at {self._openxr_layer_limit} layers",
+                        flush=True,
+                    )
+                    return
                 if type(exc).__name__ != "LayerLimitExceededError":
                     raise
                 last_exc = exc
@@ -12088,7 +12127,7 @@ class OpenXrVulkanPresenter(
         format_value = self._tool_quad_format()
         created = 0
         for key in keys:
-            if key in self._overlay_quad_entries:
+            if key in self._overlay_quad_entries or self._tool_quad_entry_key(key) != key:
                 continue
             swapchain_size = self._tool_quad_precreate_size(key, pool_size)
             swapchain = None
@@ -12143,7 +12182,9 @@ class OpenXrVulkanPresenter(
                     f"{type(exc).__name__}: {exc}",
                     flush=True,
                 )
-                self._tool_quads_dead = True
+                # At SteamVR's limit the rest are recycled on demand instead.
+                if not (type(exc).__name__ == "LimitReachedError" and self._steamvr_runtime_active()):
+                    self._tool_quads_dead = True
                 break
         print(
             "[OpenXRViewer] pooled tool-quad swapchains: "
@@ -19774,8 +19815,7 @@ class OpenXrVulkanPresenter(
             else _select_swapchain_format(vk, formats, "srgb")
         )
         for eye_index in (0, 1):
-            handle = self.xr.create_swapchain(
-                self.session,
+            handle = self._create_swapchain_recycling_overlays(
                 self.xr.SwapchainCreateInfo(
                     # SAMPLED_BIT required for compositor-sampled quad layers
                     # (VDXR/AMD rejects the swapchain without it).
@@ -19836,8 +19876,7 @@ class OpenXrVulkanPresenter(
         formats = list(self.xr.enumerate_swapchain_formats(self.session))
         glow_format = _select_swapchain_format(vk, formats, "srgb")
         for _eye_index in (0, 1):
-            handle = self.xr.create_swapchain(
-                self.session,
+            handle = self._create_swapchain_recycling_overlays(
                 self.xr.SwapchainCreateInfo(
                     usage_flags=(
                         self.xr.SwapchainUsageFlags.COLOR_ATTACHMENT_BIT
@@ -20588,7 +20627,6 @@ class OpenXrVulkanPresenter(
                 (screen_width, screen_height),
                 eye_index=eye_index, sub_image_rect=rect,
                 next_ptr=next_ptr,
-                premultiplied=self._screen_quad_edge_alpha,
             )
             if cylinder_layer is not None:
                 layers.append(cylinder_layer)
@@ -21716,8 +21754,6 @@ class OpenXrVulkanPresenter(
                             radius=int(depth_request.radius),
                         )
                 else:
-                    from .overlay_textures import build_short_osd_rgba
-
                     depth_rgba = build_short_osd_rgba(
                         [
                             self._depth_osd_message
@@ -22209,6 +22245,7 @@ class OpenXrVulkanPresenter(
             return []
         layers = []
         accepted_specs = []
+        regular = []
         foreground = []
         foreground_order = {
             key: 1 for key in _HANDLE_QUAD_KEYS if key != _NAVIGATION_QUAD_KEY
@@ -22221,10 +22258,23 @@ class OpenXrVulkanPresenter(
         foreground_order[_NAVIGATION_QUAD_KEY] = 2
         foreground_order["settings_menu"] = 3
         foreground_order.update((key, 4) for key in _WINDOW_CURSOR_QUAD_KEYS)
+        self._tool_quad_frame_keys = frozenset(self._tool_quad_entry_key(spec[0]) for spec in specs)
+        skipped = self.__dict__.setdefault("_tool_quad_limit_skipped", {})
         for spec in specs:
+            # Retry a refused overlay only once the set of overlays changes.
+            if skipped.get(spec[0]) == self._tool_quad_frame_keys:
+                continue
             try:
                 layer = self._upload_tool_quad(*spec)
             except Exception as exc:
+                if type(exc).__name__ == "LimitReachedError" and self._steamvr_runtime_active():
+                    skipped[spec[0]] = self._tool_quad_frame_keys
+                    print(
+                        f"[OpenXRViewer] SteamVR swapchain limit: overlay '{spec[0]}' skipped "
+                        f"({len(self._overlay_quad_entries)} overlay swapchains live)",
+                        flush=True,
+                    )
+                    continue
                 # VDXR reports RuntimeFailureError from
                 # xrEnumerateSwapchainImages after a failed mid-frame
                 # allocation. Optional overlays must not end the XR frame or
@@ -22237,7 +22287,7 @@ class OpenXrVulkanPresenter(
                 )
                 break
             if layer is not None:
-                entry = self._overlay_quad_entries.get(spec[0])
+                entry = self._overlay_quad_entries.get(self._tool_quad_entry_key(spec[0]))
                 source = None
                 content_size = None
                 if entry is not None and entry.get("image_index") is not None:
@@ -22254,8 +22304,11 @@ class OpenXrVulkanPresenter(
                 if rank is not None:
                     foreground.append((rank, submitted, preview_spec))
                 else:
-                    layers.extend(submitted)
-                    accepted_specs.append(preview_spec)
+                    regular.append((submitted, preview_spec))
+        self._fit_info_panels_to_layer_limit(regular, sum(len(item[1]) for item in foreground))
+        for submitted, preview_spec in regular:
+            layers.extend(submitted)
+            accepted_specs.append(preview_spec)
         foreground.sort(key=lambda item: item[0])
         regular_count = len(layers)
         for _, submitted, preview_spec in foreground:
@@ -22268,6 +22321,15 @@ class OpenXrVulkanPresenter(
                 "openxr_quad_upload", time.perf_counter() - specs_ready
             )
         return layers
+
+    def _fit_info_panels_to_layer_limit(self, regular: list[tuple], foreground_count: int) -> None:
+        """Drop whole info panels, largest first, so menus and controllers always fit."""
+        if self._openxr_layer_limit is None:
+            return
+        # Reserve the panorama, scene and controller projections beside the screen.
+        budget = self._openxr_layer_limit - 3 - len(self._last_screen_quad_layers) - foreground_count
+        while regular and sum(len(item[0]) for item in regular) > budget:
+            regular.remove(max(regular, key=lambda item: len(item[0])))
 
     def _cache_head_position(self, views: list[Any]) -> None:
         if len(views) < 2:
@@ -22582,7 +22644,6 @@ class OpenXrVulkanPresenter(
         exterior: bool = False,
         sub_image_rect: tuple[int, int, int, int] | None = None,
         next_ptr: Any | None = None,
-        premultiplied: bool = False,
     ):
         if not self._openxr_cylinder_supported or not self._screen_curved:
             return None
@@ -22655,12 +22716,9 @@ class OpenXrVulkanPresenter(
         cylinder_kwargs: dict[str, Any] = {}
         if next_ptr is not None:
             cylinder_kwargs["next"] = next_ptr
-        layer_flags = self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
-        if not premultiplied:
-            layer_flags |= self.xr.CompositionLayerFlags.UNPREMULTIPLIED_ALPHA_BIT
         return self.xr.CompositionLayerCylinderKHR(
             **cylinder_kwargs,
-            layer_flags=layer_flags,
+            layer_flags=self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT,
             space=self.reference_space,
             eye_visibility=eye_visibility,
             sub_image=self.xr.SwapchainSubImage(
@@ -22726,10 +22784,7 @@ class OpenXrVulkanPresenter(
                 int(value) for value in sub_image_rect
             )
         return self.xr.CompositionLayerQuad(
-            layer_flags=(
-                self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
-                | self.xr.CompositionLayerFlags.UNPREMULTIPLIED_ALPHA_BIT
-            ),
+            layer_flags=self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT,
             space=self.reference_space,
             eye_visibility=self.xr.EyeVisibility.BOTH,
             sub_image=self.xr.SwapchainSubImage(
@@ -22974,7 +23029,8 @@ class OpenXrVulkanPresenter(
                 flush=True,
             )
             return None
-        entry = self._overlay_quad_entries.get(key)
+        entry_key = self._tool_quad_entry_key(key)
+        entry = self._overlay_quad_entries.get(entry_key)
         if entry is None or (
             not entry.get("pooled", False)
             and (
@@ -22987,11 +23043,11 @@ class OpenXrVulkanPresenter(
             and (width > entry["size"][0] or height > entry["size"][1])
         ):
             if entry is not None:
+                self._overlay_quad_entries.pop(entry_key, None)
                 self._destroy_tool_quad_entry(entry)
             swapchain = None
             try:
-                swapchain = self.xr.create_swapchain(
-                    self.session,
+                swapchain = self._create_swapchain_recycling_overlays(
                     self.xr.SwapchainCreateInfo(
                         usage_flags=(
                             self.xr.SwapchainUsageFlags.COLOR_ATTACHMENT_BIT
@@ -23030,7 +23086,7 @@ class OpenXrVulkanPresenter(
                 "pooled": False,
                 "content_size": None,
             }
-            self._overlay_quad_entries[key] = entry
+            self._overlay_quad_entries[entry_key] = entry
         render_width, render_height = entry["size"]
         if entry.get("content") is not request or entry.get("image_index") is None:
             try:
@@ -23085,12 +23141,41 @@ class OpenXrVulkanPresenter(
             self.vulkan.unregister_external_image(resource)
         self.xr.destroy_swapchain(entry["swapchain"])
 
+    def _tool_quad_entry_key(self, key: str) -> str:
+        """SteamVR: both hands' beams and cursors show one image, so share a swapchain."""
+        if self._steamvr_runtime_active():
+            for prefix in ("laser_beam_", "laser_cursor_"):
+                if key.startswith(prefix):
+                    return prefix + "0"
+        return key
+
+    def _create_swapchain_recycling_overlays(self, create_info):
+        """Create an overlay swapchain, recycling unused ones at SteamVR's limit."""
+        while True:
+            try:
+                return self.xr.create_swapchain(self.session, create_info)
+            except Exception as exc:
+                if type(exc).__name__ != "LimitReachedError" or not self._steamvr_runtime_active():
+                    raise
+                in_use = getattr(self, "_tool_quad_frame_keys", frozenset())
+                victim = next((name for name in self._overlay_quad_entries if name not in in_use), None)
+                if victim is None:
+                    raise
+                print(
+                    f"[OpenXRViewer] SteamVR swapchain limit: recycling overlay '{victim}' "
+                    f"({len(self._overlay_quad_entries)} overlay swapchains live)",
+                    flush=True,
+                )
+                self.vulkan.wait_idle()
+                self._destroy_tool_quad_entry(self._overlay_quad_entries.pop(victim))
+
     def _upload_tool_quad(self, key, rgba, position, size, rotation):
         if isinstance(rgba, VulkanMsdfQuadRequest):
             return self._upload_msdf_tool_quad(key, rgba, position, size, rotation)
         height, width = int(rgba.shape[0]), int(rgba.shape[1])
         format_value = self._tool_quad_format()
-        entry = self._overlay_quad_entries.get(key)
+        entry_key = self._tool_quad_entry_key(key)
+        entry = self._overlay_quad_entries.get(entry_key)
         if entry is None or (
             not entry.get("pooled", False)
             and (
@@ -23103,11 +23188,11 @@ class OpenXrVulkanPresenter(
             and (width > entry["size"][0] or height > entry["size"][1])
         ):
             if entry is not None:
+                self._overlay_quad_entries.pop(entry_key, None)
                 self._destroy_tool_quad_entry(entry)
             swapchain = None
             try:
-                swapchain = self.xr.create_swapchain(
-                    self.session,
+                swapchain = self._create_swapchain_recycling_overlays(
                     self.xr.SwapchainCreateInfo(
                         usage_flags=(
                             self.xr.SwapchainUsageFlags.COLOR_ATTACHMENT_BIT
@@ -23142,7 +23227,7 @@ class OpenXrVulkanPresenter(
                 "pooled": False,
                 "content_size": None,
             }
-            self._overlay_quad_entries[key] = entry
+            self._overlay_quad_entries[entry_key] = entry
         render_width, render_height = entry["size"]
         if width > render_width or height > render_height:
             raise ValueError(
@@ -23158,7 +23243,7 @@ class OpenXrVulkanPresenter(
             )
             entry["staging_size"] = (width, height)
         if entry.get("content") is not rgba or entry.get("image_index") is None:
-            entry["staging"].upload(rgba)
+            entry["staging"].upload(_premultiply_overlay(rgba))
             with _acquired_swapchain_image(
                 self.xr,
                 _EyeSwapchain(

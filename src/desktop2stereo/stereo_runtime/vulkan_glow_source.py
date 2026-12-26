@@ -66,6 +66,7 @@ class _GlowSlot:
     generation: int = 0
     lease_count: int = 0
     crop_detection_requested: bool = False
+    carries_glow: bool = False
 
 
 class VulkanGlowSourceComputeBackend:
@@ -605,6 +606,7 @@ class VulkanGlowSourceComputeBackend:
         self._generation += 1
         slot.generation = self._generation
         slot.crop_detection_requested = bool(detect_crop)
+        slot.carries_glow = not screen_light_only
         slot.state = "computing"
         if not screen_light_only:
             self._history_key = history_key
@@ -824,6 +826,22 @@ class VulkanGlowSourceComputeBackend:
                 self._submit_release(slot)
             elif slot.state == "releasing" and self._fence_complete(slot.graphics_fence):
                 slot.state = "free"
+
+    def wait_for_glow(self, timeout_s: float = 0.25) -> bool:
+        """Wait until the published slot holds a glow image, not only screen light.
+
+        A still picture produces no second frame, so a first frame published
+        without its glow would leave the room dark until the desktop changes.
+        """
+        deadline = time.perf_counter() + timeout_s
+        while self._current_slot is None or not self._current_slot.carries_glow:
+            if not any(slot.state == "computing" and slot.carries_glow for slot in self.slots):
+                return False
+            if time.perf_counter() >= deadline:
+                return False
+            time.sleep(0.001)
+            self.poll()
+        return True
 
     def acquire(self, frame_id: int) -> dict[str, object]:
         self.poll()

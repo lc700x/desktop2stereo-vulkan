@@ -846,6 +846,9 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
                         )
                         if callable(submitted_callback):
                             submitted_callback()
+            wait_for_glow = getattr(backend, "wait_for_glow", None)
+            if gpu_glow_active and callable(wait_for_glow):
+                wait_for_glow()
             metadata = backend.acquire(frame_id)
             detection_callback = getattr(
                 self.presenter, "_apply_screen_crop_detection", None

@@ -102,6 +102,8 @@ void main() {
             srgbToLinear(result.b)
         );
     }
+    // Overlay layers are submitted premultiplied; multiply after linearization.
+    output_rgb *= result.a;
     imageStore(
         quad_output,
         pixel,

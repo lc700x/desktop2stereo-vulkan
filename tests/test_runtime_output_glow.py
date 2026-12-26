@@ -206,3 +206,62 @@ def test_cuda_adapter_keeps_last_glow_image_after_submit_failure() -> None:
 
     assert metadata["glow_vulkan_image"] is resource
     assert adapter._glow_gpu_submission_disabled is True
+
+
+def test_first_glow_frame_waits_for_its_own_compute_result() -> None:
+    from stereo_runtime.vulkan_glow_source import VulkanGlowSourceComputeBackend
+
+    backend = object.__new__(VulkanGlowSourceComputeBackend)
+    slot = SimpleNamespace(state="computing", carries_glow=True)
+    backend.slots = [slot]
+    backend._current_slot = None
+    polls = []
+
+    def poll() -> None:
+        polls.append(1)
+        if len(polls) == 3:
+            slot.state = "current"
+            backend._current_slot = slot
+
+    backend.poll = poll
+
+    assert backend.wait_for_glow() is True
+    assert len(polls) == 3
+    # Later frames reuse the published image without waiting.
+    assert backend.wait_for_glow() is True
+    assert len(polls) == 3
+
+
+def test_glow_wait_is_bounded_and_skipped_without_a_pending_dispatch() -> None:
+    from stereo_runtime.vulkan_glow_source import VulkanGlowSourceComputeBackend
+
+    backend = object.__new__(VulkanGlowSourceComputeBackend)
+    backend._current_slot = SimpleNamespace(state="current", carries_glow=False)
+    backend.slots = [backend._current_slot]
+    backend.poll = lambda: None
+    assert backend.wait_for_glow() is False
+
+    backend.slots.append(SimpleNamespace(state="computing", carries_glow=True))
+    assert backend.wait_for_glow(timeout_s=0.01) is False
+
+
+def test_adapter_publishes_glow_on_the_first_frame() -> None:
+    class Backend:
+        ready = False
+
+        def poll(self) -> None:
+            return None
+
+        def submit(self, source, **_kwargs) -> bool:
+            return True
+
+        def wait_for_glow(self) -> bool:
+            self.ready = True
+            return True
+
+        def acquire(self, frame_id: int):
+            return {"glow_vulkan_image": SimpleNamespace(width=320, height=180)} if self.ready else {}
+
+    metadata = _adapter_with_backend(Backend())._update_glow_gpu_source("cuda-source", frame_id=1)
+
+    assert "glow_vulkan_image" in metadata

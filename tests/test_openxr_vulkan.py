@@ -6016,15 +6016,32 @@ def test_quad_layer_uses_runtime_output_size_and_openxr_visibility() -> None:
     assert "flip_y=False" in source
 
 
-def test_tool_quad_layer_enables_unpremultiplied_source_alpha() -> None:
+def test_overlay_layers_are_submitted_premultiplied() -> None:
     source = (APP_ROOT /
               "xr_viewer/core_openxr_vulkan.py").read_text(encoding="utf-8")
 
     assert "CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT" in source
-    assert "CompositionLayerFlags.UNPREMULTIPLIED_ALPHA_BIT" in source
+    assert "CompositionLayerFlags.UNPREMULTIPLIED_ALPHA_BIT" not in source
+    shader = (APP_ROOT / "shaders/d2s_msdf_quad.comp").read_text(encoding="utf-8")
+    assert shader.index("srgbToLinear(result.b)") < shader.index("output_rgb *= result.a;")
     assert "format_value if format_value is not None" in source
     assert "CompositionLayerQuad" in source
     assert "EyeVisibility.LEFT" in source
+
+
+def test_overlay_upload_premultiplies_in_linear_light() -> None:
+    """Runtimes that skip the alpha conversion drew the screen handles as a white screen."""
+    from xr_viewer.core_openxr_vulkan import _premultiply_overlay
+
+    source = np.array([[[255, 255, 255, 0], [255, 255, 255, 128], [10, 200, 90, 255]]], dtype=np.uint8)
+    original = source.copy()
+
+    result = _premultiply_overlay(source)
+
+    assert result.dtype == np.uint8
+    # Half alpha is 0.5 linear, which is 188 in sRGB (not 128).
+    assert result.tolist() == [[[0, 0, 0, 0], [188, 188, 188, 128], [10, 200, 90, 255]]]
+    assert np.array_equal(source, original)
 
 
 def test_profile_reference_space_is_shared_with_controller_pose_queries() -> None:
@@ -14389,3 +14406,142 @@ def test_veil_samples_live_screen_image_and_takes_its_semaphore() -> None:
     glow = renderer.split("def submit_stereo_glow(", 1)[1].split("def _prepare_laser_draw(", 1)[0]
     assert 'wait_semaphore=[wait for wait in waits if wait is not None],' in glow
     assert 'item["wait_semaphore"] = None' in glow
+
+
+class _LimitedSwapchainXr:
+    """Fake xr that refuses creations once `limit` swapchains are live."""
+
+    class LimitReachedError(Exception):
+        pass
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.live: set[str] = set()
+
+    def create_swapchain(self, _session, name):
+        if len(self.live) >= self.limit:
+            raise self.LimitReachedError()
+        self.live.add(name)
+        return name
+
+    def destroy_swapchain(self, handle) -> None:
+        self.live.discard(handle)
+
+
+def _limited_presenter(runtime: str, limit: int, keys: tuple[str, ...]):
+    presenter = OpenXrVulkanPresenter()
+    presenter._openxr_runtime_name = runtime
+    presenter.xr = _LimitedSwapchainXr(limit)
+    presenter.session = object()
+    presenter.vulkan = SimpleNamespace(wait_idle=lambda: None, unregister_external_image=lambda _resource: None)
+    for key in keys:
+        presenter.xr.live.add(key)
+        presenter._overlay_quad_entries[key] = {"swapchain": key, "resources": []}
+    return presenter
+
+
+def test_steamvr_swapchain_limit_recycles_only_overlays_not_in_use() -> None:
+    presenter = _limited_presenter("SteamVR/OpenXR", 2, ("settings_menu_handles", "screen_osd"))
+    presenter._tool_quad_frame_keys = frozenset({"settings_menu_handles", "settings_menu"})
+
+    assert presenter._create_swapchain_recycling_overlays("settings_menu") == "settings_menu"
+    assert set(presenter._overlay_quad_entries) == {"settings_menu_handles"}
+
+    presenter._tool_quad_frame_keys = frozenset({"settings_menu_handles"})
+    presenter.xr.limit = 0
+    with pytest.raises(_LimitedSwapchainXr.LimitReachedError):
+        presenter._create_swapchain_recycling_overlays("keyboard")
+
+
+def test_swapchain_limit_is_not_recycled_outside_steamvr() -> None:
+    presenter = _limited_presenter("VirtualDesktopXR", 1, ("screen_osd",))
+
+    with pytest.raises(_LimitedSwapchainXr.LimitReachedError):
+        presenter._create_swapchain_recycling_overlays("settings_menu")
+    assert set(presenter._overlay_quad_entries) == {"screen_osd"}
+
+
+def test_steamvr_shares_one_swapchain_between_hand_beams_and_cursors() -> None:
+    presenter = OpenXrVulkanPresenter()
+    keys = ("laser_beam_1", "laser_cursor_1", "settings_menu")
+
+    presenter._openxr_runtime_name = "SteamVR/OpenXR"
+    assert [presenter._tool_quad_entry_key(key) for key in keys] == [
+        "laser_beam_0", "laser_cursor_0", "settings_menu"
+    ]
+    presenter._openxr_runtime_name = "VirtualDesktopXR"
+    assert [presenter._tool_quad_entry_key(key) for key in keys] == list(keys)
+
+
+@pytest.mark.parametrize(
+    ("runtime", "system", "left_is_raw", "restored"),
+    (
+        ("SteamVR/OpenXR", "SteamVR/OpenXR : huaweiVR", True, True),
+        ("SteamVR/OpenXR", "SteamVR/OpenXR : huaweiVR", False, False),
+        ("SteamVR/OpenXR", "SteamVR/OpenXR : oculus", True, False),
+        ("VirtualDesktopXR", "huaweiVR", True, False),
+    ),
+)
+def test_huawei_steamvr_left_controller_poses_are_restored_from_raw(runtime, system, left_is_raw, restored) -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._openxr_runtime_name = runtime
+    presenter._runtime_system_name = system
+    raw = np.eye(4)
+    raw[:3, 3] = (-0.2, 1.0, -0.3)
+    aim = raw.copy()
+    if not left_is_raw:
+        aim[2, 3] -= 0.09
+    presenter._grip_mat_l, presenter._aim_mat_l = raw.copy(), aim.copy()
+
+    presenter._restore_huawei_left_poses()
+
+    if not restored:
+        assert presenter._grip_mat_l == pytest.approx(raw)
+        assert presenter._aim_mat_l == pytest.approx(aim)
+        return
+    relative = presenter._grip_mat_l[:3, :3].T @ presenter._aim_mat_l[:3, :3]
+    assert math.degrees(math.atan2(relative[2, 1], relative[2, 2])) == pytest.approx(-60.0)
+    assert presenter._grip_mat_l[:3, 3] == pytest.approx((-0.193, 0.99817059, -0.1980518))
+    assert presenter._aim_mat_l[:3, 3] == pytest.approx((-0.193, 0.96105234, -0.29050306))
+
+
+def test_overlay_builder_does_not_shadow_module_texture_builders() -> None:
+    # A function-local import made the Aperture panel raise UnboundLocalError.
+    local_names = OpenXrVulkanPresenter._render_tool_quad_layers.__code__.co_varnames
+    assert "build_short_osd_rgba" not in local_names
+
+
+def test_layer_limit_drops_the_largest_info_panel_before_any_ui() -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._last_screen_quad_layers = ["left", "right"]
+    panels = [(["osd"], "osd"), (["fps"] * 5, "fps"), (["help"], "help")]
+
+    presenter._fit_info_panels_to_layer_limit(panels, 6)
+    assert len(panels) == 3
+
+    presenter._openxr_layer_limit = 16
+    presenter._fit_info_panels_to_layer_limit(panels, 6)
+    assert [spec for _layers, spec in panels] == ["osd", "help"]
+
+
+def test_layer_limit_survives_a_runtime_that_closes_the_rejected_frame() -> None:
+    class LayerLimitExceededError(RuntimeError):
+        pass
+
+    class CallOrderInvalidError(RuntimeError):
+        pass
+
+    errors = [LayerLimitExceededError(), CallOrderInvalidError()]
+
+    def end_frame(_session, _info):
+        if errors:
+            raise errors.pop(0)
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.xr = SimpleNamespace(FrameEndInfo=lambda **kwargs: kwargs, end_frame=end_frame)
+    presenter.vulkan = SimpleNamespace()
+    layers = [object() for _ in range(17)]
+
+    presenter._end_openxr_frame(1, layers, fallback_layer_pointers=layers[:1])
+
+    assert presenter._openxr_layer_limit == 16
