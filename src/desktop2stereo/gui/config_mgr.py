@@ -84,7 +84,10 @@ class GUIConfigMixin:
             self._missing_stereo_output_identity = (
                 bool(stereo_identity) and resolved_stereo_index is None
             )
-            cfg["Stereo Output"] = resolved_stereo_index
+            # A disconnected output keeps its saved index, so it is selected
+            # again once the display returns.
+            if not self._missing_stereo_output_identity:
+                cfg["Stereo Output"] = resolved_stereo_index
         self._config = cfg.copy()
         self._config.pop("Debug Mode", None)
         self._config.pop("MLX", None)
@@ -111,22 +114,6 @@ class GUIConfigMixin:
                 self._missing_monitor_identity = False
         self.monitor_dd.value = label or ""
         
-        # Also apply fallback for stereo output if missing
-        stereo_label = None
-        stereo_idx = self._config.get("Stereo Output")
-        if stereo_idx is not None:
-            stereo_label = next((lbl for lbl, i in self.monitor_label_to_index.items() if i == stereo_idx), None)
-        if stereo_label is None and self.monitor_label_to_index:
-            # Use same fallback as main monitor
-            stereo_label = label
-            if stereo_label:
-                stereo_fallback_idx = self.monitor_label_to_index.get(stereo_label)
-                if stereo_fallback_idx is not None:
-                    self._config["Stereo Output"] = stereo_fallback_idx
-                    self._config["Stereo Output Identity"] = self._display_identity_for_capture_index(stereo_fallback_idx)
-                    # Clear missing flag since we have a valid fallback
-                    self._missing_stereo_output_identity = False
-        self.stereo_monitor_dd.value = stereo_label or ""
         self.selected_window_name = cfg.get("Window Title", "")
         self.selected_window_handle = None
         self.selected_window_rect = None
@@ -385,6 +372,15 @@ class GUIConfigMixin:
         self.capture_mode_dd.value = capture_mode_label
         self._sync_capture_mode_visibility()
         self._apply_stereo_output(cfg)
+        # With nothing saved, keep the default the menu picked. A saved output
+        # that is unavailable is never replaced by another display.
+        if cfg.get("Stereo Output") is None:
+            stereo_idx = self.monitor_label_to_index.get(self.stereo_monitor_dd.value)
+            if stereo_idx is not None:
+                self._config["Stereo Output"] = stereo_idx
+                self._config["Stereo Output Identity"] = (
+                    self._display_identity_for_capture_index(stereo_idx)
+                )
         self.update_tensorrt_visibility_based_on_model(selected_model)
         self.update_migraphx_visibility_based_on_model(selected_model)
         self.update_coreml_visibility_based_on_model(selected_model)
@@ -411,13 +407,16 @@ class GUIConfigMixin:
             monitor_idx = self.monitor_label_to_index.get(self.monitor_dd.value, DEFAULTS["Monitor Index"])
         stereo_val = self.stereo_monitor_dd.value
         window_preview = bool(self.window_preview_cb.value)
-        if not stereo_val:
-            stereo_idx = None
-        else:
-            stereo_idx = self.monitor_label_to_index.get(stereo_val, None)
-
         monitor_identity = self._display_identity_for_capture_index(monitor_idx)
-        stereo_identity = self._display_identity_for_capture_index(stereo_idx)
+        if not stereo_val and getattr(self, "_missing_stereo_output_identity", False):
+            # The chosen output is disconnected: save it unchanged.
+            stereo_idx = self._config.get("Stereo Output")
+            stereo_identity = self._config.get("Stereo Output Identity")
+        else:
+            stereo_idx = (
+                self.monitor_label_to_index.get(stereo_val) if stereo_val else None
+            )
+            stereo_identity = self._display_identity_for_capture_index(stereo_idx)
 
         hole_fill_mode = self._display_to_hole_fill_mode(self.hole_fill_mode_dd.value)
         temporal_strength = self._temporal_strength_for_hole_fill(

@@ -1923,12 +1923,30 @@ class GUIBuilderMixin:
         opts = list(self.monitor_label_to_index)
         input_label = self.monitor_dd.value
         current = self.stereo_monitor_dd.value
-        valid = current in opts
         self.stereo_monitor_dd.options = opts
-        if getattr(self, "_missing_stereo_output_identity", False):
+        config = getattr(self, "_config", None) or {}
+        saved = config.get("Stereo Output")
+        missing = getattr(self, "_missing_stereo_output_identity", False)
+        if current in opts and not missing:
+            self.stereo_monitor_dd.value = current
+        elif saved is not None:
+            # Follow the saved display (it may have been replugged or had its
+            # label changed) and never move the output to a different one.
+            from utils.display_info import resolve_display_capture_index
+
+            resolved = resolve_display_capture_index(
+                saved, config.get("Stereo Output Identity")
+            )
+            label = next(
+                (lbl for lbl, i in self.monitor_label_to_index.items() if i == resolved),
+                "",
+            )
+            self._missing_stereo_output_identity = not label
+            self.stereo_monitor_dd.value = label
+        elif missing:
             self.stereo_monitor_dd.value = ""
         else:
-            self.stereo_monitor_dd.value = current if valid else next(
+            self.stereo_monitor_dd.value = next(
                 (label for label in opts if label != input_label),
                 opts[0] if opts else "",
             )

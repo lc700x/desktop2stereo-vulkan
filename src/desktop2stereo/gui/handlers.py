@@ -2690,6 +2690,11 @@ class GUIHandlerMixin:
     def _auto_select_stereo_monitor(self):
         import platform
 
+        if getattr(self, "_missing_stereo_output_identity", False):
+            # Keep a disconnected output; only the menu may resolve it again.
+            self.update_stereo_monitor_menu()
+            return
+
         same_monitor_local_viewer = (
             platform.system() in {"Windows", "Darwin"}
             and str(getattr(self, "run_mode_key", "")).strip().casefold()

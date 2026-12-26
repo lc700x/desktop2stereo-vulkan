@@ -384,3 +384,58 @@ def test_same_monitor_local_3d_keeps_all_display_modes_available():
     assert gui._config["Display Mode"] == "Leia"
     assert gui.stereo_output_label.visible is True
     assert gui.stereo_monitor_dd.visible is True
+
+
+def _viture_gui(monkeypatch, *, connected):
+    input_display = "1: iMac 1920x1080"
+    output_display = "2: VITURE 1920x1080"
+    gui = FakeMonitorGui(monitor_value=input_display, stereo_value="")
+    gui.monitor_label_to_index = {input_display: 1}
+    if connected:
+        gui.monitor_label_to_index[output_display] = 2
+    gui._config = {
+        "Stereo Output": 2,
+        "Stereo Output Identity": {"stable_id": "viture"},
+    }
+    monkeypatch.setattr(
+        "utils.display_info.resolve_display_capture_index",
+        lambda saved, identity: 2 if connected else None,
+    )
+    return gui, input_display, output_display
+
+
+def test_disconnected_output_is_not_replaced_by_the_input(monkeypatch):
+    from gui.handlers import GUIHandlerMixin
+
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    gui, _input_display, _output_display = _viture_gui(monkeypatch, connected=False)
+    gui._missing_stereo_output_identity = True
+    monitor_mixin = _load_monitor_methods([], primary_index=1)
+    gui.update_stereo_monitor_menu = lambda: monitor_mixin.update_stereo_monitor_menu(gui)
+
+    GUIHandlerMixin._auto_select_stereo_monitor(gui)
+
+    assert gui.stereo_monitor_dd.value == ""
+    assert gui._missing_stereo_output_identity is True
+
+
+def test_output_is_selected_again_when_the_display_returns(monkeypatch):
+    gui, _input_display, output_display = _viture_gui(monkeypatch, connected=True)
+    gui._missing_stereo_output_identity = True
+    monitor_mixin = _load_monitor_methods([], primary_index=1)
+
+    monitor_mixin.update_stereo_monitor_menu(gui)
+
+    assert gui.stereo_monitor_dd.value == output_display
+    assert gui._missing_stereo_output_identity is False
+
+
+def test_unplugging_the_selected_output_does_not_move_it(monkeypatch):
+    gui, _input_display, output_display = _viture_gui(monkeypatch, connected=False)
+    gui.stereo_monitor_dd.value = output_display
+    monitor_mixin = _load_monitor_methods([], primary_index=1)
+
+    monitor_mixin.update_stereo_monitor_menu(gui)
+
+    assert gui.stereo_monitor_dd.value == ""
+    assert gui._missing_stereo_output_identity is True
