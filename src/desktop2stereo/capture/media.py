@@ -3477,6 +3477,10 @@ class MediaCaptureSource:
         return frame
 
     def _grab_macos_native_frame(self, timeout: float = 0.0):
+        if not self.playing or self._browser_mode:
+            # Wait here, outside the control lock: the capture loop calls straight
+            # back, and spinning starves the viewer thread while the menu is open.
+            time.sleep(max(0.0, float(timeout)))
         with self._get_media_control_lock():
             player = getattr(self, "_macos_media_player", None)
             size = (self.width, self.height)

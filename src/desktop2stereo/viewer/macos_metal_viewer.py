@@ -22,6 +22,7 @@ import struct
 import sys
 import time
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 from utils.display_info import resolve_glfw_monitor_index
@@ -34,6 +35,7 @@ from media_ui import (
     MEDIA_BAR_TEXTURE_SIZE,
     MEDIA_BROWSER_TEXTURE_SIZE,
     MEDIA_POINTER_IDLE_SECONDS,
+    BackgroundPanelPaint,
     MediaHoverAnimation,
     build_media_bar_rgba,
     build_media_browser_rgba,
@@ -404,6 +406,9 @@ class MetalLocalViewer:
         self._media_browser_rects: tuple[tuple[int, int, int, int], ...] = ()
         self._media_bar_hover: str | None = None
         self._media_hover_animation = MediaHoverAnimation()
+        self._media_browser_paint = BackgroundPanelPaint()
+        # Key of the browser pixels in the overlay texture; None while it holds the bar.
+        self._media_browser_shown_key: tuple | None = None
         self._media_hover_hit: str | None = None
         self._media_hover_progress = 0.0
         self._media_bar_rects: tuple[tuple[int, int, int, int], ...] = ()
@@ -852,7 +857,10 @@ class MetalLocalViewer:
             )
         lang = "CN" if str(getattr(self.config, "locale", "EN")).upper() == "CN" else "EN"
         bar_base_key = None
-        if self._media_browser_visible():
+        browser = self._media_browser_visible()
+        if browser:
+            # No fade here: every fade step is another full repaint of the panel.
+            browser_hover = media_hover_visual_key(self._media_browser_hover)
             key = (
                 "browser",
                 state.get("browser_revision"),
@@ -860,23 +868,29 @@ class MetalLocalViewer:
                 state.get("browser_selection"),
                 state.get("browser_error"),
                 self._media_browser_scroll,
-                self._media_hover_hit,
-                round(self._media_hover_progress * 8) / 8,
+                browser_hover,
                 lang,
                 round(self._media_browser_font_scale(eye_rects), 3),
             )
-            if key == self._media_overlay_key:
-                return
-            rgba = build_media_browser_rgba(
-                state,
+            paint = partial(
+                build_media_browser_rgba,
+                dict(state),
                 width=MEDIA_BROWSER_TEXTURE_SIZE[0],
                 height=MEDIA_BROWSER_TEXTURE_SIZE[1],
-                hover=self._media_hover_hit,
-                hover_progress=self._media_hover_progress,
+                hover=browser_hover,
                 scroll_offset=self._media_browser_scroll,
                 lang=lang,
                 font_scale=self._media_browser_font_scale(eye_rects),
             )
+            shown = self._media_browser_shown_key
+            if shown is None:
+                # Opening the browser: there is no earlier panel to keep showing.
+                rgba = paint()
+            else:
+                painted = self._media_browser_paint.poll(key, shown, paint)
+                if painted is None:
+                    return
+                key, rgba = painted
         else:
             bar_base_key = (
                 self._media_bar_expanded(),
@@ -926,6 +940,7 @@ class MetalLocalViewer:
             region, 0, rgba.tobytes(), width * 4
         )
         self._media_overlay_key = key
+        self._media_browser_shown_key = key if browser else None
         self._media_overlay_base_key = bar_base_key
         if bar_base_key is not None:
             self._media_bar_hover_upload_at = now

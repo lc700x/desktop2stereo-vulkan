@@ -640,3 +640,55 @@ def test_metal_idle_redraw_deadline_does_not_drift_with_present_time(monkeypatch
     assert macos_metal_viewer._next_cached_deadline(10.0, 0.016) == pytest.approx(10.016)
     # A deadline left over from a long gap restarts from now instead of bursting.
     assert macos_metal_viewer._next_cached_deadline(9.0, 0.016) == pytest.approx(10.020)
+
+
+def test_metal_browser_hover_repaints_off_the_presentation_thread(monkeypatch) -> None:
+    from media_ui import BackgroundPanelPaint
+    from viewer import macos_metal_viewer as metal_viewer
+
+    painted_on = []
+    release = threading.Event()
+
+    def paint(_state, **options):
+        painted_on.append((threading.current_thread(), options["hover"]))
+        if options["hover"]:
+            release.wait(5.0)
+        return SimpleNamespace(shape=(4, 4, 4), tobytes=lambda: bytes(64))
+
+    uploads = []
+    texture = SimpleNamespace(
+        replaceRegion_mipmapLevel_withBytes_bytesPerRow_=lambda *args: uploads.append(args)
+    )
+    viewer = object.__new__(metal_viewer.MetalLocalViewer)
+    viewer.config = SimpleNamespace(locale="EN", media_state_path="", media_session_id="")
+    viewer._media_state = {"mode": "Browser", "ready": True, "browser_visible": True}
+    viewer._media_overlay_texture = None
+    viewer._media_overlay_size = (0, 0)
+    viewer._media_overlay_key = None
+    viewer._media_browser_shown_key = None
+    viewer._media_browser_paint = BackgroundPanelPaint()
+    viewer._media_browser_hover = None
+    viewer._media_browser_scroll = 0
+    viewer._source_pixel_format = 1
+    viewer._make_texture = lambda *_args: texture
+    viewer._media_browser_font_scale = lambda _rects: 1.0
+    monkeypatch.setattr(metal_viewer, "Metal", SimpleNamespace(MTLRegionMake2D=lambda *_args: object()))
+    monkeypatch.setattr(metal_viewer, "build_media_browser_rgba", paint)
+
+    viewer._refresh_media_overlay()
+    assert len(uploads) == 1  # opening paints at once
+
+    viewer._media_browser_hover = "mount:/"
+    viewer._refresh_media_overlay()
+    viewer._refresh_media_overlay()
+    # The worker is still busy: the viewer kept going with the previous panel.
+    assert len(uploads) == 1
+    release.set()
+    deadline = time.monotonic() + 5.0
+    while len(uploads) == 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+        viewer._refresh_media_overlay()
+
+    assert len(uploads) == 2
+    assert [hover for _, hover in painted_on] == [None, "mount:/"]
+    assert painted_on[1][0] is not threading.current_thread()

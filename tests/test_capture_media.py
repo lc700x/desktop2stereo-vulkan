@@ -3485,3 +3485,20 @@ def test_media_player_raises_the_windows_timer_resolution(monkeypatch):
     media._raise_windows_timer_resolution()
 
     assert periods == [1]
+
+
+def test_macos_native_grab_waits_instead_of_spinning_while_the_menu_is_open(monkeypatch):
+    from capture import media
+
+    slept = []
+    source = object.__new__(media.MediaCaptureSource)
+    source._macos_media_player = SimpleNamespace()
+    source._media_control_lock = threading.RLock()
+    source._ready = True
+    source._browser_mode = True
+    source.playing = False
+    source.width, source.height = 1920, 1080
+    monkeypatch.setattr(media.time, "sleep", slept.append)
+
+    assert source._grab_macos_native_frame(timeout=0.004) == (None, (1920, 1080))
+    assert slept == [0.004]
