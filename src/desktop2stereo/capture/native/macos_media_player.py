@@ -34,7 +34,13 @@ def _ffmpeg_binary() -> str | None:
     for candidate in candidates:
         if candidate.is_file():
             return str(candidate)
-    return shutil.which(executable)
+    found = shutil.which(executable)
+    if found:
+        return found
+    from ..media import _unpack_bundled_ffmpeg
+
+    unpacked = _unpack_bundled_ffmpeg(runtime_root)
+    return str(unpacked) if unpacked else None
 
 
 def _prepare_media_asset(path: str | os.PathLike[str]) -> tuple[str, str | None]:

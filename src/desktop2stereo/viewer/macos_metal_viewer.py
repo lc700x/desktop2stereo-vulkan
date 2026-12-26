@@ -2831,6 +2831,13 @@ def _has_cached_frame(target: MetalLocalViewer | None) -> bool:
     )
 
 
+def _next_cached_deadline(previous: float, interval: float) -> float:
+    """Step the idle-redraw deadline by one interval, restarting if it is stale."""
+    now = time.perf_counter()
+    deadline = previous + interval
+    return deadline if deadline > now else now + interval
+
+
 def run_metal_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Any) -> None:
     """Metal variant of run_vulkan_local_viewer (macOS Local Viewer)."""
     viewer: MetalLocalViewer | None = None
@@ -2898,7 +2905,9 @@ def run_metal_local_viewer(*, runtime_q: Any, shutdown_event: Any, config: Any) 
                         if presented is not False and config.on_breakdown_inc is not None:
                             config.on_breakdown_inc("local_presented_frame", 1)
                             config.on_breakdown_inc("local_reused_presented", 1)
-                        next_cached_present_at = time.perf_counter() + _cached_present_interval()
+                        next_cached_present_at = _next_cached_deadline(
+                            next_cached_present_at, _cached_present_interval()
+                        )
                     else:
                         viewer.poll_events()
                 continue

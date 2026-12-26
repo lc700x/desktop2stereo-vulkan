@@ -16,6 +16,9 @@
 
 #import <dispatch/dispatch.h>
 
+// Decoded frames held for presentation-order sorting and the next due time.
+#define D2S_FRAME_QUEUE_CAPACITY 32
+
 @interface D2SMediaOutputDelegate : NSObject <AVPlayerItemOutputPullDelegate>
 @end
 
@@ -41,8 +44,25 @@ struct D2SMediaPlayer {
     CMSampleBufferRef pending_sample;
     VTDecompressionSessionRef decompression_session;
     CMVideoFormatDescriptionRef format_description;
-    CVPixelBufferRef decoded_frame;
-    CMTime decoded_pts;
+    // Sorted by presentation time; VideoToolbox returns decode order.
+    CVPixelBufferRef queued_frames[D2S_FRAME_QUEUE_CAPACITY];
+    double queued_pts[D2S_FRAME_QUEUE_CAPACITY];
+    int queued_count;
+    // Decode time of the newest submitted sample: no later sample can present
+    // before it, so queued frames up to here are in final order.
+    double decode_horizon;
+    // The reader starts at the preceding keyframe; earlier frames are not shown.
+    double frame_floor;
+    // Decoding runs here so that it overlaps scaling and inference. The flags
+    // below and the queue are guarded by decoder_lock; the reader and the
+    // decompression session belong to this queue while decode_busy is set.
+    dispatch_queue_t decode_queue;
+    double decode_target;
+    BOOL decode_busy;
+    BOOL decode_cancel;
+    BOOL decode_failed;
+    VTPixelTransferSessionRef transfer_session;
+    CVPixelBufferPoolRef scaled_pool;
     os_unfair_lock decoder_lock;
     BOOL reader_eof;
     BOOL hdr;
@@ -55,6 +75,7 @@ struct D2SMediaPlayer {
     BOOL has_last_frame_pts;
     double last_frame_pts;
     double seek_target;
+    double seek_started_at;
     char error[512];
 };
 
@@ -90,6 +111,12 @@ static void d2s_media_disable_video_track(D2SMediaPlayer *context) {
 }
 
 static void d2s_media_reset_reader(D2SMediaPlayer *context) {
+    if (context->decode_queue != nil) {
+        os_unfair_lock_lock(&context->decoder_lock);
+        context->decode_cancel = YES;
+        os_unfair_lock_unlock(&context->decoder_lock);
+        dispatch_sync(context->decode_queue, ^{});
+    }
     if (context == NULL) return;
     if (context->pending_sample != NULL) {
         CFRelease(context->pending_sample);
@@ -109,11 +136,13 @@ static void d2s_media_reset_reader(D2SMediaPlayer *context) {
         context->format_description = NULL;
     }
     os_unfair_lock_lock(&context->decoder_lock);
-    if (context->decoded_frame != NULL) {
-        CVPixelBufferRelease(context->decoded_frame);
-        context->decoded_frame = NULL;
+    context->decode_failed = NO;
+    context->decode_cancel = NO;
+    for (int index = 0; index < context->queued_count; ++index) {
+        CVPixelBufferRelease(context->queued_frames[index]);
     }
-    context->decoded_pts = kCMTimeInvalid;
+    context->queued_count = 0;
+    context->decode_horizon = -INFINITY;
     os_unfair_lock_unlock(&context->decoder_lock);
     context->reader_eof = NO;
 }
@@ -131,14 +160,28 @@ static void d2s_media_decode_output(
     (void)presentation_duration;
     D2SMediaPlayer *context = (D2SMediaPlayer *)refcon;
     if (context == NULL || status != noErr || image_buffer == NULL) return;
+    if (!CMTIME_IS_NUMERIC(presentation_time_stamp)) return;
+    const double pts = CMTimeGetSeconds(presentation_time_stamp);
     CVPixelBufferRef pixel_buffer = (CVPixelBufferRef)image_buffer;
     CVPixelBufferRetain(pixel_buffer);
     os_unfair_lock_lock(&context->decoder_lock);
-    if (context->decoded_frame != NULL) {
-        CVPixelBufferRelease(context->decoded_frame);
+    if (context->queued_count == D2S_FRAME_QUEUE_CAPACITY) {
+        CVPixelBufferRelease(context->queued_frames[0]);
+        --context->queued_count;
+        for (int index = 0; index < context->queued_count; ++index) {
+            context->queued_frames[index] = context->queued_frames[index + 1];
+            context->queued_pts[index] = context->queued_pts[index + 1];
+        }
     }
-    context->decoded_frame = pixel_buffer;
-    context->decoded_pts = presentation_time_stamp;
+    int slot = context->queued_count;
+    while (slot > 0 && context->queued_pts[slot - 1] > pts) {
+        context->queued_frames[slot] = context->queued_frames[slot - 1];
+        context->queued_pts[slot] = context->queued_pts[slot - 1];
+        --slot;
+    }
+    context->queued_frames[slot] = pixel_buffer;
+    context->queued_pts[slot] = pts;
+    ++context->queued_count;
     os_unfair_lock_unlock(&context->decoder_lock);
 }
 
@@ -196,11 +239,6 @@ static BOOL d2s_media_decode_sample(D2SMediaPlayer *context, CMSampleBufferRef s
             (id)kCVPixelBufferMetalCompatibilityKey: @YES,
             (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
         } mutableCopy];
-        if (context->output_width > 0 && context->output_height > 0) {
-            // VideoToolbox scales into the requested surface.
-            attributes[(id)kCVPixelBufferWidthKey] = @(context->output_width);
-            attributes[(id)kCVPixelBufferHeightKey] = @(context->output_height);
-        }
         VTDecompressionOutputCallbackRecord callback_record = {
             d2s_media_decode_output,
             context,
@@ -274,6 +312,13 @@ static BOOL d2s_media_decode_sample(D2SMediaPlayer *context, CMSampleBufferRef s
         NULL,
         NULL);
     if (decode_sample != sample) CFRelease(decode_sample);
+    CMTime decode_time = CMSampleBufferGetDecodeTimeStamp(sample);
+    if (!CMTIME_IS_NUMERIC(decode_time)) decode_time = CMSampleBufferGetPresentationTimeStamp(sample);
+    if (decode_status == noErr && CMTIME_IS_NUMERIC(decode_time)) {
+        os_unfair_lock_lock(&context->decoder_lock);
+        context->decode_horizon = fmax(context->decode_horizon, CMTimeGetSeconds(decode_time));
+        os_unfair_lock_unlock(&context->decoder_lock);
+    }
     if (decode_status != noErr) {
         d2s_media_set_error(
             context,
@@ -318,6 +363,7 @@ static BOOL d2s_media_start_reader(D2SMediaPlayer *context, CMTime start_time) {
         }
     }
     [reader addOutput:output];
+    context->frame_floor = CMTIME_IS_NUMERIC(start_time) ? CMTimeGetSeconds(start_time) : 0.0;
     if (![reader startReading]) {
         d2s_media_set_error(
             context,
@@ -341,6 +387,133 @@ static CMSampleBufferRef d2s_media_next_reader_sample(D2SMediaPlayer *context) {
         }
     }
     return sample;
+}
+
+// Runs on decode_queue until the frames up to decode_target are in final order.
+static void d2s_media_decode_ahead(D2SMediaPlayer *context) {
+    for (;;) {
+        @autoreleasepool {
+            os_unfair_lock_lock(&context->decoder_lock);
+            const BOOL done = context->decode_cancel || context->decode_failed ||
+                context->reader_eof || context->decode_horizon >= context->decode_target;
+            if (done) context->decode_busy = NO;
+            os_unfair_lock_unlock(&context->decoder_lock);
+            if (done) return;
+            CMSampleBufferRef sample = d2s_media_next_reader_sample(context);
+            BOOL failed = NO;
+            if (sample == NULL) {
+                failed = context->reader.status == AVAssetReaderStatusFailed;
+            } else {
+                failed = !d2s_media_decode_sample(context, sample);
+                CFRelease(sample);
+            }
+            if (failed) {
+                os_unfair_lock_lock(&context->decoder_lock);
+                context->decode_failed = YES;
+                os_unfair_lock_unlock(&context->decoder_lock);
+            }
+        }
+    }
+}
+
+// Hands out the newest frame that is due, dropping the ones playback has already
+// passed, and keeps the decoder ahead of `now`. Returns 1, 0 (nothing due) or -1.
+static int d2s_media_take_due_frame(D2SMediaPlayer *context, double now,
+                                    CVPixelBufferRef *frame, double *pts) {
+    // While playing, a frame may go out this far ahead to cover processing latency.
+    const double latest = now + (context->player.rate > 0.0f ? 0.05 : 0.001);
+    CVPixelBufferRef due = NULL;
+    double due_pts = 0.0;
+    os_unfair_lock_lock(&context->decoder_lock);
+    while (context->queued_count > 0 && context->queued_pts[0] <= latest &&
+           (context->reader_eof || context->queued_pts[0] <= context->decode_horizon)) {
+        if (context->queued_pts[0] < context->frame_floor - 0.001) {
+            CVPixelBufferRelease(context->queued_frames[0]);
+        } else {
+            if (due != NULL) CVPixelBufferRelease(due);
+            due = context->queued_frames[0];
+            due_pts = context->queued_pts[0];
+        }
+        --context->queued_count;
+        for (int index = 0; index < context->queued_count; ++index) {
+            context->queued_frames[index] = context->queued_frames[index + 1];
+            context->queued_pts[index] = context->queued_pts[index + 1];
+        }
+    }
+    // A paused seek can land between two frames: show the first one after it.
+    if (due == NULL && !context->has_last_frame_pts && context->queued_count > 0 &&
+        context->queued_pts[0] >= context->frame_floor - 0.001 &&
+        (context->reader_eof || context->queued_pts[0] <= context->decode_horizon)) {
+        due = context->queued_frames[0];
+        due_pts = context->queued_pts[0];
+        --context->queued_count;
+        for (int index = 0; index < context->queued_count; ++index) {
+            context->queued_frames[index] = context->queued_frames[index + 1];
+            context->queued_pts[index] = context->queued_pts[index + 1];
+        }
+    }
+    const BOOL failed = context->decode_failed;
+    // Far enough past `latest` to absorb the caller's polling interval, and at
+    // least a few frames on so a paused seek has one to show.
+    context->decode_target = latest + 0.1;
+    const BOOL start = !context->decode_busy && !failed && !context->reader_eof &&
+        context->decode_horizon < context->decode_target;
+    if (start) context->decode_busy = YES;
+    os_unfair_lock_unlock(&context->decoder_lock);
+    if (start) {
+        dispatch_async(context->decode_queue, ^{ d2s_media_decode_ahead(context); });
+    }
+    if (failed) {
+        if (due != NULL) CVPixelBufferRelease(due);
+        return -1;
+    }
+    if (due == NULL) return 0;
+    *frame = due;
+    *pts = due_pts;
+    return 1;
+}
+
+// Replaces `*frame` with a copy at the requested output size, if one was set.
+static BOOL d2s_media_scale_frame(D2SMediaPlayer *context, CVPixelBufferRef *frame) {
+    const size_t width = (size_t)context->output_width;
+    const size_t height = (size_t)context->output_height;
+    if (width == 0 || height == 0 ||
+        (CVPixelBufferGetWidth(*frame) == width && CVPixelBufferGetHeight(*frame) == height)) {
+        return YES;
+    }
+    if (context->transfer_session == NULL &&
+        VTPixelTransferSessionCreate(kCFAllocatorDefault, &context->transfer_session) != noErr) {
+        return NO;
+    }
+    if (context->scaled_pool == NULL) {
+        NSDictionary *attributes = @{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(CVPixelBufferGetPixelFormatType(*frame)),
+            (id)kCVPixelBufferWidthKey: @(width),
+            (id)kCVPixelBufferHeightKey: @(height),
+            (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+            (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        };
+        if (CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL,
+                                    (__bridge CFDictionaryRef)attributes,
+                                    &context->scaled_pool) != kCVReturnSuccess) {
+            return NO;
+        }
+    }
+    CVPixelBufferRef scaled = NULL;
+    if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, context->scaled_pool,
+                                           &scaled) != kCVReturnSuccess) {
+        return NO;
+    }
+    // Matching colour tags keep this a resize; untagged HDR output would be
+    // colour-converted, which is several times slower.
+    CVBufferPropagateAttachments(*frame, scaled);
+    if (VTPixelTransferSessionTransferImage(context->transfer_session, *frame, scaled) != noErr) {
+        CVPixelBufferRelease(scaled);
+        return NO;
+    }
+    CVPixelBufferRelease(*frame);
+    *frame = scaled;
+    return YES;
 }
 
 void *d2s_media_player_create(const char *path, int32_t hdr,
@@ -427,6 +600,10 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
         context->direct_video_output = hdr == 0 && !direct_disabled;
         context->asset = asset;
         context->video_output = video_output;
+        context->decode_queue = dispatch_queue_create(
+            "com.desktop2stereo.media.decode",
+            dispatch_queue_attr_make_with_qos_class(
+                DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
         context->output_delegate = [[D2SMediaOutputDelegate alloc] init];
         context->output_queue = dispatch_queue_create(
             "com.desktop2stereo.avplayer.video-output", DISPATCH_QUEUE_SERIAL);
@@ -568,64 +745,51 @@ int32_t d2s_media_player_copy_frame(void *handle, void **pixel_buffer,
             CMTime current_time = context->player.currentTime;
             if (!CMTIME_IS_NUMERIC(current_time)) return 0;
             double current_seconds = CMTimeGetSeconds(current_time);
-            for (;;) {
-                os_unfair_lock_lock(&context->decoder_lock);
-                CVPixelBufferRef decoded_frame = context->decoded_frame;
-                CMTime decoded_pts = context->decoded_pts;
-                if (decoded_frame != NULL) CVPixelBufferRetain(decoded_frame);
-                os_unfair_lock_unlock(&context->decoder_lock);
-                if (decoded_frame != NULL && CMTIME_IS_NUMERIC(decoded_pts)) {
-                    double decoded_seconds = CMTimeGetSeconds(decoded_pts);
-                    if (decoded_seconds > current_seconds + 0.05) {
-                        CVPixelBufferRelease(decoded_frame);
-                        return 0;
-                    }
-                    os_unfair_lock_lock(&context->decoder_lock);
-                    if (context->decoded_frame == decoded_frame) {
-                        CVPixelBufferRelease(context->decoded_frame);
-                        context->decoded_frame = NULL;
-                    }
-                    os_unfair_lock_unlock(&context->decoder_lock);
-                    if (context->has_last_frame_pts &&
-                        decoded_seconds <= context->last_frame_pts + 1.0e-6) {
-                        CVPixelBufferRelease(decoded_frame);
-                        continue;
-                    }
-                    OSType pixel_format = CVPixelBufferGetPixelFormatType(decoded_frame);
-                    const BOOL valid_format = context->hdr
-                        ? d2s_is_p010(pixel_format)
-                        : pixel_format == kCVPixelFormatType_32BGRA;
-                    if (!valid_format) {
-                        CVPixelBufferRelease(decoded_frame);
-                        d2s_media_set_error(
-                            context,
-                            context->hdr
-                                ? @"VideoToolbox did not provide a 10-bit P010 IOSurface for HDR media"
-                                : @"VideoToolbox did not provide a BGRA IOSurface for SDR media");
-                        return -2;
-                    }
-                    context->has_last_frame_pts = YES;
-                    context->last_frame_pts = decoded_seconds;
-                    *presentation_time = decoded_seconds;
-                    *pixel_buffer = decoded_frame;
-                    return 1;
+            // The seek is asynchronous: decoding towards the old clock would
+            // race through the restarted timeline, so hold the target until
+            // the player arrives (or give up waiting).
+            if (context->seek_target >= 0.0) {
+                const double offset = current_seconds - context->seek_target;
+                if ((offset > -0.25 && offset < 1.0) ||
+                    CFAbsoluteTimeGetCurrent() - context->seek_started_at > 1.0) {
+                    context->seek_target = -1.0;
+                } else {
+                    current_seconds = context->seek_target;
                 }
-                CMSampleBufferRef sample = d2s_media_next_reader_sample(context);
-                if (sample == NULL) {
-                    if (context->reader.status == AVAssetReaderStatusFailed) return -1;
-                    return 0;
-                }
-                if (!d2s_media_decode_sample(context, sample)) {
-                    CFRelease(sample);
-                    return -1;
-                }
-                CFRelease(sample);
-                /* Decode synchronously; the callback has retained the IOSurface. */
-                os_unfair_lock_lock(&context->decoder_lock);
-                BOOL has_decoded = context->decoded_frame != NULL;
-                os_unfair_lock_unlock(&context->decoder_lock);
-                if (!has_decoded) continue;
             }
+            CVPixelBufferRef decoded_frame = NULL;
+            double decoded_seconds = 0.0;
+            const int taken = d2s_media_take_due_frame(
+                context, current_seconds, &decoded_frame, &decoded_seconds);
+            if (taken <= 0) return taken;
+            if (context->has_last_frame_pts &&
+                decoded_seconds <= context->last_frame_pts + 1.0e-6) {
+                CVPixelBufferRelease(decoded_frame);
+                return 0;
+            }
+            OSType pixel_format = CVPixelBufferGetPixelFormatType(decoded_frame);
+            const BOOL valid_format = context->hdr
+                ? d2s_is_p010(pixel_format)
+                : pixel_format == kCVPixelFormatType_32BGRA;
+            if (!valid_format) {
+                CVPixelBufferRelease(decoded_frame);
+                d2s_media_set_error(
+                    context,
+                    context->hdr
+                        ? @"VideoToolbox did not provide a 10-bit P010 IOSurface for HDR media"
+                        : @"VideoToolbox did not provide a BGRA IOSurface for SDR media");
+                return -2;
+            }
+            if (!d2s_media_scale_frame(context, &decoded_frame)) {
+                CVPixelBufferRelease(decoded_frame);
+                d2s_media_set_error(context, @"VideoToolbox could not scale the decoded frame");
+                return -2;
+            }
+            context->has_last_frame_pts = YES;
+            context->last_frame_pts = decoded_seconds;
+            *presentation_time = decoded_seconds;
+            *pixel_buffer = decoded_frame;
+            return 1;
         }
         CMTime host_time = CMClockGetTime(CMClockGetHostTimeClock());
         double host_seconds = CMTimeGetSeconds(host_time);
@@ -693,6 +857,7 @@ int32_t d2s_media_player_seek(void *handle, double position) {
         context->has_last_frame_pts = NO;
         CMTime target = CMTimeMakeWithSeconds(MAX(0.0, position), 600);
         context->seek_target = MAX(0.0, position);
+        context->seek_started_at = CFAbsoluteTimeGetCurrent();
         if (d2s_media_uses_direct_output(context)) {
             context->direct_frame_seen = NO;
             context->direct_ready_seen = NO;
@@ -760,6 +925,13 @@ void d2s_media_player_destroy(void *handle) {
         if (context == NULL) return;
         [context->player pause];
         d2s_media_reset_reader(context);
+        if (context->transfer_session != NULL) {
+            VTPixelTransferSessionInvalidate(context->transfer_session);
+            CFRelease(context->transfer_session);
+            context->transfer_session = NULL;
+        }
+        CVPixelBufferPoolRelease(context->scaled_pool);
+        context->scaled_pool = NULL;
         [context->item removeOutput:context->video_output];
         context->player = nil;
         context->item = nil;
@@ -767,6 +939,7 @@ void d2s_media_player_destroy(void *handle) {
         context->video_output = nil;
         context->output_delegate = nil;
         context->output_queue = nil;
+        context->decode_queue = nil;
         free(context);
     }
 }

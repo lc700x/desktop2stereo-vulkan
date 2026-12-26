@@ -471,6 +471,19 @@ def _write_concat_manifest(entries: list[tuple[Path, float | None, float | None]
     return manifest_path
 
 
+def _unpack_bundled_ffmpeg(runtime_root: Path) -> Path | None:
+    """Unpack the packaged FFmpeg archive, which only streaming did before."""
+    if not (runtime_root / "runtime-manifest.json").is_file():
+        return None
+    from streaming.runtime_manager import ensure_runtime
+
+    try:
+        return ensure_runtime(runtime_root)[0]
+    except Exception as exc:  # noqa: BLE001 - any unpack failure falls back to PATH
+        print(f"[media] bundled FFmpeg could not be unpacked: {type(exc).__name__}: {exc}", flush=True)
+        return None
+
+
 def _ffmpeg_paths() -> tuple[str, str]:
     configured = os.environ.get("D2S_FFMPEG_PATH", "").strip()
     candidates = [Path(configured)] if configured else []
@@ -483,6 +496,8 @@ def _ffmpeg_paths() -> tuple[str, str]:
     executable = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
     candidates.append(runtime_root / "ffmpeg" / "bin" / executable)
     ffmpeg = next((path for path in candidates if path.is_file()), None)
+    if ffmpeg is None:
+        ffmpeg = _unpack_bundled_ffmpeg(runtime_root)
     ffmpeg_text = str(ffmpeg) if ffmpeg is not None else shutil.which("ffmpeg")
     if not ffmpeg_text:
         raise FileNotFoundError("FFmpeg was not found in the application runtime or PATH")

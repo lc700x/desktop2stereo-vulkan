@@ -3444,3 +3444,29 @@ def test_pause_resume_preserves_the_remaining_source_frame_interval(monkeypatch)
     assert source._position_anchor == pytest.approx(10.02)
     clock[0] = 105.0
     assert source._current_position() == pytest.approx(11.0)
+
+
+def test_ffmpeg_paths_unpack_the_packaged_archive_when_not_yet_extracted(monkeypatch, tmp_path):
+    from capture import media
+    from streaming import runtime_manager
+
+    runtime_root = tmp_path / "rtmp"
+    bin_dir = runtime_root / "ffmpeg" / "bin"
+    runtime_root.mkdir()
+    (runtime_root / "runtime-manifest.json").write_text("{}", encoding="utf-8")
+    executable = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    probe = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+
+    def fake_ensure_runtime(root):
+        assert root == runtime_root
+        bin_dir.mkdir(parents=True)
+        (bin_dir / executable).touch()
+        (bin_dir / probe).touch()
+        return bin_dir / executable, None, None
+
+    monkeypatch.delenv("D2S_FFMPEG_PATH", raising=False)
+    monkeypatch.setenv("D2S_STREAMING_RUNTIME_DIR", str(runtime_root))
+    monkeypatch.setattr(media.shutil, "which", lambda name: None)
+    monkeypatch.setattr(runtime_manager, "ensure_runtime", fake_ensure_runtime)
+
+    assert media._ffmpeg_paths() == (str(bin_dir / executable), str(bin_dir / probe))

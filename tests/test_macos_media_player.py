@@ -104,6 +104,32 @@ def test_avfoundation_native_output_yields_retained_gpu_frames():
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="AVFoundation is macOS-only")
+def test_hdr_reader_stays_on_the_clock_when_pulled_slower_than_the_source():
+    media_path = os.environ.get("D2S_TEST_MEDIA_PATH")
+    if not media_path:
+        pytest.skip("set D2S_TEST_MEDIA_PATH to an HDR test video above 30 FPS")
+
+    from capture.native.macos_media_player import MacOSMediaPlayer
+
+    player = MacOSMediaPlayer(media_path, hdr=True, audio_enabled=False, output_size=(960, 540))
+    errors = []
+    try:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            frame = player.copy_frame()
+            if frame is not None:
+                errors.append(abs(frame.presentation_time - player.position))
+                frame.release()
+            time.sleep(0.05)
+    finally:
+        player.close()
+
+    assert len(errors) > 20
+    # Handing out every decoded frame in turn would fall further behind each call.
+    assert statistics.median(errors[-20:]) <= 0.10
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="AVFoundation is macOS-only")
 def test_sdr_direct_output_reaches_source_cadence_and_tracks_player_clock():
     from capture.native.macos_media_player import MacOSMediaPlayer
 

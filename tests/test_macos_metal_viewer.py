@@ -630,3 +630,13 @@ def test_metal_native_frame_lease_waits_for_all_cached_commands() -> None:
     assert released == [True]
     viewer._complete_native_entry(entry)
     assert released == [True]
+
+
+def test_metal_idle_redraw_deadline_does_not_drift_with_present_time(monkeypatch) -> None:
+    from viewer import macos_metal_viewer
+
+    monkeypatch.setattr(macos_metal_viewer.time, "perf_counter", lambda: 10.004)
+    # The present finished 4 ms after the deadline: the next one stays on the grid.
+    assert macos_metal_viewer._next_cached_deadline(10.0, 0.016) == pytest.approx(10.016)
+    # A deadline left over from a long gap restarts from now instead of bursting.
+    assert macos_metal_viewer._next_cached_deadline(9.0, 0.016) == pytest.approx(10.020)
