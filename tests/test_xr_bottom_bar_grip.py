@@ -114,6 +114,6 @@ def test_screen_bar_is_not_captured_as_blank_crop_while_the_keyboard_is_open(mon
     )
 
     # A handle is not blank space, even when another tool panel is visible.
-    assert not presenter._right_trigger_is_on_crop_blank()
+    assert not presenter._trigger_is_on_blank(1)
     assert not presenter._handle_blank_crop_trigger()
     assert not presenter._blank_crop_captured

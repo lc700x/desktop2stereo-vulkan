@@ -48,6 +48,8 @@ void main() {
         output_color = screen_quad_light_curtain(
             filtered_texture, texture_uv, params.crop, 1.0 / texel, -params.texel_sharpness.w, color
         );
+        // Premultiplied in linear light, see d2s_projection_copy_frag.
+        output_color.rgb *= output_color.a;
         return;
     }
     float alpha = 1.0;
@@ -56,5 +58,5 @@ void main() {
         vec2 edge = smoothstep(vec2(0.0), vec2(params.texel_sharpness.w), distance_px);
         alpha = edge.x * edge.y;
     }
-    output_color = vec4(color, alpha);
+    output_color = vec4(color * alpha, alpha);
 }

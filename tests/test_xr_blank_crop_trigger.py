@@ -146,3 +146,23 @@ def test_cancelled_capture_cannot_rearm_on_focus_return_or_dual_trigger_release(
 def test_both_operation_guides_list_crop_hold(lang, hold, crop):
     for rows in get_controller_help_rows(lang):
         assert any(gesture == hold and crop in action for _, gesture, action, _ in rows)
+
+
+@pytest.mark.parametrize(("release_at", "on_blank", "opens"), [(1.3, True, True), (2.0, True, False), (1.3, False, False)])
+def test_left_trigger_click_on_blank_toggles_the_navigation_menu(blank_crop, monkeypatch, release_at, on_blank, opens):
+    presenter, _, hit = blank_crop
+    presenter._aim_mat_l = np.eye(4)
+    hit[:] = (1.5, 0.5) if on_blank else (0.5, 0.5)
+    inputs = {"trigger": 0.0}
+    monkeypatch.setattr(presenter, "_controller_input", lambda hand: {} if hand else inputs)
+
+    def sample(time, trigger):
+        inputs["trigger"] = trigger
+        presenter._frame_now = float(time)
+        return presenter._handle_left_blank_trigger()
+
+    assert sample(1, 0.9) is on_blank
+    assert sample(release_at, 0.0) is on_blank
+    assert presenter._navigation_open is opens
+    # The crop hold belongs to the right hand only.
+    assert presenter._screen_crop_enabled

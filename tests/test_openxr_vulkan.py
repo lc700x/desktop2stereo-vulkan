@@ -4814,6 +4814,41 @@ def test_curved_screen_uses_per_eye_cylinder_layers() -> None:
     assert right["pose"]["position"]["z"] == pytest.approx(-2.0 + expected_radius + 0.003)
 
 
+@pytest.mark.parametrize("curved", [False, True])
+def test_feathered_screen_layers_are_submitted_premultiplied(curved: bool) -> None:
+    """VirtualDesktopXR premultiplies Vulkan sRGB layers in gamma space: a dark halo."""
+
+    class FakeXr:
+        CompositionLayerFlags = SimpleNamespace(BLEND_TEXTURE_SOURCE_ALPHA_BIT=1, UNPREMULTIPLIED_ALPHA_BIT=2)
+        EyeVisibility = SimpleNamespace(BOTH="both", LEFT="left", RIGHT="right")
+
+        def __getattr__(self, _name):
+            return lambda **kwargs: kwargs
+
+    presenter = OpenXrVulkanPresenter()
+    presenter.xr = FakeXr()
+    presenter.reference_space = "reference"
+    presenter._openxr_cylinder_supported = True
+    presenter._screen_curved = curved
+    presenter._screen_curve_half_angle = 0.72 if curved else 0.0
+    presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
+    presenter._quad_swapchains = [
+        SimpleNamespace(handle=f"eye-{eye}", width=1920, height=1080, array_size=1) for eye in (0, 1)
+    ]
+    presenter._screen_quad_edge_alpha = True
+
+    layers, types = presenter._build_screen_quad_layers()
+
+    assert types == ["CylinderKHR" if curved else "Quad"] * 2
+    assert [layer["layer_flags"] for layer in layers] == [1, 1]
+    shaders = APP_ROOT / "shaders"
+    copy = (shaders / "d2s_projection_copy_frag.frag").read_text(encoding="utf-8")
+    rcas = (shaders / "d2s_projection_rcas_frag.frag").read_text(encoding="utf-8")
+    assert "if (params.extent_edge.z != 0.0) color.rgb *= color.a;" in copy
+    assert "output_color.rgb *= output_color.a;" in rcas
+    assert "output_color = vec4(color * alpha, alpha);" in rcas
+
+
 def test_curved_screen_fps_overlay_uses_matching_cylinder_layer() -> None:
     presenter = OpenXrVulkanPresenter()
 
@@ -6947,24 +6982,21 @@ def test_veil_front_geometry_and_true_border_color() -> None:
     screen_fragment = fragment.split("void screen_glow() {", 1)[1].split("// Veil reads the exact screen border", 1)[0]
 
     assert "vec3 color = glow_edge_color(texture_uv, screen_half, edge_t);" in screen_fragment
-    assert "vec3 source = veil_edge_color(uv);" in veil_fragment
+    assert "vec3 source = veil_edge_color(veil_sight_uv());" in veil_fragment
     assert "float falloff = pow(max(1.0 - smoothstep(0.0, 1.0, depth), 0.0), 0.58);" in veil_fragment
-    # With Soft Screen Edges the support surface box is inset; the border
-    # sample follows the same 0.078 inset to the inner screen border.
+    # With Soft Screen Edges the wall starts, and samples, at the inner end of
+    # the feather: 0.078 per side in uv is 0.156 of the half extent.
     assert "vec2 inset = 0.078 * min(half_size.x, half_size.y) / half_size;" in vertex
-    assert "if (state.reserved.x > 0.5) {" in veil_color
-    assert "vec2 half_size = max(state.geometry.zw, vec2(0.00001));" in veil_color
-    assert "inset = 0.078 * min(half_size.x, half_size.y) / half_size;" in veil_color
-    assert "vec2 edge_uv = clamp(mix(box_min, box_max, uv), box_min, box_max);" in veil_color
-    assert "clamp(edge_uv + tangent, box_min, box_max)" in veil_color
-    assert "clamp(edge_uv - tangent, box_min, box_max)" in veil_color
-    assert "clamp(edge_uv + inward, box_min, box_max)" in veil_color
-    # The Veil samples the bottom-up glow image directly, so the band above the
-    # screen keeps the source image's top border and the band below it keeps
-    # the source image's bottom border.
-    assert "textureLod(glow_texture, edge_uv, 0.0).rgb" in veil_color
+    assert "border -= 0.156 * min(half_size.x, half_size.y) / half_size;" in fragment
+    # No blur: exactly one tap on each path (live screen image, or the reduced
+    # Glow copy when there is none), on texel centres for the live image.
+    assert veil_color.count("textureLod(") == 2
+    assert "return textureLod(glow_texture, uv, 0.0).rgb;" in veil_color
+    assert "return textureLod(glow_texture, source_uv, 0.0).rgb;" in veil_color
+    assert "state.shell.xy + half_texel" in veil_color
+    # The live image is top-left based, so the bottom-up uv is flipped once.
+    assert "vec2 media = vec2(uv.x, 1.0 - uv.y);" in veil_color
     assert "1.0 - raw.y" not in veil_color
-    assert "1.0 - uv.y" not in veil_color
     assert "sample_region_average" not in veil_color
     assert "source_luma > neighborhood_luma" not in veil_fragment
     # The Veil is a hood from the screen border to a head-facing front plane.
@@ -6976,27 +7008,21 @@ def test_veil_front_geometry_and_true_border_color() -> None:
     # Both the flat quads and the curved cylinder walls span from the screen
     # rim (rear) to the front plane (front); the rear keeps the soft-edge
     # support surface so the feathering logic stays behind the image edge.
-    assert "vec3 rear = soft_edge_support_surface(vec2(u, v));" in vertex
+    assert "rear = soft_edge_support_surface(vec2(u, v));" in vertex
+    # Hard edges reach just under the picture.
+    assert "vec2 overlap = 0.005 * min(half_size.x, half_size.y) / half_size;" in vertex
     assert "vec3 front = veil_front(u, v);" in vertex
     assert "position = mix(rear, front, depth);" in vertex
     # Curved screens keep the 64-segment top/bottom rim walls with 8 depth
-    # steps so colour rows stay straight, and one quad per side wall. The
-    # fragment shader rebuilds side-wall and flat-wall UVs from world position.
+    # steps, and one quad per side wall. The fragment shader takes the colour
+    # position from world_position, so it does not depend on this mesh.
     assert "const int VEIL_CURVED_DEPTH_STEPS = 8;" in vertex
     assert "int wall_quads = GLOW_SEGMENTS * VEIL_CURVED_DEPTH_STEPS;" in vertex
     assert "v = top_wall ? 1.0 : 0.0;" in vertex
     assert "u = right_wall ? 1.0 : 0.0;" in vertex
     assert "layout(location = 2) out vec3 world_position;" in vertex
-    assert "layout(location = 3) flat out int veil_wall;" in vertex
     assert "world_position = position;" in vertex
-    assert "veil_wall = top_wall ? 2 : 1;" in vertex
-    assert "veil_wall = right_wall ? 4 : 3;" in vertex
     assert "layout(location = 2) in vec3 world_position;" in fragment
-    assert "layout(location = 3) flat in int veil_wall;" in fragment
-    assert "vec2 veil_side_uv(int wall, float depth) {" in fragment
-    assert "vec2 veil_flat_horizontal_uv(int wall, out float depth) {" in fragment
-    assert "uv = veil_side_uv(veil_wall, depth);" in veil_fragment
-    assert "uv = veil_flat_horizontal_uv(veil_wall, depth);" in veil_fragment
     assert not hasattr(OpenXrVulkanPresenter, "_veil_eye_alignment_push_constants")
 
 
@@ -7093,190 +7119,51 @@ def test_veil_curved_walls_share_rim_and_front_corners() -> None:
     )
 
 
-def test_veil_curved_side_wall_ray_reconstruction_is_straight() -> None:
-    """A constant side-wall v must map to one straight 3D ray across depth."""
-    half_width = 1.2
-    half_height = 0.675
-    curve = 0.72
-    center = np.array([0.3, 0.2, -1.1])
-    right = np.array([1.0, 0.0, 0.0])
-    up = np.array([0.0, 1.0, 0.0])
-    forward = np.array([0.0, 0.0, 1.0])
-    head = center + np.array([0.12, -0.18, 1.45])
-    radius = half_width / curve
-    half_size = np.array([half_width, half_height])
-    inset = 0.078 * min(half_size) / half_size
+@pytest.mark.parametrize("curve", ["flat", "horizontal", "vertical"])
+@pytest.mark.parametrize("border", [1.0, 0.85])
+def test_veil_sight_uv_continues_border_pixels_in_line_of_sight(curve: str, border: float) -> None:
+    """Replicate veil_sight_uv: a border pixel must be sampled right where it is seen."""
+    half = np.array([1.2, 0.675])
+    head = np.array([0.35, -0.2, 1.7])
+    angle = 0.0 if curve == "flat" else 0.6
+    arc = 1 if curve == "vertical" else 0
 
-    def screen_surface(u: float, v: float) -> np.ndarray:
-        angle = curve * (2.0 * u - 1.0)
-        return (
-            center
-            + right * (radius * np.sin(angle))
-            + up * ((v - 0.5) * 2.0 * half_height)
-            + forward * (radius * (1.0 - np.cos(angle)))
-        )
+    def surface(q: np.ndarray) -> np.ndarray:
+        if angle == 0.0:
+            return np.array([*(q * half), 0.0])
+        radius = half[arc] / angle
+        point = np.zeros(3)
+        point[arc] = radius * np.sin(q[arc] * angle)
+        point[1 - arc] = q[1 - arc] * half[1 - arc]
+        point[2] = radius * (1.0 - np.cos(q[arc] * angle))
+        return point
 
-    def support_surface(u: float, v: float) -> np.ndarray:
-        return screen_surface(
-            inset[0] + (1.0 - 2.0 * inset[0]) * u,
-            inset[1] + (1.0 - 2.0 * inset[1]) * v,
-        )
+    def sight(world: np.ndarray) -> np.ndarray:
+        ray = world - head
+        if angle == 0.0:
+            q = (head[:2] * -ray[2] + ray[:2] * head[2]) / half
+        else:
+            radius = half[arc] / angle
+            start = np.array([head[arc], head[2] - radius])
+            along = np.array([ray[arc], ray[2]])
+            a, b, c = along @ along, start @ along, start @ start - radius**2
+            t = (np.sqrt(max(b * b - a * c, 0.0)) - b) / a
+            hit = start + along * t
+            q = np.zeros(2)
+            q[arc] = np.arctan2(hit[0], -hit[1]) / angle
+            q[1 - arc] = (head[1 - arc] + ray[1 - arc] * t) / half[1 - arc]
+        q = q / border
+        return q / np.abs(q).max() * border
 
-    def veil_front(u: float, v: float) -> np.ndarray:
-        local_head = head - center
-        head_x = float(np.dot(local_head, right))
-        head_y = float(np.dot(local_head, up))
-        head_z = float(np.dot(local_head, forward))
-        screen_distance = abs(head_z)
-        front_depth = max(max(head_z + 0.55, screen_distance + 0.35), 0.75)
-        front_half_width = max(half_width, abs(head_x) + 0.65)
-        front_half_height = max(half_height, abs(head_y) + 0.65)
-        return (
-            center
-            + right * ((u * 2.0 - 1.0) * front_half_width)
-            + up * ((v * 2.0 - 1.0) * front_half_height)
-            + forward * front_depth
-        )
-
-    local_head = head - center
-    head_y = float(np.dot(local_head, up))
-    front_half_height = max(half_height, abs(head_y) + 0.65)
-
-    def veil_side_uv(world_position: np.ndarray, depth: float) -> np.ndarray:
-        local = world_position - center
-        rear_half_height = (1.0 - 2.0 * inset[1]) * half_height
-        wall_half_height = (
-            rear_half_height * (1.0 - depth) + front_half_height * depth
-        )
-        wall_v = 0.5 + 0.5 * float(np.dot(local, up)) / max(wall_half_height, 1e-5)
-        return np.clip(np.array([0.0, wall_v]), 0.0, 1.0)
-
-    # For every constant-v ray, the fragment reconstruction returns exactly v
-    # for all depths, so the sampled texture row is a straight 3D line.
-    ray_points = []
-    for wall in (3, 4):
-        u = 0.0 if wall == 3 else 1.0
-        for v0 in (0.15, 0.5, 0.85):
-            sampled = []
-            for d in np.linspace(0.05, 0.95, 19):
-                rear = support_surface(u, v0)
-                front = veil_front(u, v0)
-                p = rear * (1.0 - d) + front * d
-                ray_points.append(p)
-                sampled.append(veil_side_uv(p, float(d))[1])
-            assert sampled == pytest.approx([v0] * len(sampled), abs=1e-9)
-            # The ray is the exact straight segment rear->front.
-            rear_point = support_surface(u, v0)
-            front_point = veil_front(u, v0)
-            for d in (0.2, 0.8):
-                p = rear_point * (1.0 - d) + front_point * d
-                assert veil_side_uv(p, float(d))[1] == pytest.approx(v0, abs=1e-9)
-    # Collinearity of sampled points along a ray.
-    p0, p1, p2 = ray_points[0], ray_points[9], ray_points[18]
-    cross = np.cross(p1 - p0, p2 - p0)
-    assert np.linalg.norm(cross) < 1e-9
-
-
-def test_veil_flat_horizontal_wall_ray_reconstruction_is_straight() -> None:
-    """Flat top/bottom walls recover u and depth exactly from world position."""
-    half_width = 1.2
-    half_height = 0.675
-    center = np.array([-0.2, 0.1, -1.0])
-    right = np.array([1.0, 0.0, 0.0])
-    up = np.array([0.0, 1.0, 0.0])
-    forward = np.array([0.0, 0.0, 1.0])
-    head = center + np.array([0.25, 0.35, 1.3])
-    inset = 0.078 * np.array([half_height, half_height]) / np.array([half_width, half_height])
-
-    local_head = head - center
-    head_x = float(np.dot(local_head, right))
-    head_y = float(np.dot(local_head, up))
-    head_z = float(np.dot(local_head, forward))
-    screen_distance = abs(head_z)
-    front_depth = max(max(head_z + 0.55, screen_distance + 0.35), 0.75)
-    front_half_width = max(half_width, abs(head_x) + 0.65)
-    front_half_height = max(half_height, abs(head_y) + 0.65)
-    rear_half_width = (1.0 - 2.0 * inset[0]) * half_width
-
-    def veil_flat_horizontal_uv(wall: int, p: np.ndarray, depth: float) -> tuple[np.ndarray, float]:
-        local = p - center
-        depth_est = float(np.dot(local, forward)) / max(front_depth, 1e-5)
-        wall_half_width = rear_half_width * (1.0 - depth) + front_half_width * depth
-        wall_u = 0.5 + 0.5 * float(np.dot(local, right)) / max(wall_half_width, 1e-5)
-        return np.clip(np.array([wall_u, 1.0 if wall == 2 else 0.0]), 0.0, 1.0), depth_est
-
-    for wall in (1, 2):
-        v = 0.0 if wall == 1 else 1.0
-        for u0 in (0.2, 0.5, 0.8):
-            for depth in (0.15, 0.5, 0.85):
-                rear = center + right * ((2.0 * u0 - 1.0) * rear_half_width) + up * (
-                    (2.0 * v - 1.0) * (1.0 - 2.0 * inset[1]) * half_height
-                )
-                front = center + right * ((2.0 * u0 - 1.0) * front_half_width) + up * (
-                    (2.0 * v - 1.0) * front_half_height
-                ) + forward * front_depth
-                p = rear * (1.0 - depth) + front * depth
-                uv, depth_est = veil_flat_horizontal_uv(wall, p, depth)
-                assert uv[0] == pytest.approx(u0, abs=1e-9)
-                assert uv[1] == pytest.approx(v, abs=1e-9)
-                assert depth_est == pytest.approx(depth, abs=1e-9)
-
-
-def test_veil_edge_uv_maps_all_four_sides_to_border_pixels() -> None:
-    """Replicate veil_edge_color's UV mapping on a 4-colour border image."""
-    border = {
-        "top": np.array([0.9, 0.1, 0.1], dtype=np.float64),
-        "right": np.array([0.1, 0.9, 0.2], dtype=np.float64),
-        "bottom": np.array([0.1, 0.3, 0.95], dtype=np.float64),
-        "left": np.array([0.95, 0.85, 0.1], dtype=np.float64),
-    }
-    # Glow texture is stored in bottom-left convention: row 0 is bottom.
-    image = np.zeros((16, 24, 3), dtype=np.float64)
-    # Four-texel bands so both the outer border and the soft-edge inner border
-    # fall inside their side's colour.
-    image[-4:, :, :] = border["top"]
-    image[:4, :, :] = border["bottom"]
-    image[:, -4:, :] = border["right"]
-    image[:, :4, :] = border["left"]
-
-    half_size = np.array([1.2, 0.675], dtype=np.float64)
-
-    def edge_uv(uv: tuple[float, float], *, soft: bool) -> np.ndarray:
-        inset = (
-            0.078 * min(half_size) / half_size
-            if soft
-            else np.zeros(2, dtype=np.float64)
-        )
-        box_min = inset
-        box_max = 1.0 - inset
-        return np.clip(
-            box_min + (box_max - box_min) * np.array(uv, dtype=np.float64),
-            box_min,
-            box_max,
-        )
-
-    def sample(edge: np.ndarray) -> np.ndarray:
-        x = min(image.shape[1] - 1, int(edge[0] * (image.shape[1] - 1) + 0.5))
-        y = min(image.shape[0] - 1, int(edge[1] * (image.shape[0] - 1) + 0.5))
-        return image[y, x]
-
-    # The Veil band above the screen carries the source image's top border and
-    # the band below it carries the source image's bottom border.
-    probes = {
-        "top": (0.37, 1.0),
-        "right": (1.0, 0.42),
-        "bottom": (0.63, 0.0),
-        "left": (0.0, 0.58),
-    }
-    for side, uv in probes.items():
-        # Without soft edges the outer texture border is sampled.
-        assert edge_uv(uv, soft=False) == pytest.approx(uv, abs=1e-9)
-        assert sample(edge_uv(uv, soft=False)) == pytest.approx(border[side], abs=1e-6)
-        # With soft edges the geometry box is inset, so the same wall parameter
-        # must sample the matching inner border instead of the outer border.
-        inner = edge_uv(uv, soft=True)
-        assert inner != pytest.approx(np.array(uv, dtype=np.float64), abs=1e-4)
-        assert sample(inner) == pytest.approx(border[side], abs=1e-6)
+    for k in np.linspace(-1.0, 1.0, 9):
+        for q in (np.array([k, 1.0]), np.array([k, -1.0]), np.array([1.0, k]), np.array([-1.0, k])):
+            q = q * border
+            seen = surface(q)
+            # Anywhere on the line of sight, however near the wall stands.
+            for near in (0.0, 0.3, 0.8):
+                assert sight(seen + (head - seen) * near) == pytest.approx(q, abs=1e-9)
+            # Further out the same pixel continues away from the picture centre.
+            assert sight(surface(q * 1.2)) == pytest.approx(q, abs=1e-9)
 
 
 def test_projection_glow_shader_applies_shared_opacity_to_all_modes() -> None:
@@ -13267,14 +13154,11 @@ def test_vertical_curve_shader_branches_match_cpu_geometry():
     # Sliced along t, bands 1/4 split from the one-quad corners: black cones.
     assert "? (band == 1 || band == 4)" in glow_vert
     assert "bool right_wall = quad >= wall_quads;" in glow_vert
-    assert "veil_wall = right_wall ? 4 : 3;" in glow_vert
     assert "bool top_wall = quad == wall_quads * 2 + 1;" in glow_vert
 
     glow_frag = (shaders / "d2s_projection_glow_frag.frag").read_text(encoding="utf-8")
-    assert "if (screen.size_curve.z > 0.0 && screen.curve_info.x > 0.5) {" in glow_frag
-    assert "float rear_v = wall == 2 ? 1.0 - inset.y : inset.y;" in glow_frag
-    assert "if (screen.curve_info.x > 0.5) {" in glow_frag
-    assert "if (veil_wall == 1 || veil_wall == 2) {" in glow_frag
+    assert "bool vertical = screen.curve_info.x > 0.5;" in glow_frag
+    assert "sight = vertical ? sight.yx : sight;" in glow_frag
 
     copy = (shaders / "d2s_projection_copy_frag.frag").read_text(encoding="utf-8")
     assert "vec2 source_uv_for(vec2 uv, float mode)" in copy
@@ -14489,3 +14373,19 @@ def test_native_fault_restarts_the_process_without_native_teardown(monkeypatch) 
 
     with pytest.raises(Restarted):
         presenter.run_until(threading.Event())
+
+
+def test_veil_samples_live_screen_image_and_takes_its_semaphore() -> None:
+    from viewer.vulkan_projection_screen import VulkanProjectionScreenPass
+
+    params = VulkanProjectionScreenPass._veil_live_params(
+        bytes(96), {"content_fit_ratio": 1.25, "source_crop_uv": (0.1, 0.2, 0.7, 0.6)}
+    )
+    values = np.frombuffer(params, dtype="<f4")
+    assert values[14:16].tolist() == [1.25, 1.0]
+    assert values[20:24] == pytest.approx([0.1, 0.2, 0.7, 0.6])
+
+    renderer = (APP_ROOT / "viewer" / "vulkan_projection_screen.py").read_text(encoding="utf-8")
+    glow = renderer.split("def submit_stereo_glow(", 1)[1].split("def _prepare_laser_draw(", 1)[0]
+    assert 'wait_semaphore=[wait for wait in waits if wait is not None],' in glow
+    assert 'item["wait_semaphore"] = None' in glow

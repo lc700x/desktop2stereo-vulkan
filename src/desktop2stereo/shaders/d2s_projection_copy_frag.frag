@@ -29,5 +29,8 @@ void main() {
         vec2 edge = smoothstep(vec2(0.0), vec2(params.extent_edge.z), distance_px);
         color.a = edge.x * edge.y;
     }
+    // Premultiply the feather here, in linear light. VirtualDesktopXR does it
+    // on sRGB-encoded values for Vulkan apps, which darkens the whole band.
+    if (params.extent_edge.z != 0.0) color.rgb *= color.a;
     output_color = color;
 }

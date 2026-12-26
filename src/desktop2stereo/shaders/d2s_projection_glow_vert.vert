@@ -21,10 +21,6 @@ layout(set = 0, binding = 1, std430) readonly buffer GlowState {
 layout(location = 0) out vec2 texture_uv;
 layout(location = 1) out vec2 effect_uv;
 layout(location = 2) out vec3 world_position;
-// 1=bottom, 2=top, 3=left, 4=right for the Veil walls, 0 otherwise. The
-// fragment shader rebuilds the side-wall colour coordinate from the world
-// position so its texture rows project as straight rays.
-layout(location = 3) flat out int veil_wall;
 
 const int GLOW_SEGMENTS = 64;
 const int GLOW_BAND_SEGMENTS = 48;
@@ -299,7 +295,6 @@ void main() {
     vec3 position = vec3(0.0);
     texture_uv = vec2(0.0);
     effect_uv = vec2(0.0);
-    veil_wall = 0;
     if (mode == 1) {
         int quad = gl_VertexIndex / 6;
         bool high_s;
@@ -426,7 +421,6 @@ void main() {
             vec2 uv = mix(a, b, edge_t);
             u = uv.x;
             v = uv.y;
-            veil_wall = side == 0 ? 1 : (side == 1 ? 4 : (side == 2 ? 2 : 3));
         } else if (screen.curve_info.x > 0.5) {
             // Vertical curve: the left/right walls follow the arc (64 rim
             // segments x 8 depth steps) while top/bottom stay single quads.
@@ -441,13 +435,11 @@ void main() {
                 u = right_wall ? 1.0 : 0.0;
                 depth = (float(depth_step) + (high_t ? 1.0 : 0.0))
                     / float(VEIL_CURVED_DEPTH_STEPS);
-                veil_wall = right_wall ? 4 : 3;
             } else {
                 bool top_wall = quad == wall_quads * 2 + 1;
                 v = top_wall ? 1.0 : 0.0;
                 u = high_s ? 1.0 : 0.0;
                 depth = high_t ? 1.0 : 0.0;
-                veil_wall = top_wall ? 2 : 1;
             }
         } else {
             int wall_quads = GLOW_SEGMENTS * VEIL_CURVED_DEPTH_STEPS;
@@ -461,16 +453,24 @@ void main() {
                 v = top_wall ? 1.0 : 0.0;
                 depth = (float(depth_step) + (high_t ? 1.0 : 0.0))
                     / float(VEIL_CURVED_DEPTH_STEPS);
-                veil_wall = top_wall ? 2 : 1;
             } else {
                 bool right_wall = quad == wall_quads * 2 + 1;
                 u = right_wall ? 1.0 : 0.0;
                 v = high_s ? 1.0 : 0.0;
                 depth = high_t ? 1.0 : 0.0;
-                veil_wall = right_wall ? 4 : 3;
             }
         }
-        vec3 rear = soft_edge_support_surface(vec2(u, v));
+        // Hard edges: reach just under the picture so no dark rim shows between
+        // its antialiased border and the wall.
+        vec3 rear;
+        if (state.reserved.x > 0.5) {
+            rear = soft_edge_support_surface(vec2(u, v));
+        } else {
+            vec2 half_size = max(screen.size_curve.xy, vec2(0.00001));
+            vec2 overlap = 0.005 * min(half_size.x, half_size.y) / half_size;
+            vec2 under = vec2(u, v) + (vec2(1.0) - 2.0 * vec2(u, v)) * overlap;
+            rear = screen_surface(under.x, under.y);
+        }
         vec3 front = veil_front(u, v);
         position = mix(rear, front, depth);
         texture_uv = vec2(u, v);

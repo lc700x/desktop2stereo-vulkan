@@ -107,6 +107,7 @@ class VulkanProjectionScreenPass:
         self.glow_descriptor_sets: list[Any] = []
         self.glow_descriptor_timelines = [0] * self._DESCRIPTOR_COUNT
         self.glow_param_buffers: list[VulkanStorageBuffer] = []
+        self._veil_live_logged: bool | None = None
         self.screen_crop_buffers: list[VulkanStorageBuffer] = []
         self.laser_descriptor_set_layout = None
         self.laser_descriptor_pool = None
@@ -2043,6 +2044,23 @@ class VulkanProjectionScreenPass:
         self._last_submit_timeline = int(timeline)
         return int(timeline)
 
+    def _veil_can_sample_screen(self, item: dict[str, Any]) -> bool:
+        """True when the draw carries a shader-readable live screen image."""
+        source = item.get("source")
+        if source is None or source is item.get("glow_source"):
+            return False
+        layout = self.context.image_state(source.image).layout
+        return layout == self.vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+
+    @staticmethod
+    def _veil_live_params(params: bytes, item: dict[str, Any]) -> bytes:
+        """Add the screen's fit and crop to the Glow state for the live image."""
+        values = bytearray(params)
+        # veil.zw = content fit, live flag; shell = crop (unused by Veil).
+        struct.pack_into("<2f", values, 56, float(item.get("content_fit_ratio", 1.0)), 1.0)
+        struct.pack_into("<4f", values, 80, *(item.get("source_crop_uv") or (0.0, 0.0, 1.0, 1.0)))
+        return bytes(values)
+
     def submit_stereo_glow(
         self,
         draws: list[dict[str, Any]],
@@ -2054,6 +2072,7 @@ class VulkanProjectionScreenPass:
         if len(draws) != 2 or self.glow_pipeline is None:
             return int(wait_for_timeline)
         prepared = []
+        live_items = []
         for item in draws:
             source = item.get("glow_source")
             push_constants = item.get("glow_push_constants")
@@ -2071,6 +2090,21 @@ class VulkanProjectionScreenPass:
             descriptor_index = (
                 eye_index * 3 + int(item["frame_slot"])
             ) % self._DESCRIPTOR_COUNT
+            # Veil continues the screen's border pixels, so it reads the live
+            # full-resolution screen image; the reduced Glow copy is blurred.
+            if mode == 2:
+                live = self._veil_can_sample_screen(item)
+                if live:
+                    source = item["source"]
+                    params = self._veil_live_params(params, item)
+                    live_items.append(item)
+                if live != self._veil_live_logged:
+                    self._veil_live_logged = live
+                    print(
+                        "[OpenXRViewer] Veil source: "
+                        + ("live screen image" if live else "reduced Glow copy (blurred)"),
+                        flush=True,
+                    )
             glow_draw = self._prepare_draw(
                 source,
                 item["target"],
@@ -2109,13 +2143,19 @@ class VulkanProjectionScreenPass:
                 glow_draw["pipeline"] = self.surround_pipeline
                 glow_draw["vertex_count"] = self._SURROUND_VERTEX_COUNT
             prepared.append(glow_draw)
+        # The live screen image is first read here, so this submission takes
+        # over its producer semaphore; a binary semaphore can be waited once.
+        waits = [item.get("wait_semaphore") for item in live_items]
         timeline = self.context.submit_on(
             "graphics",
             lambda command_buffer: [
                 self._record_draw(command_buffer, draw) for draw in prepared
             ],
+            wait_semaphore=[wait for wait in waits if wait is not None],
             wait_for_timeline=int(wait_for_timeline),
         )
+        for item in live_items:
+            item["wait_semaphore"] = None
         for draw in prepared:
             self.glow_descriptor_timelines[draw["descriptor_index"]] = int(timeline)
             target = draw["target"]

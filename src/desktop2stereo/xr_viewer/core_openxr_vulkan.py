@@ -1529,6 +1529,10 @@ class OpenXrVulkanPresenter(
         self._blank_crop_pressed = False
         self._blank_crop_captured = False
         self._blank_crop_started_at: float | None = None
+        # Left trigger: a blank-space click also shows the bottom bar.
+        self._left_blank_pressed = False
+        self._left_blank_captured = False
+        self._left_blank_started_at: float | None = None
         self._crop_wait_for_release = False
         self._crop_hover: tuple[int, ...] = ()
         self._crop_action_hover: str | None = None
@@ -2875,6 +2879,9 @@ class OpenXrVulkanPresenter(
                 self._refresh_openxr_media_state()
                 self._sync_media_controller_mode()
                 blank_crop_consumed = self._handle_blank_crop_trigger()
+                # Sample both hands every frame so neither press goes stale.
+                left_blank_consumed = self._handle_left_blank_trigger()
+                blank_crop_consumed = blank_crop_consumed or left_blank_consumed
             else:
                 self._reset_controller_interaction_state(desktop_only=True)
                 self._cancel_blank_crop_trigger()
@@ -6629,11 +6636,15 @@ class OpenXrVulkanPresenter(
         self._blank_crop_pressed = True
         self._blank_crop_started_at = None
         self._settings_menu.reset_trigger_sample(1)
+        self._left_blank_pressed = True
+        self._left_blank_started_at = None
+        self._settings_menu.reset_trigger_sample(0)
 
-    def _right_trigger_is_on_crop_blank(self) -> bool:
+    def _trigger_is_on_blank(self, hand: int) -> bool:
         screen = self._effective_filament_screen()
+        aim = self._aim_mat_r if hand else self._aim_mat_l
         if (
-            screen is None or self._aim_mat_r is None
+            screen is None or aim is None
             or self._controller_input_disabled or self._controller_calibration_mode
             or self._window_handle_grab is not None or self._window_handles_wait_for_release
             or self._crop_drag is not None or self._crop_wait_for_release
@@ -6641,14 +6652,14 @@ class OpenXrVulkanPresenter(
             or _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
         ):
             return False
-        origin, direction = self._controller_interaction_ray(1)
+        origin, direction = self._controller_interaction_ray(hand)
         if origin is None or direction is None:
             return False
-        if self._settings_menu.visible and self._settings_menu_ray_hit(1) is not None:
+        if self._settings_menu.visible and self._settings_menu_ray_hit(hand) is not None:
             return False
-        if self._navigation_claims_hand(1):
+        if self._navigation_claims_hand(hand):
             return False
-        hit = self._screen_ray_hit(self._aim_mat_r, origin, direction, unbounded=True)
+        hit = self._screen_ray_hit(aim, origin, direction, unbounded=True)
         if hit is not None:
             u, v = hit
             if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
@@ -6676,7 +6687,7 @@ class OpenXrVulkanPresenter(
                     return False
         return (
             not self._media_overlay_visible()
-            or self._media_overlay_ray_hit(1, browser=bool(self._media_overlay_state.get("browser_visible"))) is None
+            or self._media_overlay_ray_hit(hand, browser=bool(self._media_overlay_state.get("browser_visible"))) is None
         )
 
     @staticmethod
@@ -6693,7 +6704,7 @@ class OpenXrVulkanPresenter(
         released = trigger <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
         if not self._blank_crop_pressed and trigger >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD:
             self._blank_crop_pressed = True
-            if not self._settings_menu_trigger_down[1] and self._right_trigger_is_on_crop_blank():
+            if not self._settings_menu_trigger_down[1] and self._trigger_is_on_blank(1):
                 self._blank_crop_captured = True
                 self._blank_crop_started_at = self._shortcut_time()
                 self._settings_menu.reset_trigger_sample(1)
@@ -6701,7 +6712,7 @@ class OpenXrVulkanPresenter(
         captured = self._blank_crop_captured
         started_at = self._blank_crop_started_at
         if captured and started_at is not None:
-            if not self._right_trigger_is_on_crop_blank():
+            if not self._trigger_is_on_blank(1):
                 self._blank_crop_started_at = None
             elif self._shortcut_time() - started_at >= _CROP_BLANK_HOLD_SECONDS:
                 self._blank_crop_started_at = None
@@ -6712,6 +6723,34 @@ class OpenXrVulkanPresenter(
             self._blank_crop_pressed = False
             self._blank_crop_captured = False
             self._blank_crop_started_at = None
+        return captured
+
+    def _handle_left_blank_trigger(self) -> bool:
+        """A short left click on blank space toggles the bottom bar."""
+        trigger = float(self._controller_input(0).get("trigger", 0.0) or 0.0)
+        released = trigger <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
+        if not self._left_blank_pressed and trigger >= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD:
+            self._left_blank_pressed = True
+            if not self._settings_menu_trigger_down[0] and self._trigger_is_on_blank(0):
+                self._left_blank_captured = True
+                self._left_blank_started_at = self._shortcut_time()
+                self._settings_menu.reset_trigger_sample(0)
+                return True
+        captured = self._left_blank_captured
+        started_at = self._left_blank_started_at
+        if captured and started_at is not None:
+            # The crop hold stays on the right hand; a long left press does nothing.
+            if (
+                not self._trigger_is_on_blank(0)
+                or self._shortcut_time() - started_at >= _CROP_BLANK_HOLD_SECONDS
+            ):
+                self._left_blank_started_at = None
+            elif released:
+                self._toggle_navigation_menu()
+        if released:
+            self._left_blank_pressed = False
+            self._left_blank_captured = False
+            self._left_blank_started_at = None
         return captured
 
     def _handle_screen_crop_input(self, *, allow_drag: bool) -> bool:
@@ -14523,6 +14562,10 @@ class OpenXrVulkanPresenter(
                     wait_for_timeline=max(
                         int(filament_hdr_timeline),
                         background_wait_timeline,
+                        # Veil samples the screen image: wait for the producer
+                        # and for a Quad copy of the same frame.
+                        source_ready_timeline,
+                        int((frame.metadata or {}).get("_vulkan_consumer_release_timeline", 0)),
                     ),
                     clear_target=clear_glow_target and panorama_source is None,
                 )
@@ -20545,6 +20588,7 @@ class OpenXrVulkanPresenter(
                 (screen_width, screen_height),
                 eye_index=eye_index, sub_image_rect=rect,
                 next_ptr=next_ptr,
+                premultiplied=self._screen_quad_edge_alpha,
             )
             if cylinder_layer is not None:
                 layers.append(cylinder_layer)
@@ -20552,9 +20596,9 @@ class OpenXrVulkanPresenter(
             else:
                 layer_flags = {}
                 if self._screen_quad_edge_alpha:
-                    flags = self.xr.CompositionLayerFlags
+                    # The screen shaders already premultiply their edge alpha.
                     layer_flags["layer_flags"] = (
-                        flags.BLEND_TEXTURE_SOURCE_ALPHA_BIT | flags.UNPREMULTIPLIED_ALPHA_BIT
+                        self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
                     )
                 if rect is not None:
                     layer_flags["sub_image_rect"] = rect
@@ -22538,6 +22582,7 @@ class OpenXrVulkanPresenter(
         exterior: bool = False,
         sub_image_rect: tuple[int, int, int, int] | None = None,
         next_ptr: Any | None = None,
+        premultiplied: bool = False,
     ):
         if not self._openxr_cylinder_supported or not self._screen_curved:
             return None
@@ -22610,12 +22655,12 @@ class OpenXrVulkanPresenter(
         cylinder_kwargs: dict[str, Any] = {}
         if next_ptr is not None:
             cylinder_kwargs["next"] = next_ptr
+        layer_flags = self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
+        if not premultiplied:
+            layer_flags |= self.xr.CompositionLayerFlags.UNPREMULTIPLIED_ALPHA_BIT
         return self.xr.CompositionLayerCylinderKHR(
             **cylinder_kwargs,
-            layer_flags=(
-                self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
-                | self.xr.CompositionLayerFlags.UNPREMULTIPLIED_ALPHA_BIT
-            ),
+            layer_flags=layer_flags,
             space=self.reference_space,
             eye_visibility=eye_visibility,
             sub_image=self.xr.SwapchainSubImage(

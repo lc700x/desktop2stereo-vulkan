@@ -22,7 +22,6 @@ layout(push_constant) uniform ScreenParams {
 layout(location = 0) in vec2 texture_uv;
 layout(location = 1) in vec2 effect_uv;
 layout(location = 2) in vec3 world_position;
-layout(location = 3) flat in int veil_wall;
 layout(location = 0) out vec4 output_color;
 
 vec3 sample_region_cell(vec2 cell, vec2 grid) {
@@ -52,71 +51,47 @@ vec3 sample_region_average(vec2 p) {
     return mix(lower, upper, blend.y);
 }
 
-vec2 veil_inset() {
-    if (state.reserved.x <= 0.5) {
-        return vec2(0.0);
-    }
-    vec2 half_size = max(screen.size_curve.xy, vec2(0.00001));
-    return 0.078 * min(half_size.x, half_size.y) / half_size;
-}
-
-// The side walls are planar trapezoids: a constant wall parameter is a
-// straight 3D line, but the rasterizer only knows affine vertex attributes.
-// Interpolating `v` directly across the two triangles bends every colour ray
-// where it crosses the quad diagonal. Rebuild `v` from world position and the
-// exact depth so each texture row stays one straight ray.
-vec2 veil_side_uv(int wall, float depth) {
-    vec2 inset = veil_inset();
-    vec3 local = world_position - screen.center.xyz;
-    vec3 local_head = state.head_mode.xyz - screen.center.xyz;
-    float half_height = max(screen.size_curve.y, 0.00001);
-    float head_y = dot(local_head, screen.up.xyz);
-    float rear_half_height = (1.0 - 2.0 * inset.y) * half_height;
-    float front_half_height = max(half_height, abs(head_y) + 0.65);
-    float wall_half_height = mix(
-        rear_half_height, front_half_height, depth
-    );
-    float wall_v = 0.5 + 0.5 * dot(local, screen.up.xyz)
-        / max(wall_half_height, 0.00001);
-    return clamp(vec2(wall == 4 ? 1.0 : 0.0, wall_v), vec2(0.0), vec2(1.0));
-}
-
-// Flat top/bottom walls are planar as well: their rear and front edge lines
-// are parallel, so both the depth and the horizontal parameter are affine in
-// world position. Rebuilding `u` there removes the same diagonal crease.
-// With a vertical curve the rear edge sits behind the flat plane by the
-// vertical arc sagitta, so depth is measured from that rear offset instead.
-vec2 veil_flat_horizontal_uv(int wall, out float depth) {
-    vec2 inset = veil_inset();
+// Picture border pixel behind this wall point, bottom-left based. The line of
+// sight from the head to the wall is followed to the screen surface, then
+// pulled along the line to the picture's centre onto its border. A border
+// pixel therefore continues straight out of the picture wherever the wall
+// stands. With Soft Screen Edges the border is the inner end of the feather.
+vec2 veil_sight_uv() {
     vec3 forward = normalize(cross(screen.right.xyz, screen.up.xyz));
-    vec3 local = world_position - screen.center.xyz;
-    vec3 local_head = state.head_mode.xyz - screen.center.xyz;
-    float head_x = dot(local_head, screen.right.xyz);
-    float head_z = dot(local_head, forward);
-    float screen_distance = abs(head_z);
-    float front_depth = max(
-        max(head_z + 0.55, screen_distance + 0.35), 0.75
-    );
-    float half_width = max(screen.size_curve.x, 0.00001);
-    float rear_half_width = (1.0 - 2.0 * inset.x) * half_width;
-    float front_half_width = max(half_width, abs(head_x) + 0.65);
-    float rear_z = 0.0;
-    if (screen.size_curve.z > 0.0 && screen.curve_info.x > 0.5) {
-        float half_angle = screen.size_curve.z;
-        float radius = max(screen.size_curve.y, 0.00001) / half_angle;
-        float rear_v = wall == 2 ? 1.0 - inset.y : inset.y;
-        float rear_angle = mix(-half_angle, half_angle, rear_v);
-        rear_z = radius * (1.0 - cos(rear_angle));
+    mat3 to_screen = transpose(mat3(screen.right.xyz, screen.up.xyz, forward));
+    vec3 head = to_screen * (state.head_mode.xyz - screen.center.xyz);
+    vec3 ray = to_screen * (world_position - state.head_mode.xyz);
+    vec2 half_size = max(screen.size_curve.xy, vec2(0.00001));
+    float curve = screen.size_curve.z;
+    vec2 sight;
+    if (curve <= 0.0) {
+        // Scaled by the ray's depth: finite beside and behind the head too.
+        sight = (head.xy * -ray.z + ray.xy * head.z) * (head.z < 0.0 ? -1.0 : 1.0);
+        sight /= half_size;
+    } else {
+        // x runs along the arc, y along the straight cylinder axis.
+        bool vertical = screen.curve_info.x > 0.5;
+        vec2 origin = vertical ? head.yx : head.xy;
+        vec2 direction = vertical ? ray.yx : ray.xy;
+        vec2 extent = vertical ? half_size.yx : half_size;
+        float radius = extent.x / curve;
+        vec2 from_axis = vec2(origin.x, head.z - radius);
+        vec2 along = vec2(direction.x, ray.z);
+        float a = max(dot(along, along), 0.00000001);
+        float b = dot(from_axis, along);
+        float c = dot(from_axis, from_axis) - radius * radius;
+        float t = (sqrt(max(b * b - a * c, 0.0)) - b) / a;
+        vec2 hit = from_axis + along * t;
+        sight = vec2(atan(hit.x, -hit.y) / curve, (origin.y + direction.y * t) / extent.y);
+        sight = vertical ? sight.yx : sight;
     }
-    depth = clamp(
-        (dot(local, forward) - rear_z)
-        / max(front_depth - rear_z, 0.00001),
-        0.0, 1.0
-    );
-    float wall_half_width = mix(rear_half_width, front_half_width, depth);
-    float wall_u = 0.5 + 0.5 * dot(local, screen.right.xyz)
-        / max(wall_half_width, 0.00001);
-    return clamp(vec2(wall_u, wall == 2 ? 1.0 : 0.0), vec2(0.0), vec2(1.0));
+    vec2 border = vec2(1.0);
+    if (state.reserved.x > 0.5) {
+        border -= 0.156 * min(half_size.x, half_size.y) / half_size;
+    }
+    sight /= border;
+    sight /= max(max(abs(sight.x), abs(sight.y)), 0.00001);
+    return vec2(0.5) + 0.5 * sight * border;
 }
 
 // Shared low-frequency edge colour for Glow and Veil. Sampling the 8x6 region
@@ -185,58 +160,35 @@ void screen_glow() {
     output_color = vec4(color * alpha, alpha);
 }
 
-// Veil reads the exact screen border in the producer's bottom-left convention
-// (q.y = 0 bottom, q.y = 1 top). With Soft Screen Edges the support surface
-// is inset by the same 0.062 band as soft_edge_support_surface, so the border
-// sample moves to that inner edge instead of the outer texture border.
+// Veil reads the exact screen border with a single tap: no blur. uv is in the
+// bottom-left convention (y = 0 bottom).
 vec3 veil_edge_color(vec2 uv) {
-    vec2 inset = vec2(0.0);
-    if (state.reserved.x > 0.5) {
-        vec2 half_size = max(state.geometry.zw, vec2(0.00001));
-        inset = 0.078 * min(half_size.x, half_size.y) / half_size;
+    if (state.veil.w <= 0.5) {
+        // No live screen image: the reduced Glow copy.
+        return textureLod(glow_texture, uv, 0.0).rgb;
     }
-    vec2 box_min = inset;
-    vec2 box_max = vec2(1.0) - inset;
-    vec2 edge_uv = clamp(mix(box_min, box_max, uv), box_min, box_max);
-    vec2 direction = normalize(edge_uv - vec2(0.5) + vec2(0.00001, 0.0));
-    // A one-texel local blur removes isolated sparks without averaging over
-    // distant interior colours or dimming the border.
-    vec2 texel = 1.0 / vec2(textureSize(glow_texture, 0));
-    vec2 tangent = vec2(-direction.y, direction.x) * texel;
-    vec2 inward = -direction * texel;
-    vec3 color = textureLod(glow_texture, edge_uv, 0.0).rgb * 0.44;
-    color += textureLod(
-        glow_texture, clamp(edge_uv + tangent, box_min, box_max), 0.0
-    ).rgb * 0.14;
-    color += textureLod(
-        glow_texture, clamp(edge_uv - tangent, box_min, box_max), 0.0
-    ).rgb * 0.14;
-    color += textureLod(
-        glow_texture, clamp(edge_uv + inward, box_min, box_max), 0.0
-    ).rgb * 0.28;
-    return color;
+    // The live screen image is top-left based. Apply the screen's own content
+    // fit (veil.z) and crop (shell = x, y, width, height), then stay on texel
+    // centres so the border row is returned unmixed.
+    vec2 media = vec2(uv.x, 1.0 - uv.y);
+    float fit = state.veil.z;
+    if (fit > 1.0001) {
+        media.x = 0.5 + (media.x - 0.5) * fit;
+    } else if (fit > 0.0 && fit < 0.9999) {
+        media.y = 0.5 + (media.y - 0.5) / fit;
+    }
+    vec2 half_texel = 0.5 / vec2(textureSize(glow_texture, 0));
+    vec2 source_uv = clamp(
+        state.shell.xy + clamp(media, vec2(0.0), vec2(1.0)) * state.shell.zw,
+        state.shell.xy + half_texel,
+        state.shell.xy + state.shell.zw - half_texel
+    );
+    return textureLod(glow_texture, source_uv, 0.0).rgb;
 }
 
 void veil_glow() {
     float depth = clamp(effect_uv.x, 0.0, 1.0);
-    vec2 uv = texture_uv;
-    if (screen.curve_info.x > 0.5) {
-        // Vertical curve: left/right walls are the 64x8 arc mesh, so their
-        // interpolated texture_uv stays exact; top/bottom planar trapezoids
-        // rebuild their horizontal parameter from world position.
-        if (veil_wall == 1 || veil_wall == 2) {
-            uv = veil_flat_horizontal_uv(veil_wall, depth);
-        }
-    } else if (veil_wall == 3 || veil_wall == 4) {
-        uv = veil_side_uv(veil_wall, depth);
-    } else if (
-        (veil_wall == 1 || veil_wall == 2)
-        && screen.size_curve.z <= 0.0
-    ) {
-        uv = veil_flat_horizontal_uv(veil_wall, depth);
-    }
-    uv = clamp(uv, vec2(0.0), vec2(1.0));
-    vec3 source = veil_edge_color(uv);
+    vec3 source = veil_edge_color(veil_sight_uv());
     float falloff = pow(max(1.0 - smoothstep(0.0, 1.0, depth), 0.0), 0.58);
     float alpha = falloff * state.veil.y * state.veil.x * state.glow.z;
     if (alpha <= 0.002) discard;
