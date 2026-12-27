@@ -850,8 +850,9 @@ def _convert_rgbp_to_bt709(frame_rgb, transfer, primaries, torch_module):
         if linear.device.type == "mps" and primaries == "bt2020":
             linear = _mps_bt2020_to_bt709_gamut(linear, torch_module)
         else:
-            matrix = torch_module.tensor(gamut_matrix, dtype=linear.dtype, device=linear.device)
-            linear = torch_module.matmul(matrix, linear.reshape(3, -1)).reshape_as(linear)
+            # Not matmul: cuBLAS crashes on PCs where AVX-512 is turned off.
+            red, green, blue = linear.unbind(0)
+            linear = torch_module.stack([r * red + g * green + b * blue for r, g, b in gamut_matrix])
             luminance = (
                 linear
                 * torch_module.tensor(

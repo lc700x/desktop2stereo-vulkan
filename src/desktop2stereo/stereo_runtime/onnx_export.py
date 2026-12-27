@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import ctypes
+import json
+import os
+import subprocess
+import sys
 import warnings
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -12,7 +17,7 @@ from utils.cpu_warnings import describe_tensor, warn_cpu_operation
 OnnxDtypeMode = Literal["auto", "fp16", "fp32"]
 
 from .model_capabilities import FORCE_FP32_KEYWORDS
-from .progress import activity_progress, status_write
+from .progress import activity_progress, progress_write, status_write
 
 
 @dataclass(frozen=True)
@@ -48,6 +53,54 @@ def choose_export_dtype(model_id: str, device, requested: OnnxDtypeMode) -> tupl
     if any(keyword in model_lower for keyword in FORCE_FP32_KEYWORDS):
         return torch.float32, "fp32", "auto: model requires fp32"
     return torch.float16, "fp16", "auto: CUDA default"
+
+
+_EXPORT_RESULT_PREFIX = "[D2S_EXPORT_RESULT] "
+_EXPORT_CHILD_CODE = f"""
+import json, sys
+request = json.load(sys.stdin)
+sys.path[:] = request["sys_path"]
+from stereo_runtime.onnx_export import export_depth_model_onnx
+result = export_depth_model_onnx(**request["export"], isolate_gpu_crash=False)
+print({_EXPORT_RESULT_PREFIX!r} + json.dumps(vars(result), default=str), flush=True)
+"""
+
+
+def _avx512_is_off() -> bool:
+    """Return whether cuBLAS might crash here: it can use AVX-512 even when Windows reports it off."""
+    pf_avx512f_instructions_available = 41
+    return (
+        os.name == "nt"
+        and torch.version.cuda is not None
+        and not ctypes.windll.kernel32.IsProcessorFeaturePresent(pf_avx512f_instructions_available)
+    )
+
+
+def _export_in_child_process(export_kwargs: dict) -> tuple[OnnxExportResult | None, bool]:
+    """Export in a child process and return its result and whether it hit an illegal instruction.
+
+    An illegal instruction ends the process and cannot be caught, so only a child can survive it.
+    """
+    result = None
+    with subprocess.Popen(
+        # faulthandler turns the illegal instruction into exit code 3.
+        [sys.executable, "-X", "faulthandler", "-X", "utf8", "-c", _EXPORT_CHILD_CODE],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    ) as child:
+        child.stdin.write(json.dumps({"sys_path": sys.path, "export": export_kwargs}, default=str))
+        child.stdin.close()
+        for line in child.stdout:
+            if line.startswith(_EXPORT_RESULT_PREFIX):
+                fields = json.loads(line.removeprefix(_EXPORT_RESULT_PREFIX))
+                result = OnnxExportResult(**{**fields, "output_path": Path(fields["output_path"])})
+            else:
+                progress_write(line.rstrip("\n"))
+    return result, child.returncode in (3, 0xC000001D)
 
 
 def _extract_depth_output(output):
@@ -583,16 +636,43 @@ def export_depth_model_onnx(
     local_files_only: bool = False,
     force_download: bool = True,
     auto_model_cls=None,
+    isolate_gpu_crash: bool = True,
 ) -> OnnxExportResult:
     import torch
 
+    custom_model_cls = auto_model_cls is not None
     if auto_model_cls is None:
         from transformers import AutoModelForDepthEstimation
 
         auto_model_cls = AutoModelForDepthEstimation
 
     device_obj = torch.device(device if device == "cpu" or torch.cuda.is_available() else "cpu")
+    # Choose the dtype for the requested device: the exported graph still runs on the GPU.
     dtype_obj, dtype_name, dtype_reason = choose_export_dtype(model_id, device_obj, dtype)
+    if isolate_gpu_crash and device_obj.type == "cuda" and not custom_model_cls and _avx512_is_off():
+        result, crashed = _export_in_child_process(
+            {
+                "model_id": model_id,
+                "output_path": output_path,
+                "cache_dir": cache_dir,
+                "model_name": model_name,
+                "device": device,
+                "height": height,
+                "width": width,
+                "dtype": dtype,
+                "local_files_only": local_files_only,
+                "force_download": force_download,
+            }
+        )
+        if result is not None:
+            return result
+        if crashed:
+            device_obj = torch.device("cpu")
+            status_write(
+                "GPU conversion crashed because AVX-512 is off on this PC. Retrying on the CPU; "
+                "this is slower but only happens once per model and size."
+            )
+        # Any other failure: export here on the GPU so the real error reaches the caller.
     output_path = Path(output_path)
     cache_dir = Path(cache_dir)
 

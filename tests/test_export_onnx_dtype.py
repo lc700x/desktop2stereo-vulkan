@@ -1,12 +1,14 @@
 import sys
 from pathlib import Path
 
+import pytest
 import torch
 from path_config import APP_ROOT
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP_ROOT))
 
+from stereo_runtime import onnx_export
 from stereo_runtime.model_artifacts import artifact_paths_for_model
 from stereo_runtime.model_impl.video_depth_anything.vda2_s import VideoDepthAnything
 from stereo_runtime.onnx_export import (
@@ -35,6 +37,49 @@ def test_choose_export_dtype_auto_cpu_uses_fp32():
     assert dtype == torch.float32
     assert name == "fp32"
     assert "non-CUDA" in reason
+
+
+@pytest.mark.parametrize(("crashed", "expected_device"), [(True, "cpu"), (False, "cuda")])
+def test_export_retries_on_cpu_only_after_illegal_instruction(monkeypatch, tmp_path, crashed, expected_device):
+    class StopAfterLoad(Exception):
+        pass
+
+    seen = {}
+
+    def fake_load(*_args, **kwargs):
+        seen.update(kwargs)
+        raise StopAfterLoad
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(onnx_export, "_avx512_is_off", lambda: True)
+    monkeypatch.setattr(onnx_export, "_export_in_child_process", lambda _kwargs: (None, crashed))
+    monkeypatch.setattr(onnx_export, "load_model_for_dtype", fake_load)
+
+    with pytest.raises(StopAfterLoad):
+        export_depth_model_onnx(
+            model_id="lc700x/Distill-Any-Depth-Base-hf",
+            output_path=tmp_path / "model_fp16_294x518.onnx",
+            cache_dir=tmp_path,
+        )
+
+    assert seen["device"] == torch.device(expected_device)
+    assert seen["dtype"] == torch.float16
+
+
+def test_export_uses_child_gpu_result_without_exporting_again(monkeypatch, tmp_path):
+    result = onnx_export.OnnxExportResult(tmp_path / "model.onnx", "fp16", "auto", "ok", 1.0)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(onnx_export, "_avx512_is_off", lambda: True)
+    monkeypatch.setattr(onnx_export, "_export_in_child_process", lambda _kwargs: (result, False))
+
+    assert (
+        export_depth_model_onnx(
+            model_id="lc700x/Distill-Any-Depth-Base-hf",
+            output_path=result.output_path,
+            cache_dir=tmp_path,
+        )
+        is result
+    )
 
 
 def test_choose_export_dtype_force_fp32_keyword():
