@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import os
 import statistics
+import subprocess
 import sys
 import time
 from itertools import pairwise
@@ -220,32 +221,118 @@ def test_sdr_direct_output_frame_matches_legacy_reader(monkeypatch):
     assert direct_bytes == legacy_bytes
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="AVFoundation is macOS-only")
-def test_mkv_remux_keeps_video_on_container_copy_path(monkeypatch, tmp_path):
-    import capture.native.macos_media_player as media_player
+_MKV_SECONDS = 6.0
+_MKV_CLIPS = {
+    # Open GOPs make most seek points CRA pictures with undecodable leading frames.
+    "hevc-hdr-dts": [
+        "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1",
+        "-x265-params", "log-level=error:keyint=24:min-keyint=24:open-gop=1:bframes=4",
+        "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+        "-c:a", "dca", "-strict", "-2",
+    ],
+    "h264-sdr-aac": ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "24", "-bf", "3", "-c:a", "aac"],
+}
 
-    source = tmp_path / "sample.mkv"
-    source.write_bytes(b"matroska fixture")
-    calls = []
 
-    def fake_run(command, **kwargs):
-        calls.append((command, kwargs))
-        Path(command[-1]).write_bytes(b"mp4 fixture")
-        return SimpleNamespace(returncode=0, stderr="")
+@pytest.fixture(scope="module", params=sorted(_MKV_CLIPS))
+def mkv_clip(request, tmp_path_factory):
+    if sys.platform != "darwin":
+        pytest.skip("AVFoundation is macOS-only")
+    from capture.native.macos_media_player import _ffmpeg_sdk
 
-    monkeypatch.setattr(media_player, "_ffmpeg_binary", lambda: "/test/ffmpeg")
-    monkeypatch.setattr(media_player.subprocess, "run", fake_run)
-
-    remuxed, temporary_dir = media_player._prepare_media_asset(source)
     try:
-        assert remuxed.endswith(".mp4")
-        assert temporary_dir is not None
-        command, kwargs = calls[0]
-        assert "-c" in command and command[command.index("-c") + 1] == "copy"
-        assert "-map" in command and "0:v:0" in command
-        assert kwargs["timeout"] == 120
+        ffmpeg = _ffmpeg_sdk() / "bin" / "ffmpeg"
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    path = tmp_path_factory.mktemp("mkv") / f"{request.param}.mkv"
+    result = subprocess.run(
+        [
+            str(ffmpeg), "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"testsrc2=size=640x360:rate=24:duration={_MKV_SECONDS}",
+            "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={_MKV_SECONDS}",
+            "-ac", "2", *_MKV_CLIPS[request.param], str(path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"bundled FFmpeg cannot encode the fixture: {result.stderr[-500:]}")
+    return str(path), "hdr" in request.param
+
+
+def _pull(player, seconds: float, *, stop_after: int | None = None) -> list[tuple[float, float]]:
+    """Return (presentation time, clock) for the frames handed out."""
+    frames = []
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and len(frames) != stop_after:
+        frame = player.copy_frame()
+        if frame is None:
+            time.sleep(0.002)
+            continue
+        frames.append((frame.presentation_time, player.position))
+        frame.release()
+    return frames
+
+
+@pytest.mark.parametrize("audio_enabled", [True, False])
+def test_mkv_plays_in_place_in_order_on_the_clock(mkv_clip, audio_enabled):
+    from capture.native.macos_media_player import MacOSMediaPlayer
+
+    path, hdr = mkv_clip
+    directory = Path(path).parent
+    before = sorted(directory.iterdir())
+    player = MacOSMediaPlayer(path, hdr=hdr, audio_enabled=audio_enabled)
+    try:
+        player.set_audio(0.0, True)
+        assert player.duration == pytest.approx(_MKV_SECONDS, abs=0.1)
+        frames = _pull(player, 2.0)
     finally:
-        media_player._cleanup_media_asset(temporary_dir)
+        player.close()
+
+    assert sorted(directory.iterdir()) == before
+    assert len(frames) >= 40
+    assert frames[0][0] < 0.1
+    assert all(after[0] > earlier[0] for earlier, after in pairwise(frames))
+    assert statistics.median(abs(pts - clock) for pts, clock in frames) <= 0.10
+
+
+def test_mkv_seek_pause_and_restart(mkv_clip):
+    from capture.native.macos_media_player import MacOSMediaPlayer
+
+    path, hdr = mkv_clip
+    player = MacOSMediaPlayer(path, hdr=hdr, audio_enabled=True)
+    try:
+        player.set_audio(0.0, True)
+        for target in (3.3, 1.7, 4.5):
+            player.seek(target)
+            frames = _pull(player, 3.0, stop_after=8)
+            assert len(frames) == 8, target
+            assert target - 0.001 <= frames[0][0] <= target + 0.2, target
+            assert all(after[0] > earlier[0] for earlier, after in pairwise(frames))
+
+        player.set_playing(False)
+        time.sleep(0.1)
+        held = player.position
+        time.sleep(0.2)
+        assert player.position == pytest.approx(held, abs=0.005)
+
+        player.seek(2.5)
+        paused = _pull(player, 2.0, stop_after=1)
+        assert paused and paused[0][0] == pytest.approx(2.5, abs=0.05)
+
+        # Play out the file, then restart the way the media source loops it.
+        player.seek(_MKV_SECONDS - 0.4)
+        player.set_playing(True)
+        tail = _pull(player, 1.0)
+        assert tail and tail[-1][0] > _MKV_SECONDS - 0.15
+        assert player.position >= player.duration - 0.01
+        player.seek(0.0)
+        player.set_playing(True)
+        restarted = _pull(player, 3.0, stop_after=5)
+        assert len(restarted) == 5 and restarted[0][0] < 0.1
+    finally:
+        player.close()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="AVFoundation is macOS-only")
@@ -291,3 +378,31 @@ def test_sdr_direct_output_seek_after_eof_starts_fresh_timeline():
         assert all(after > before for before, after in pairwise(new_pts))
     finally:
         player.close()
+
+
+def test_mac_media_holds_the_film_until_its_first_picture_is_presented():
+    from capture.media import MediaCaptureSource
+
+    calls = []
+    player = SimpleNamespace(
+        position=12.0,
+        seek=lambda position: calls.append(("seek", position)),
+        set_playing=lambda playing: calls.append(("playing", playing)),
+    )
+    source = MediaCaptureSource.__new__(MediaCaptureSource)
+    source._macos_preroll = True
+    source._macos_preroll_deadline = time.monotonic() + 60.0
+    source._macos_preroll_frame_at = None
+
+    source._service_macos_preroll(player)
+    assert calls == []  # the first picture is still decoding: do not restart it
+
+    source._macos_preroll_frame_at = time.monotonic() - 1.0
+    source._service_macos_preroll(player)
+    source._service_macos_preroll(player)
+    assert calls == [("seek", 12.0)]
+
+    source._macos_preroll = False  # what a reported presentation does
+    source._service_macos_preroll(player)
+    source._service_macos_preroll(player)
+    assert calls == [("seek", 12.0), ("playing", True)]

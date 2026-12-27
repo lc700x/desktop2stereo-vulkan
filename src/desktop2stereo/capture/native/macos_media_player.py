@@ -15,110 +15,55 @@ from pathlib import Path
 _NATIVE_DIR = Path(__file__).resolve().parent
 _SOURCE = _NATIVE_DIR / "macos_media_player.mm"
 _HEADER = _NATIVE_DIR / "macos_media_player.h"
-_LIBRARY = None
+_MKV_SOURCE = _NATIVE_DIR / "macos_media_mkv.mm"
+_MKV_HEADER = _NATIVE_DIR / "macos_media_mkv.h"
+_LIBRARIES: dict[bool, ctypes.CDLL] = {}
 _LIBRARY_LOCK = threading.Lock()
 _MATROSKA_SUFFIXES = {".mkv", ".mk3d"}
 
 
-def _ffmpeg_binary() -> str | None:
-    configured = os.environ.get("D2S_FFMPEG_PATH", "").strip()
-    candidates = [Path(configured)] if configured else []
+def _ffmpeg_sdk() -> Path:
+    """Directory of the bundled FFmpeg headers and libraries, unpacked if needed."""
     runtime_root = Path(
         os.environ.get(
             "D2S_STREAMING_RUNTIME_DIR",
             Path(__file__).resolve().parents[2] / "streaming" / "rtmp",
         )
     )
-    executable = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
-    candidates.append(runtime_root / "ffmpeg" / "bin" / executable)
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
-    found = shutil.which(executable)
-    if found:
-        return found
-    from ..media import _unpack_bundled_ffmpeg
+    sdk = runtime_root / "ffmpeg"
+    if not (sdk / "include" / "libavformat").is_dir():
+        from ..media import _unpack_bundled_ffmpeg
 
-    unpacked = _unpack_bundled_ffmpeg(runtime_root)
-    return str(unpacked) if unpacked else None
+        _unpack_bundled_ffmpeg(runtime_root)
+    if not (sdk / "include" / "libavformat").is_dir() or not (sdk / "lib").is_dir():
+        raise RuntimeError("MKV playback requires the bundled FFmpeg libraries")
+    return sdk
 
 
-def _prepare_media_asset(path: str | os.PathLike[str]) -> tuple[str, str | None]:
-    """Make Matroska readable by AVFoundation without decoding video pixels."""
-    source = Path(path).expanduser().resolve()
-    if source.suffix.casefold() not in _MATROSKA_SUFFIXES:
-        return str(source), None
-    ffmpeg = _ffmpeg_binary()
-    if not ffmpeg:
-        raise RuntimeError(
-            "MKV playback requires the bundled FFmpeg remuxer; no ffmpeg executable was found"
-        )
-    temporary_dir = tempfile.mkdtemp(prefix="d2s-macos-mkv-")
-    destination = Path(temporary_dir) / f"{source.stem}.mp4"
-    command = [
-        ffmpeg,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostdin",
-        "-y",
-        "-i",
-        str(source),
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a?",
-        "-map_metadata",
-        "0",
-        "-map_chapters",
-        "0",
-        "-c",
-        "copy",
-        "-movflags",
-        "+faststart",
-        str(destination),
-    ]
-    try:
-        result = subprocess.run(
-            command,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        shutil.rmtree(temporary_dir, ignore_errors=True)
-        raise RuntimeError(f"MKV container remux failed: {exc}") from exc
-    if result.returncode != 0 or not destination.is_file():
-        detail = (result.stderr or "").strip() or "FFmpeg produced no MP4 output"
-        shutil.rmtree(temporary_dir, ignore_errors=True)
-        raise RuntimeError(f"MKV container remux failed: {detail}")
-    return str(destination), temporary_dir
-
-
-def _cleanup_media_asset(temporary_dir: str | None) -> None:
-    if temporary_dir:
-        shutil.rmtree(temporary_dir, ignore_errors=True)
-
-
-def _cache_path() -> Path:
+def _cache_path(ffmpeg_sdk: Path | None = None) -> Path:
     override = os.environ.get("D2S_MEDIA_NATIVE_CACHE")
     root = (
         Path(override).expanduser()
         if override
         else Path.home() / "Library" / "Caches" / "desktop2stereo" / "media"
     )
-    digest = hashlib.sha256(_SOURCE.read_bytes() + _HEADER.read_bytes()).hexdigest()[:16]
-    return root / f"libd2s_media-{platform.machine()}-{digest}.dylib"
+    content = _SOURCE.read_bytes() + _HEADER.read_bytes()
+    name = "libd2s_media"
+    if ffmpeg_sdk is not None:
+        # The library path is linked into the build, so it is part of the key.
+        content += _MKV_SOURCE.read_bytes() + _MKV_HEADER.read_bytes() + str(ffmpeg_sdk).encode()
+        name = "libd2s_media_mkv"
+    digest = hashlib.sha256(content).hexdigest()[:16]
+    return root / f"{name}-{platform.machine()}-{digest}.dylib"
 
 
-def _build_library() -> tuple[Path, str | None]:
+def _build_library(ffmpeg_sdk: Path | None = None) -> tuple[Path, str | None]:
     if platform.system() != "Darwin":
         raise RuntimeError("native AVFoundation media playback is available only on macOS")
     clang = shutil.which("clang++")
     if clang is None:
         raise RuntimeError("clang++ is unavailable for the native AVFoundation media bridge")
-    target = _cache_path()
+    target = _cache_path(ffmpeg_sdk)
     if target.is_file():
         return target, None
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -146,6 +91,20 @@ def _build_library() -> tuple[Path, str | None]:
             "-o",
             str(temporary),
         ]
+        if ffmpeg_sdk is not None:
+            library_dir = str(ffmpeg_sdk / "lib")
+            command[command.index("-o") : command.index("-o")] = [
+                str(_MKV_SOURCE),
+                "-DD2S_WITH_FFMPEG",
+                "-D__STDC_CONSTANT_MACROS",
+                f"-I{ffmpeg_sdk / 'include'}",
+                f"-L{library_dir}",
+                "-lavformat",
+                "-lavcodec",
+                "-lavutil",
+                "-lswresample",
+                f"-Wl,-rpath,{library_dir}",
+            ]
         try:
             sdk = subprocess.run(
                 ["xcrun", "--sdk", "macosx", "--show-sdk-path"],
@@ -172,14 +131,13 @@ def _build_library() -> tuple[Path, str | None]:
     return target, None
 
 
-def _load_library():
-    global _LIBRARY
-    if _LIBRARY is not None:
-        return _LIBRARY
+def _load_library(matroska: bool = False):
+    if matroska in _LIBRARIES:
+        return _LIBRARIES[matroska]
     with _LIBRARY_LOCK:
-        if _LIBRARY is not None:
-            return _LIBRARY
-        path, _reason = _build_library()
+        if matroska in _LIBRARIES:
+            return _LIBRARIES[matroska]
+        path, _reason = _build_library(_ffmpeg_sdk() if matroska else None)
         library = ctypes.CDLL(str(path))
         library.d2s_media_player_create.argtypes = [
             ctypes.c_char_p,
@@ -220,7 +178,7 @@ def _load_library():
         library.d2s_media_player_last_error.restype = ctypes.c_char_p
         library.d2s_media_player_destroy.argtypes = [ctypes.c_void_p]
         library.d2s_media_player_destroy.restype = None
-        _LIBRARY = library
+        _LIBRARIES[matroska] = library
         return library
 
 
@@ -270,12 +228,10 @@ class MacOSMediaPlayer:
         self._handle = None
         self.output_size = output_size
         width, height = output_size or (0, 0)
-        self._temporary_asset_dir = None
-        self._library = _load_library()
+        self._library = _load_library(Path(path).suffix.casefold() in _MATROSKA_SUFFIXES)
         error = ctypes.create_string_buffer(1024)
-        asset_path, self._temporary_asset_dir = _prepare_media_asset(path)
         handle = self._library.d2s_media_player_create(
-            asset_path.encode("utf-8"),
+            str(Path(path).expanduser().resolve()).encode("utf-8"),
             int(hdr),
             int(audio_enabled),
             int(width),
@@ -285,8 +241,6 @@ class MacOSMediaPlayer:
         )
         if not handle:
             message = error.value.decode(errors="replace")
-            _cleanup_media_asset(self._temporary_asset_dir)
-            self._temporary_asset_dir = None
             raise RuntimeError(message or "AVFoundation media player creation failed")
         self._handle = ctypes.c_void_p(handle)
         self.hdr = bool(hdr)
@@ -359,8 +313,6 @@ class MacOSMediaPlayer:
         handle, self._handle = self._handle, None
         if handle:
             self._library.d2s_media_player_destroy(handle)
-        temporary_dir, self._temporary_asset_dir = self._temporary_asset_dir, None
-        _cleanup_media_asset(temporary_dir)
 
     def __del__(self):
         self.close()

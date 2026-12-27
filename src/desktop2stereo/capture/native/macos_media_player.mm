@@ -16,6 +16,12 @@
 
 #import <dispatch/dispatch.h>
 
+#ifdef D2S_WITH_FFMPEG
+#import "macos_media_mkv.h"
+#else
+struct D2SMkv;
+#endif
+
 // Decoded frames held for presentation-order sorting and the next due time.
 #define D2S_FRAME_QUEUE_CAPACITY 32
 
@@ -33,6 +39,10 @@
 @end
 
 struct D2SMediaPlayer {
+    // Set for Matroska files, which replace the AVFoundation objects below.
+    D2SMkv *mkv;
+    int reorder_depth;
+    int decode_errors;
     __strong AVPlayer *player;
     __strong AVPlayerItem *item;
     __strong AVAsset *asset;
@@ -108,6 +118,29 @@ static void d2s_media_disable_video_track(D2SMediaPlayer *context) {
             item_track.enabled = NO;
         }
     }
+}
+
+static double d2s_media_time(D2SMediaPlayer *context) {
+#ifdef D2S_WITH_FFMPEG
+    if (context->mkv != NULL) return d2s_mkv_time(context->mkv);
+#endif
+    const CMTime time = context->player.currentTime;
+    return CMTIME_IS_NUMERIC(time) ? CMTimeGetSeconds(time) : NAN;
+}
+
+static float d2s_media_rate(D2SMediaPlayer *context) {
+#ifdef D2S_WITH_FFMPEG
+    if (context->mkv != NULL) return d2s_mkv_rate(context->mkv);
+#endif
+    return context->player.rate;
+}
+
+// Presentation time up to which queued frames are in final order. Holds lock.
+static double d2s_media_horizon(D2SMediaPlayer *context) {
+    if (context->mkv == NULL) return context->decode_horizon;
+    // Matroska has no decode times: allow for the stream's reorder depth.
+    const int index = context->queued_count - 1 - context->reorder_depth;
+    return index >= 0 ? context->queued_pts[index] : -INFINITY;
 }
 
 static void d2s_media_reset_reader(D2SMediaPlayer *context) {
@@ -319,6 +352,10 @@ static BOOL d2s_media_decode_sample(D2SMediaPlayer *context, CMSampleBufferRef s
         context->decode_horizon = fmax(context->decode_horizon, CMTimeGetSeconds(decode_time));
         os_unfair_lock_unlock(&context->decoder_lock);
     }
+    if (decode_status != noErr && context->mkv != NULL && ++context->decode_errors < 30) {
+        return YES;  // a damaged or unreferenced picture: carry on with the next
+    }
+    if (decode_status == noErr) context->decode_errors = 0;
     if (decode_status != noErr) {
         d2s_media_set_error(
             context,
@@ -330,7 +367,17 @@ static BOOL d2s_media_decode_sample(D2SMediaPlayer *context, CMSampleBufferRef s
 }
 
 static BOOL d2s_media_start_reader(D2SMediaPlayer *context, CMTime start_time) {
-    if (context == NULL || context->asset == nil) return NO;
+    if (context == NULL) return NO;
+#ifdef D2S_WITH_FFMPEG
+    if (context->mkv != NULL) {
+        d2s_media_reset_reader(context);
+        context->frame_floor = CMTimeGetSeconds(start_time);
+        if (d2s_mkv_seek_video(context->mkv, context->frame_floor)) return YES;
+        d2s_media_set_error(context, @"MKV seek failed");
+        return NO;
+    }
+#endif
+    if (context->asset == nil) return NO;
     d2s_media_reset_reader(context);
     AVAssetTrack *track = [[context->asset tracksWithMediaType:AVMediaTypeVideo] firstObject];
     if (track == nil) {
@@ -395,15 +442,26 @@ static void d2s_media_decode_ahead(D2SMediaPlayer *context) {
         @autoreleasepool {
             os_unfair_lock_lock(&context->decoder_lock);
             const BOOL done = context->decode_cancel || context->decode_failed ||
-                context->reader_eof || context->decode_horizon >= context->decode_target;
+                context->reader_eof || d2s_media_horizon(context) >= context->decode_target;
             if (done) context->decode_busy = NO;
             os_unfair_lock_unlock(&context->decoder_lock);
             if (done) return;
-            CMSampleBufferRef sample = d2s_media_next_reader_sample(context);
+            CMSampleBufferRef sample = NULL;
             BOOL failed = NO;
-            if (sample == NULL) {
-                failed = context->reader.status == AVAssetReaderStatusFailed;
-            } else {
+#ifdef D2S_WITH_FFMPEG
+            if (context->mkv != NULL) {
+                bool read_failed = false;
+                sample = d2s_mkv_next_video(context->mkv, &read_failed);
+                failed = read_failed;
+                if (failed) d2s_media_set_error(context, @"MKV read failed");
+                else if (sample == NULL) context->reader_eof = YES;
+            } else
+#endif
+            {
+                sample = d2s_media_next_reader_sample(context);
+                failed = sample == NULL && context->reader.status == AVAssetReaderStatusFailed;
+            }
+            if (sample != NULL) {
                 failed = !d2s_media_decode_sample(context, sample);
                 CFRelease(sample);
             }
@@ -421,12 +479,12 @@ static void d2s_media_decode_ahead(D2SMediaPlayer *context) {
 static int d2s_media_take_due_frame(D2SMediaPlayer *context, double now,
                                     CVPixelBufferRef *frame, double *pts) {
     // While playing, a frame may go out this far ahead to cover processing latency.
-    const double latest = now + (context->player.rate > 0.0f ? 0.05 : 0.001);
+    const double latest = now + (d2s_media_rate(context) > 0.0f ? 0.05 : 0.001);
     CVPixelBufferRef due = NULL;
     double due_pts = 0.0;
     os_unfair_lock_lock(&context->decoder_lock);
     while (context->queued_count > 0 && context->queued_pts[0] <= latest &&
-           (context->reader_eof || context->queued_pts[0] <= context->decode_horizon)) {
+           (context->reader_eof || context->queued_pts[0] <= d2s_media_horizon(context))) {
         if (context->queued_pts[0] < context->frame_floor - 0.001) {
             CVPixelBufferRelease(context->queued_frames[0]);
         } else {
@@ -443,7 +501,7 @@ static int d2s_media_take_due_frame(D2SMediaPlayer *context, double now,
     // A paused seek can land between two frames: show the first one after it.
     if (due == NULL && !context->has_last_frame_pts && context->queued_count > 0 &&
         context->queued_pts[0] >= context->frame_floor - 0.001 &&
-        (context->reader_eof || context->queued_pts[0] <= context->decode_horizon)) {
+        (context->reader_eof || context->queued_pts[0] <= d2s_media_horizon(context))) {
         due = context->queued_frames[0];
         due_pts = context->queued_pts[0];
         --context->queued_count;
@@ -457,7 +515,7 @@ static int d2s_media_take_due_frame(D2SMediaPlayer *context, double now,
     // least a few frames on so a paused seek has one to show.
     context->decode_target = latest + 0.1;
     const BOOL start = !context->decode_busy && !failed && !context->reader_eof &&
-        context->decode_horizon < context->decode_target;
+        d2s_media_horizon(context) < context->decode_target;
     if (start) context->decode_busy = YES;
     os_unfair_lock_unlock(&context->decoder_lock);
     if (start) {
@@ -532,6 +590,31 @@ void *d2s_media_player_create(const char *path, int32_t hdr,
                                        @"media path is not valid UTF-8");
             return NULL;
         }
+#ifdef D2S_WITH_FFMPEG
+        // This build of the bridge is only loaded for Matroska files.
+        D2SMkv *mkv = d2s_mkv_open(path, audio_enabled != 0, error_buffer, error_capacity);
+        if (mkv == NULL) return NULL;
+        D2SMediaPlayer *matroska = (D2SMediaPlayer *)calloc(1, sizeof(D2SMediaPlayer));
+        if (matroska == NULL) {
+            d2s_mkv_close(mkv);
+            d2s_media_set_create_error(error_buffer, error_capacity, @"MKV player allocation failed");
+            return NULL;
+        }
+        matroska->mkv = mkv;
+        matroska->hdr = hdr != 0;
+        matroska->output_width = output_width;
+        matroska->output_height = output_height;
+        matroska->reorder_depth = d2s_mkv_reorder_depth(mkv);
+        matroska->seek_target = -1.0;
+        matroska->decode_queue = dispatch_queue_create(
+            "com.desktop2stereo.media.decode",
+            dispatch_queue_attr_make_with_qos_class(
+                DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+        d2s_media_reset_reader(matroska);
+        d2s_mkv_seek_clock(mkv, 0.0);
+        d2s_mkv_set_playing(mkv, true);
+        return matroska;
+#endif
         NSURL *url = [NSURL fileURLWithPath:path_string];
         // HDR frames come from the VideoToolbox reader, which scales them itself.
         NSMutableDictionary *pixel_buffer_attributes = hdr == 0
@@ -655,7 +738,8 @@ int32_t d2s_media_player_copy_frame(void *handle, void **pixel_buffer,
         }
         *pixel_buffer = NULL;
         *presentation_time = 0.0;
-        AVPlayerItemStatus status = context->item.status;
+        AVPlayerItemStatus status = context->mkv != NULL
+            ? AVPlayerItemStatusReadyToPlay : context->item.status;
         if (status == AVPlayerItemStatusUnknown) {
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, true);
             status = context->item.status;
@@ -741,10 +825,9 @@ int32_t d2s_media_player_copy_frame(void *handle, void **pixel_buffer,
             return 0;
         }
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, true);
-        if (context->reader_output != nil) {
-            CMTime current_time = context->player.currentTime;
-            if (!CMTIME_IS_NUMERIC(current_time)) return 0;
-            double current_seconds = CMTimeGetSeconds(current_time);
+        if (context->mkv != NULL || context->reader_output != nil) {
+            double current_seconds = d2s_media_time(context);
+            if (!isfinite(current_seconds)) return 0;
             // The seek is asynchronous: decoding towards the old clock would
             // race through the restarted timeline, so hold the target until
             // the player arrives (or give up waiting).
@@ -836,7 +919,14 @@ void d2s_media_player_release_frame(void *pixel_buffer) {
 int32_t d2s_media_player_set_playing(void *handle, int32_t playing) {
     @autoreleasepool {
         D2SMediaPlayer *context = (D2SMediaPlayer *)handle;
-        if (context == NULL || context->player == nil) return -1;
+        if (context == NULL) return -1;
+#ifdef D2S_WITH_FFMPEG
+        if (context->mkv != NULL) {
+            d2s_mkv_set_playing(context->mkv, playing != 0);
+            return 0;
+        }
+#endif
+        if (context->player == nil) return -1;
         if (playing) {
             if (!context->direct_frame_seen) {
                 context->direct_started_at = CFAbsoluteTimeGetCurrent();
@@ -852,7 +942,17 @@ int32_t d2s_media_player_set_playing(void *handle, int32_t playing) {
 int32_t d2s_media_player_seek(void *handle, double position) {
     @autoreleasepool {
         D2SMediaPlayer *context = (D2SMediaPlayer *)handle;
-        if (context == NULL || context->player == nil || !isfinite(position)) return -1;
+        if (context == NULL || !isfinite(position)) return -1;
+#ifdef D2S_WITH_FFMPEG
+        if (context->mkv != NULL) {
+            const double target = MAX(0.0, position);
+            context->has_last_frame_pts = NO;
+            if (!d2s_media_start_reader(context, CMTimeMakeWithSeconds(target, 90000))) return -1;
+            d2s_mkv_seek_clock(context->mkv, target);
+            return 0;
+        }
+#endif
+        if (context->player == nil) return -1;
         [context->item cancelPendingSeeks];
         context->has_last_frame_pts = NO;
         CMTime target = CMTimeMakeWithSeconds(MAX(0.0, position), 600);
@@ -877,7 +977,14 @@ int32_t d2s_media_player_seek(void *handle, double position) {
 int32_t d2s_media_player_set_audio(void *handle, double volume, int32_t muted) {
     @autoreleasepool {
         D2SMediaPlayer *context = (D2SMediaPlayer *)handle;
-        if (context == NULL || context->player == nil || !isfinite(volume)) return -1;
+        if (context == NULL || !isfinite(volume)) return -1;
+#ifdef D2S_WITH_FFMPEG
+        if (context->mkv != NULL) {
+            d2s_mkv_set_volume(context->mkv, (float)fmin(1.0, fmax(0.0, volume)), muted != 0);
+            return 0;
+        }
+#endif
+        if (context->player == nil) return -1;
         context->player.volume = (float)fmin(1.0, fmax(0.0, volume));
         context->player.muted = muted != 0;
         return 0;
@@ -886,13 +993,16 @@ int32_t d2s_media_player_set_audio(void *handle, double volume, int32_t muted) {
 
 double d2s_media_player_position(void *handle) {
     D2SMediaPlayer *context = (D2SMediaPlayer *)handle;
-    if (context == NULL || context->player == nil) return 0.0;
-    CMTime position = context->player.currentTime;
-    return CMTIME_IS_NUMERIC(position) ? CMTimeGetSeconds(position) : 0.0;
+    if (context == NULL || (context->mkv == NULL && context->player == nil)) return 0.0;
+    const double position = d2s_media_time(context);
+    return isfinite(position) ? position : 0.0;
 }
 
 double d2s_media_player_duration(void *handle) {
     D2SMediaPlayer *context = (D2SMediaPlayer *)handle;
+#ifdef D2S_WITH_FFMPEG
+    if (context != NULL && context->mkv != NULL) return d2s_mkv_duration(context->mkv);
+#endif
     if (context == NULL || context->item == nil) return 0.0;
     CMTime duration = context->item.duration;
     return CMTIME_IS_NUMERIC(duration) ? CMTimeGetSeconds(duration) : 0.0;
@@ -900,6 +1010,7 @@ double d2s_media_player_duration(void *handle) {
 
 int32_t d2s_media_player_status(void *handle) {
     D2SMediaPlayer *context = (D2SMediaPlayer *)handle;
+    if (context != NULL && context->mkv != NULL) return AVPlayerItemStatusReadyToPlay;
     return context == NULL || context->item == nil
         ? -1 : (int32_t)context->item.status;
 }
@@ -924,6 +1035,9 @@ void d2s_media_player_destroy(void *handle) {
         D2SMediaPlayer *context = (D2SMediaPlayer *)handle;
         if (context == NULL) return;
         [context->player pause];
+#ifdef D2S_WITH_FFMPEG
+        if (context->mkv != NULL) d2s_mkv_set_playing(context->mkv, false);
+#endif
         d2s_media_reset_reader(context);
         if (context->transfer_session != NULL) {
             VTPixelTransferSessionInvalidate(context->transfer_session);
@@ -940,6 +1054,9 @@ void d2s_media_player_destroy(void *handle) {
         context->output_delegate = nil;
         context->output_queue = nil;
         context->decode_queue = nil;
+#ifdef D2S_WITH_FFMPEG
+        d2s_mkv_close(context->mkv);
+#endif
         free(context);
     }
 }

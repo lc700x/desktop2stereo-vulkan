@@ -49,6 +49,12 @@ _CUVID_DECODERS = {
 }
 
 
+# How often a held macOS picture is offered again, and the longest it is held
+# (a first-time CoreML conversion takes a couple of minutes).
+_MACOS_PREROLL_REPEAT_S = 0.5
+_MACOS_PREROLL_LIMIT_S = 300.0
+
+
 class _HardwareDecodeUnavailable(RuntimeError):
     pass
 
@@ -1148,6 +1154,10 @@ class MediaCaptureSource:
                 "p010_cv_pixel_buffer" if self.hdr else "bgra_cv_pixel_buffer"
             )
             self.grab_native_zero_copy = self._grab_macos_native_frame
+            # Model loading takes seconds: hold the film on its first picture
+            # until the viewer reports it. Streamers never report one.
+            self._macos_preroll = bool(getattr(self.config, "media_presentation_sync", False))
+            self._macos_preroll_deadline = time.monotonic() + _MACOS_PREROLL_LIMIT_S
             self._start_video(self.position, realtime=True)
             self._ready = True
             return
@@ -1193,7 +1203,8 @@ class MediaCaptureSource:
                 self.volume,
                 self.muted or not bool(getattr(self, "_audio_enabled", True)),
             )
-            native_player.set_playing(realtime)
+            native_player.set_playing(realtime and not getattr(self, "_macos_preroll", False))
+            self._macos_preroll_frame_at = None
             self._decode_backend = (
                 "avfoundation-p010-iosurface"
                 if self.hdr
@@ -1799,6 +1810,8 @@ class MediaCaptureSource:
         """Called after presentation; do not run decoder/audio setup on the XR thread."""
         if generation != self.media_generation or not math.isfinite(pts) or not math.isfinite(at):
             return
+        # The capture thread owns the player and starts it on its next grab.
+        self._macos_preroll = False
         with self._presentation_lock:
             if self.playing and getattr(self, "_presentation_clock_pending", False):
                 start_index = getattr(self, "_presentation_start_index", None)
@@ -2519,6 +2532,7 @@ class MediaCaptureSource:
     def _pause_playback(self) -> None:
         native_player = getattr(self, "_macos_media_player", None)
         if native_player is not None:
+            self._macos_preroll = self._macos_preroll_held = False
             self.position = native_player.position
             native_player.set_playing(False)
             self._position_anchor = self.position
@@ -2564,6 +2578,7 @@ class MediaCaptureSource:
                 self.volume,
                 self.muted or not bool(getattr(self, "_audio_enabled", True)),
             )
+            self._macos_preroll = self._macos_preroll_held = False
             native_player.set_playing(True)
             self.position = position
             self._position_anchor = position
@@ -3477,6 +3492,24 @@ class MediaCaptureSource:
         self._publish_state(force=True)
         return frame
 
+    def _service_macos_preroll(self, player) -> None:
+        """Offer the held picture again, or start the film once it has been shown."""
+        if getattr(self, "_macos_preroll", False):
+            now = time.monotonic()
+            if now < getattr(self, "_macos_preroll_deadline", 0.0):
+                self._macos_preroll_held = True
+                delivered = getattr(self, "_macos_preroll_frame_at", None)
+                # A paused player hands out one picture per seek, and the model
+                # may still be loading when the first one arrives.
+                if delivered is not None and now - delivered >= _MACOS_PREROLL_REPEAT_S:
+                    self._macos_preroll_frame_at = None
+                    player.seek(player.position)
+                return
+            self._macos_preroll = False
+        if getattr(self, "_macos_preroll_held", False):
+            self._macos_preroll_held = False
+            player.set_playing(True)
+
     def _grab_macos_native_frame(self, timeout: float = 0.0):
         if not self.playing or self._browser_mode:
             # Wait here, outside the control lock: the capture loop calls straight
@@ -3499,6 +3532,7 @@ class MediaCaptureSource:
                 player.close()
                 player = self._macos_media_player = self._create_macos_media_player()
                 self._start_video(position, realtime=True)
+            self._service_macos_preroll(player)
             deadline = time.perf_counter() + max(0.0, float(timeout))
             while True:
                 frame = player.copy_frame()
@@ -3516,6 +3550,8 @@ class MediaCaptureSource:
                     if self.duration > 0.0 and pts < self.duration - 0.1:
                         self._loop_seek_pending = False
                     self.position = pts
+                    if getattr(self, "_macos_preroll", False):
+                        self._macos_preroll_frame_at = time.monotonic()
                     self._current_source_frame_identity = (
                         self.media_generation,
                         index,
