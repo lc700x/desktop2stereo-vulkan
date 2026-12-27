@@ -705,34 +705,33 @@ class MoonlightSbsOutput:
         from streaming.aspect import presentation_blit_regions
 
         is_tab = mode.endswith("tab")
-        source = (width * 2, height) if mode == "full-sbs" else (width, height * 2)
-        regions = presentation_blit_regions(
+        source = (width, height * 2) if is_tab else (width * 2, height)
+        crop, viewport = presentation_blit_regions(
             source, (config.width, config.height), self.fit_mode, self.display_mode, (width, height),
-        )
-        eye_width = source[0] // 2 if not is_tab else source[0]
-        eye_height = source[1] // 2 if is_tab else source[1]
+        )[0]
         # Sunshine rejects a canvas larger than the request. Absolute input is
-        # normalized, so the viewports can be expressed in a smaller canvas.
+        # normalized, so the viewport can be expressed in a smaller canvas.
         canvas_w = min(config.width, requested.width)
         canvas_h = min(config.height, requested.height)
-        response = {"accepted_width": canvas_w, "accepted_height": canvas_h}
-        mapping = []
-        for index, (crop, viewport) in enumerate(regions):
-            ox, oy = (0, index * eye_height) if is_tab else (index * eye_width, 0)
-            source_crop = (
-                (crop[0] - ox) * width / eye_width,
-                (crop[1] - oy) * height / eye_height,
-                (crop[2] - ox) * width / eye_width,
-                (crop[3] - oy) * height / eye_height,
-            )
-            x0, y0, x1, y1 = viewport
-            mapping.append([
-                x0 * canvas_w / config.width, y0 * canvas_h / config.height,
-                x1 * canvas_w / config.width, y1 * canvas_h / config.height,
-                *source_crop,
-            ])
-        response["input_regions"] = mapping
-        return response
+        # A stereo client shows one eye across its whole screen and reports the
+        # pointer relative to it, so the first eye's viewport is scaled to the
+        # full canvas rather than to its half of the packed frame.
+        scale_x = canvas_w / (config.width if is_tab else config.width / 2)
+        scale_y = canvas_h / (config.height / 2 if is_tab else config.height)
+        x0, y0, x1, y1 = viewport
+        x0, y0, x1, y1 = x0 * scale_x, y0 * scale_y, x1 * scale_x, y1 * scale_y
+        sx0, sy0, sx1, sy1 = crop
+        mid, source_mid = (x0 + x1) / 2, (sx0 + sx1) / 2
+        # Sunshine wants two regions that do not overlap: split the one eye down
+        # the middle, which maps the same as a single region.
+        return {
+            "accepted_width": canvas_w,
+            "accepted_height": canvas_h,
+            "input_regions": [
+                [x0, y0, mid, y1, sx0, sy0, source_mid, sy1],
+                [mid, y0, x1, y1, source_mid, sy0, sx1, sy1],
+            ],
+        }
 
     def _encoder_config_for_target(
         self, config: MoonlightClientConfig

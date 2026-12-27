@@ -1115,22 +1115,22 @@ def test_moonlight_input_regions_follow_each_actual_eye(display_mode, fit_mode, 
     )
     config = MoonlightClientConfig(3840, 2200, 60.0, 20_000, "hevc", width, height, 0, 0, width, height, 0)
     response = output._client_ready_response(config)
-    mappings = response["input_regions"]
+    left, right = response["input_regions"]
     assert response["accepted_width"] == 3840 and response["accepted_height"] == 2200
-    assert len(mappings) == 2
-    packed = (width * 2, height) if display_mode == "Full-SBS" else (
-        (width, height * 2) if display_mode == "Full-TAB" else (width, height)
+    sbs = display_mode == "Full-SBS"
+    packed = (width * 2, height) if sbs else (width, height * 2)
+    crop, viewport = presentation_blit_regions(packed, (3840, 2200), fit_mode, display_mode, source_size)[0]
+    scale = (2, 1) if sbs else (1, 2)
+    assert [left[0], left[1], right[2], right[3]] == pytest.approx(
+        [value * scale[index % 2] for index, value in enumerate(viewport)]
     )
-    expected_regions = presentation_blit_regions(packed, (3840, 2200), fit_mode, display_mode, source_size)
-    centers = []
-    for mapping, (crop, viewport) in zip(mappings, expected_regions):
-        assert mapping[:4] == list(viewport)
-        x0, y0, x1, y1 = mapping[4:]
-        assert 0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height
-        centers.append(((x0 + x1) / 2, (y0 + y1) / 2))
-        if fit_mode != "cover":
-            assert (x0, y0, x1, y1) == (0, 0, width, height)
-    assert centers[0] == centers[1]
+    assert [left[4], left[5], right[6], right[7]] == list(crop)
+    assert left[2] == right[0] and left[6] == right[4] == (crop[0] + crop[2]) / 2
+    assert left[1::2] == right[1::2]
+    if fit_mode != "cover":
+        assert list(crop) == [0, 0, width, height]
+        # The centre of the eye view is the centre of the desktop.
+        assert (right[0], (right[1] + right[3]) / 2) == pytest.approx((1920, 1100), abs=1)
 
 
 def test_moonlight_full_sbs_non_16_9_uses_visible_rect_not_letterbox():
@@ -1142,8 +1142,8 @@ def test_moonlight_full_sbs_non_16_9_uses_visible_rect_not_letterbox():
     response = output._client_ready_response(config)
     assert "input_mapping" not in response
     assert response["input_regions"] == [
-        [0, 330, 960, 870, 0, 0, 1920, 1080],
-        [960, 330, 1920, 870, 0, 0, 1920, 1080],
+        [0, 330, 960, 870, 0, 0, 960, 1080],
+        [960, 330, 1920, 870, 960, 0, 1920, 1080],
     ]
 
 
@@ -1413,11 +1413,11 @@ def test_moonlight_full_packed_request_keeps_both_eyes(display_mode, requested, 
     assert (config.width, config.height) == encoded
     assert response["accepted_width"] <= client.width and response["accepted_height"] <= client.height
     if display_mode.startswith("Full"):
-        first, second = response["input_regions"]
-        assert first[4:] == second[4:] == [0, 0, 3840, 2160]
-        axis = 2 if display_mode == "Full-SBS" else 3
-        assert second[axis] == response["accepted_width" if axis == 2 else "accepted_height"]
-        assert first[axis] == second[axis] / 2
+        width, height = response["accepted_width"], response["accepted_height"]
+        assert response["input_regions"] == [
+            [0, 0, width / 2, height, 0, 0, 1920, 2160],
+            [width / 2, 0, width, height, 1920, 0, 3840, 2160],
+        ]
 
 
 @pytest.mark.parametrize(
