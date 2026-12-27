@@ -331,6 +331,14 @@ def anti_alias_depth(
                         _TRITON_MODEL_GAUSSIAN_FAILURE_RECORDED = True
         return _edge_aware_gaussian_torch(depth, kernel_2d, float(edge_threshold))
     radius = kernel_size // 2
+    if getattr(torch.version, "hip", None):
+        # The same blur as weighted sums of shifted copies: the first convolution
+        # in a ROCm process spends about 6 s setting up MIOpen.
+        height, width = depth.shape[-2:]
+        padded = F.pad(depth, (radius, radius, 0, 0), mode="replicate")
+        horizontal = sum(kernel[i] * padded[..., i:i + width] for i in range(kernel_size))
+        padded = F.pad(horizontal, (0, 0, radius, radius), mode="replicate")
+        return sum(kernel[i] * padded[..., i:i + height, :] for i in range(kernel_size)).clamp(0.0, 1.0)
     horizontal = F.conv2d(
         F.pad(depth, (radius, radius, 0, 0), mode="replicate"),
         kernel.view(1, 1, 1, -1),

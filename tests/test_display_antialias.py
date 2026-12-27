@@ -207,3 +207,14 @@ def test_global_gaussian_kernel_is_normalized_for_4k_spacing() -> None:
     assert torch.isfinite(kernel).all()
     assert torch.all(kernel >= 0.0)
     assert torch.allclose(kernel.sum(), torch.tensor(1.0), atol=1e-6)
+
+
+@pytest.mark.parametrize("strength", [1.0, 2.0, 4.0])
+def test_rocm_shifted_sum_blur_matches_the_convolution(monkeypatch, strength: float) -> None:
+    depth = torch.rand((2, 1, 17, 23), generator=torch.Generator().manual_seed(3))
+    monkeypatch.setattr(torch.version, "hip", None, raising=False)
+    expected = anti_alias_depth(depth, strength)
+
+    monkeypatch.setattr(torch.version, "hip", "7.0", raising=False)
+
+    torch.testing.assert_close(anti_alias_depth(depth, strength), expected)

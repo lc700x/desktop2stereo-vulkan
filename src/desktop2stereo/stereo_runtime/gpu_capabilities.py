@@ -363,7 +363,17 @@ def precision_capabilities(
             if quantization_probe is None:
                 from .migraphx_lowbit_quantization import quantization_available as quantization_probe
 
-            lowbit_available, lowbit_reason = quantization_probe(mode)
+            from .precision_validation import precision_validation
+
+            validation = None if include_unmeasured else precision_validation(
+                profile, model_name=model_name, mode=mode, backend=backend, long_edge=long_edge
+            )
+            if include_unmeasured or (validation is not None and validation.available):
+                lowbit_available, lowbit_reason = quantization_probe(mode)
+            else:
+                # The production gate below rejects this mode whatever a probe says,
+                # and probing compiles GPU graphs for about 17 s at every launch.
+                lowbit_available, lowbit_reason = True, ""
             capabilities[mode] = PrecisionCapability(
                 mode,
                 lowbit_available,

@@ -360,3 +360,18 @@ def test_cpu_profile_exposes_no_gpu_inference_precision():
         hardware_precisions=("fp32",),
     )
     assert precision_settings(profile, backend=None, model_name=None) == ("FP32",)
+
+
+def test_production_skips_the_lowbit_probe_the_validation_table_would_reject():
+    rdna4 = _profile("amd", "rdna4", ("fp32", "fp16", "int8", "fp8", "int4"), "gfx1200")
+
+    def probe(mode):
+        raise AssertionError(f"probed {mode}")
+
+    assert precision_settings(
+        rdna4,
+        backend=BACKEND_MIGRAPHX,
+        model_name="Depth-Anything-V2-Small",
+        mx_module=FakeMIGraphX,
+        quantization_probe=probe,
+    ) == ("FP16", "FP32")
