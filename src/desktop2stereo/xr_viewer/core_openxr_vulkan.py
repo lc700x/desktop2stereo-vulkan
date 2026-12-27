@@ -13201,8 +13201,13 @@ class OpenXrVulkanPresenter(
             candidate = self._pending_output or (self._media_output_queue[0] if self._media_output_queue else None)
             identity = self._output_source_identity(candidate) if candidate is not None else None
             if identity is not None and clock.get("generation") == identity[0]:
-                if clock.get("playing") is False:
-                    return None  # Render the retained image; never consume selected media while paused.
+                if clock.get("playing") is False and (
+                    self._media_present_generation == identity[0] or clock.get("anchor_at") is not None
+                ):
+                    # Render the retained image; never consume selected media while paused.
+                    # A seek made while paused starts a new generation with no anchor,
+                    # and its one frame must still reach the screen.
+                    return None
                 anchor_at, anchor_pts = clock.get("anchor_at"), clock.get("anchor_pts")
                 if anchor_at is not None:
                     # Keep the source-time deadline for metrics and A/V

@@ -29,6 +29,7 @@ _MEDIA_CADENCE_TARGET_FPS: float | None = None
 # frames and then leave every presenter showing black. Restart the file
 # instead, while explicit seeks land just before EOF so the final image holds.
 _MEDIA_END_GUARD_SECONDS = 0.5
+_PREROLL_RESEND_SECONDS = 0.5
 _AMF_DECODERS = {
     "h264": "h264_amf",
     "hevc": "hevc_amf",
@@ -3614,7 +3615,14 @@ class MediaCaptureSource:
                         and getattr(self, "_presentation_first_frame_taken", False)):
                     with self._frame_buffer_condition:
                         self._frame_buffer_condition.wait(timeout=0.02)
-                    return None, (self.width, self.height)
+                    # The clock starts when this frame is presented. If a stage
+                    # downstream lost it, offer it again instead of waiting forever.
+                    now = time.perf_counter()
+                    if (self._displayed_frame is None
+                            or now - getattr(self, "_preroll_offered_at", now) < _PREROLL_RESEND_SECONDS):
+                        return None, (self.width, self.height)
+                    self._preroll_offered_at = now
+                    return self._displayed_frame, (self.width, self.height)
                 first_frame = self._position_anchor_time is None
                 item = self._take_buffered_frame(
                     self._current_position() + float(getattr(self, "_media_prepare_lead_s", 0.0)),
@@ -3629,6 +3637,7 @@ class MediaCaptureSource:
                         if getattr(self, "_presentation_start_index", None) is None:
                             self._presentation_start_index = int(source_index)
                         self._presentation_first_frame_taken = True
+                        self._preroll_offered_at = time.perf_counter()
                         if not getattr(self, "_presentation_clock_pending", False):
                             self._position_anchor_time = time.perf_counter()
                     self._current_source_frame_identity = (

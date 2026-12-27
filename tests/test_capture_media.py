@@ -3151,6 +3151,7 @@ def test_media_preroll_does_not_advance_source_until_first_successful_presentati
     assert source._current_source_metadata["media_presentation_clock_pending"] is True
     now[0] = 110.0  # Engine/WSI initialization must not start the movie clock.
     assert source._current_position() == 300.0
+    assert source.grab()[0] == "first"  # A frame lost downstream is offered again.
     assert source.grab()[0] is None
     assert [item[2] for item in source._frame_buffer] == [2]
     source.calibrate_media_cadence(27.0)

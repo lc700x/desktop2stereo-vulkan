@@ -107,6 +107,11 @@ class _ParallelDepthScheduler:
         self.pending.pop(0)
         return job
 
+    def drain(self) -> None:
+        """Finish and discard every job already queued."""
+        while self.pop_ready(block=True) is not None:
+            pass
+
     def trim(self, limit: int) -> None:
         limit = max(1, min(self.effective_limit, int(limit)))
         while len(self.pending) > limit:
@@ -2877,6 +2882,12 @@ class RuntimePipelineLoop:
                 if depth_profile is None and self._parallel_depth_scheduler is not None:
                     scheduler = self._parallel_depth_scheduler
                     self._parallel_recover_if_ready()
+                    preroll = _media_presentation_preroll_pending(ctx, captured_frame)
+                    if preroll:
+                        # The player sends one frame after an open or seek and waits
+                        # for it. An older job returned in its place is stale, and
+                        # no later frame arrives to push this one out.
+                        scheduler.drain()
                     # Collect a finished job before submitting. Submitting first
                     # found the only slot still taken and discarded this frame,
                     # so a fast model delivered every second source frame.
@@ -2915,9 +2926,7 @@ class RuntimePipelineLoop:
                         ctx.breakdown_inc("runtime_presenter_backpressure")
                     scheduler.trim(self._pending_depth_limit())
                     if job is None:
-                        job = scheduler.pop_ready(
-                            block=_media_presentation_preroll_pending(ctx, captured_frame)
-                        )
+                        job = scheduler.pop_ready(block=preroll)
                     if job is None:
                         media_reuse = self._media_depth_reuse_candidate(
                             ctx,

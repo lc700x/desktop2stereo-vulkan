@@ -116,6 +116,22 @@ def test_parallel_depth_scheduler_can_wait_for_the_current_preroll_job():
         worker.join(timeout=1.0)
 
 
+def test_parallel_depth_scheduler_drain_discards_jobs_from_before_a_seek():
+    class Future:
+        def done(self):
+            return False
+
+        def result(self):
+            return "depth-profile"
+
+    scheduler = object.__new__(_ParallelDepthScheduler)
+    scheduler.pending = [SimpleNamespace(future=Future(), depth_profile=None) for _ in range(2)]
+
+    scheduler.drain()
+
+    assert scheduler.pending == []
+
+
 def test_parallel_depth_scheduler_waits_for_native_workers_on_close():
     calls = []
 

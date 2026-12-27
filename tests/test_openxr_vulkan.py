@@ -13004,6 +13004,27 @@ def test_media_source_deadline_uses_predicted_display_clock_not_cpu_completion()
     assert frame.metadata["media_presentation_deadline"] == pytest.approx(104.05)
 
 
+def test_seek_while_paused_presents_its_one_frame():
+    presenter = OpenXrVulkanPresenter()
+    clock = {"generation": 1, "playing": False, "anchor_at": None, "anchor_pts": 5400.0}
+
+    class Owner:
+        def media_presentation_clock(self):
+            return clock
+
+        def shortcut(self, *_a, **_k):
+            return True
+
+    owner = Owner()
+    presenter._on_controller_shortcut = owner.shortcut
+    presenter._media_present_generation = 0  # The picture on screen predates the seek.
+    frame = _media_output_frame(1, 0, 5400.0)
+    presenter._media_output_queue.append(frame)
+    presenter._media_output_queue_arrivals.append(99.0)
+
+    assert presenter._select_presentable_output_frame(100.0) is frame
+
+
 def test_media_first_frame_can_start_clock_without_waiting_for_a_second_capture():
     presenter = OpenXrVulkanPresenter()
     class Owner:
