@@ -17,12 +17,14 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from streaming.aspect import normalize_display_fit_mode
+from streaming.frame_demand import FrameDemand
 from streaming.moonlight_bridge import MoonlightBridgeServer, MoonlightClientConfig
 from streaming.moonlight_paths import (
     moonlight_state_directory,
@@ -177,6 +179,23 @@ def request_sunshine_api(
     )
 
 
+def macos_input_bounds(
+    source_rect: tuple[int, int, int, int], monitors: list[dict[str, int]]
+) -> tuple[int, int, int, int, int, int] | None:
+    """Input bounds for Sunshine on macOS, or None when it cannot reach the source.
+
+    Its pointer backend spreads the "desktop" it is given across the main display
+    alone, unlike Windows where that is the union of all displays.
+    """
+    main = next((m for m in monitors if m["left"] == 0 and m["top"] == 0), None)
+    if main is None:
+        return None
+    left, top, width, height = source_rect
+    if left < 0 or top < 0 or left + width > main["width"] or top + height > main["height"]:
+        return None
+    return left, top, width, height, main["width"], main["height"]
+
+
 class MoonlightSbsOutput:
     """Encode D2S SBS tensors and feed access units to the bundled Sunshine host."""
 
@@ -224,6 +243,8 @@ class MoonlightSbsOutput:
         self._native_force_keyframe_pending = True
         self._native_keyframe_request_generation = 0
         self._native_frame_queue: queue.Queue[_NativeFrameSubmission] = queue.Queue(maxsize=1)
+        # Set only while a macOS client streams; other hosts never wait on it.
+        self.frame_demand = FrameDemand(self._native_frame_queue.full)
         self._native_queue_lock = threading.Lock()
         self._native_worker_stop = threading.Event()
         self._native_worker: threading.Thread | None = None
@@ -235,6 +256,7 @@ class MoonlightSbsOutput:
         self._native_metrics_sent = 0
         self._native_metrics_dropped = 0
         self._native_metrics_warp_gpu_ms = 0.0
+        self._native_metrics_draw_ms = 0.0
         self._native_metrics_encode_ms = 0.0
         self._native_metrics_send_ms = 0.0
         self._cuda_metrics_lock = threading.Lock()
@@ -811,7 +833,9 @@ class MoonlightSbsOutput:
                         else:
                             self._native_session_ready = False
                         session_ready = self._native_session_ready
-                    if not session_ready:
+                    if session_ready:
+                        self.frame_demand.open(config.fps)
+                    else:
                         with self._encoder_lock:
                             self._close_encoder_locked()
                             self._encoder_config = None
@@ -915,6 +939,7 @@ class MoonlightSbsOutput:
             return None
 
     def _client_disconnected(self) -> None:
+        self.frame_demand.close()
         with self._native_session_lock:
             self._native_session_generation += 1
             self._native_session_ready = False
@@ -1011,110 +1036,142 @@ class MoonlightSbsOutput:
             )
 
     def _run_native_encoder_worker(self) -> None:
-        while not self._native_worker_stop.is_set():
-            try:
-                submission = self._native_frame_queue.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            encode_ms = 0.0
-            warp_gpu_ms = 0.0
-            send_ms = 0.0
-            encoded = False
-            sent = False
-            try:
-                if not self._native_session_is_current(submission.session_generation):
-                    self._record_native_drop()
-                    continue
-                encode_started = time.perf_counter()
+        """Draw frames here while the previous one is encoded and sent."""
+        with ThreadPoolExecutor(1, thread_name_prefix="D2SMoonlightEncode") as encoding:
+            previous = None
+            while not self._native_worker_stop.is_set():
                 try:
-                    with self._encoder_lock:
-                        with self._native_session_lock:
-                            if (
-                                not self._native_session_ready
-                                or self._native_session_generation
-                                != submission.session_generation
-                            ):
-                                self._record_native_drop()
-                                continue
-                        encoder = self._encoder
-                        config = self._encoder_config
-                        if encoder is None or config is None:
-                            self._record_native_drop()
-                            continue
-                        access_unit = encoder.encode_native_frame(
-                            submission.native_frame,
-                            output_format=submission.output_format,
-                            frame_index=submission.frame_index,
-                            force_keyframe=submission.force_keyframe,
+                    submission = self._native_frame_queue.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                self.frame_demand.backlog_cleared()
+                handed_over = False
+                try:
+                    drawn = self._draw_native_submission(submission)
+                    if previous is not None:
+                        previous.result()
+                    if drawn is not None:
+                        previous = encoding.submit(
+                            self._encode_native_submission, submission, *drawn
                         )
-                        pack_metrics = getattr(
-                            submission.native_frame, "last_pack_metrics", {}
-                        )
-                        if isinstance(pack_metrics, dict):
-                            try:
-                                warp_gpu_ms = max(
-                                    0.0, float(pack_metrics.get("metal_gpu_ms", 0.0))
-                                )
-                            except (TypeError, ValueError):
-                                warp_gpu_ms = 0.0
+                        handed_over = True
+                except Exception as exc:  # noqa: BLE001 - keep the worker alive
+                    self._native_submission_failed(submission, exc)
                 finally:
-                    encode_ms = (time.perf_counter() - encode_started) * 1000.0
-                    # The native Metal surface is no longer needed once the
-                    # VideoToolbox call has copied and submitted it. Release it
-                    # before any potentially backpressured network write.
-                    self._release_native_submission(submission)
-                encoded = True
-                if not self._native_session_is_current(submission.session_generation):
+                    if not handed_over:
+                        self._release_native_submission(submission)
+                    self._native_frame_queue.task_done()
+
+    def _draw_native_submission(
+        self, submission: _NativeFrameSubmission
+    ) -> tuple[Any, Any, str, float, float] | None:
+        """Return (encoder, picture, codec, draw ms, warp ms), or None when stale."""
+        started = time.perf_counter()
+        try:
+            with self._encoder_lock:
+                encoder = self._encoder
+                config = self._encoder_config
+                if (
+                    encoder is None
+                    or config is None
+                    or not self._native_session_is_current(submission.session_generation)
+                ):
                     self._record_native_drop()
-                    continue
-                bridge = self._bridge
-                if bridge is None or not bridge.connected:
-                    self._record_native_drop()
-                    continue
-                payload = bytes(access_unit["data"])
-                send_started = time.perf_counter()
-                sent = bridge.send_access_unit(
-                    submission.frame_index,
-                    submission.capture_timestamp_ns,
-                    payload,
-                    idr=bool(access_unit.get("idr"))
-                    or self._is_idr(payload, config.codec),
-                    client_generation=submission.client_generation,
+                    return None
+                picture = encoder.draw_native_frame(
+                    submission.native_frame, output_format=submission.output_format
                 )
-                send_ms = (time.perf_counter() - send_started) * 1000.0
-                if not sent:
-                    self._record_native_drop()
-            except Exception as exc:  # noqa: BLE001 - retire a failed client, keep the worker alive
+            metrics = getattr(submission.native_frame, "last_pack_metrics", None)
+            try:
+                warp_gpu_ms = max(0.0, float((metrics or {}).get("metal_gpu_ms", 0.0)))
+            except (AttributeError, TypeError, ValueError):
+                warp_gpu_ms = 0.0
+        finally:
+            # The picture holds a copy, so capture can reuse the Metal surface.
+            self._release_native_submission(submission)
+        draw_ms = (time.perf_counter() - started) * 1000.0
+        return encoder, picture, config.codec, draw_ms, warp_gpu_ms
+
+    def _encode_native_submission(
+        self,
+        submission: _NativeFrameSubmission,
+        encoder: Any,
+        picture: Any,
+        codec: str,
+        draw_ms: float,
+        warp_gpu_ms: float,
+    ) -> None:
+        encode_ms = send_ms = 0.0
+        encoded = sent = False
+        try:
+            if not self._native_session_is_current(submission.session_generation):
+                encoder.release_picture(picture)
                 self._record_native_drop()
+                return
+            started = time.perf_counter()
+            access_unit = encoder.encode_picture(
+                picture,
+                frame_index=submission.frame_index,
+                force_keyframe=submission.force_keyframe,
+            )
+            encoded = True
+            encode_ms = (time.perf_counter() - started) * 1000.0
+            bridge = self._bridge
+            if (
+                bridge is None
+                or not bridge.connected
+                or not self._native_session_is_current(submission.session_generation)
+            ):
+                self._record_native_drop()
+                return
+            payload = access_unit["data"]
+            started = time.perf_counter()
+            sent = bridge.send_access_unit(
+                submission.frame_index,
+                submission.capture_timestamp_ns,
+                payload,
+                idr=bool(access_unit.get("idr")) or self._is_idr(payload, codec),
+                client_generation=submission.client_generation,
+            )
+            send_ms = (time.perf_counter() - started) * 1000.0
+            if not sent:
+                self._record_native_drop()
+        except Exception as exc:  # noqa: BLE001 - retire a failed client, keep the worker alive
+            self._native_submission_failed(submission, exc)
+        finally:
+            self._record_native_worker_result(
+                draw_ms=draw_ms,
+                encode_ms=encode_ms,
+                warp_gpu_ms=warp_gpu_ms,
+                send_ms=send_ms,
+                encoded=encoded,
+                sent=sent,
+            )
+
+    def _native_submission_failed(
+        self, submission: _NativeFrameSubmission, exc: Exception
+    ) -> None:
+        self._record_native_drop()
+        if not self._native_session_is_current(submission.session_generation):
+            return  # The client left while this frame was in progress.
+        print(
+            f"[Moonlight] VideoToolbox stream worker failed: {type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        disconnect = getattr(self._bridge, "disconnect_client", None)
+        if callable(disconnect):
+            try:
+                disconnect(submission.client_generation)
+            except Exception as disconnect_error:  # noqa: BLE001 - teardown is best-effort
                 print(
-                    f"[Moonlight] VideoToolbox stream worker failed: "
-                    f"{type(exc).__name__}: {exc}",
+                    f"[Moonlight] Could not disconnect failed client: {disconnect_error}",
                     flush=True,
-                )
-                bridge = self._bridge
-                disconnect = getattr(bridge, "disconnect_client", None)
-                if callable(disconnect):
-                    try:
-                        disconnect(submission.client_generation)
-                    except Exception as disconnect_error:  # noqa: BLE001 - teardown is best-effort
-                        print(
-                            f"[Moonlight] Could not disconnect failed client: {disconnect_error}",
-                            flush=True,
-                        )
-            finally:
-                self._release_native_submission(submission)
-                self._native_frame_queue.task_done()
-                self._record_native_worker_result(
-                    encode_ms=encode_ms,
-                    warp_gpu_ms=warp_gpu_ms,
-                    send_ms=send_ms,
-                    encoded=encoded,
-                    sent=sent,
                 )
 
     def _record_native_worker_result(
         self,
         *,
+        draw_ms: float,
         encode_ms: float,
         warp_gpu_ms: float,
         send_ms: float,
@@ -1126,6 +1183,7 @@ class MoonlightSbsOutput:
             self._native_metrics_encoded += int(encoded)
             self._native_metrics_sent += int(sent)
             self._native_metrics_warp_gpu_ms += warp_gpu_ms
+            self._native_metrics_draw_ms += draw_ms
             self._native_metrics_encode_ms += encode_ms
             self._native_metrics_send_ms += send_ms
             elapsed = now - self._native_metrics_started
@@ -1135,6 +1193,7 @@ class MoonlightSbsOutput:
             sent_count = self._native_metrics_sent
             dropped_count = self._native_metrics_dropped
             warp_gpu_total = self._native_metrics_warp_gpu_ms
+            draw_total = self._native_metrics_draw_ms
             encode_total = self._native_metrics_encode_ms
             send_total = self._native_metrics_send_ms
             self._native_metrics_started = now
@@ -1142,6 +1201,7 @@ class MoonlightSbsOutput:
             self._native_metrics_sent = 0
             self._native_metrics_dropped = 0
             self._native_metrics_warp_gpu_ms = 0.0
+            self._native_metrics_draw_ms = 0.0
             self._native_metrics_encode_ms = 0.0
             self._native_metrics_send_ms = 0.0
         print(
@@ -1150,6 +1210,7 @@ class MoonlightSbsOutput:
             f"sent={sent_count / elapsed:.1f} fps, "
             f"dropped={dropped_count}, "
             f"stereo_gpu={warp_gpu_total / max(1, encoded_count):.1f} ms, "
+            f"draw={draw_total / max(1, encoded_count):.1f} ms, "
             f"encode={encode_total / max(1, encoded_count):.1f} ms, "
             f"send={send_total / max(1, sent_count):.1f} ms",
             flush=True,
@@ -1354,7 +1415,11 @@ class MoonlightSbsOutput:
                             self._native_rate_tokens + elapsed * target_fps,
                         )
                     self._native_rate_updated_at = now
-                    if not force_keyframe and self._native_rate_tokens < 0.98:
+                    if (
+                        not force_keyframe
+                        and self._native_rate_tokens < 0.98
+                        and not self.frame_demand.pacing
+                    ):
                         return
                     self._native_rate_tokens = max(
                         0.0, self._native_rate_tokens - 1.0

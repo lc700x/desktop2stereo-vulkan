@@ -1332,7 +1332,7 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
         is_paused=callbacks.openxr_source_paused,
         is_hard_idle=callbacks.openxr_hard_idle_active,
         on_session_update=callbacks.capture_session_update,
-        on_tick=callbacks.log_source_health,
+        on_tick=callbacks.capture_tick,
     )
 
     presenter = None
@@ -1569,6 +1569,7 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                 VulkanDirectSbsOutput,
                 stream_target_size_for_config,
             )
+            from streaming.moonlight_output import macos_input_bounds
             from streaming.stream_calibration import build_calibration_fingerprint
 
             # Stream aspect: follow local viewer's keep-ratio logic to avoid distortion when not 16:9
@@ -1643,6 +1644,18 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
                         int(virtual_desktop["width"]),
                         int(virtual_desktop["height"]),
                     )
+                    if OS_NAME == "Darwin":
+                        main_bounds = macos_input_bounds(
+                            (left, top, width, height), stream_sct.monitors[1:]
+                        )
+                        if main_bounds is None:
+                            print(
+                                "[Moonlight] WARNING: the remote pointer only reaches the main "
+                                "display on macOS; capture that display to control it.",
+                                flush=True,
+                            )
+                        else:
+                            stream_input_bounds = main_bounds
             except Exception:
                 from utils.display import get_monitor_size
 

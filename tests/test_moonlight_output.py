@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from streaming import moonlight_output
+from streaming.frame_demand import FrameDemand
 from streaming.moonlight_bridge import MoonlightClientConfig
 from streaming.moonlight_output import MoonlightSbsOutput, read_sunshine_base_port
 from streaming.moonlight_paths import (
@@ -172,8 +173,13 @@ def test_macos_moonlight_encodes_native_coreml_metal_frame():
             self.released = True
 
     class _Encoder:
-        def encode_native_frame(self, frame, **kwargs):
+        def draw_native_frame(self, frame, *, output_format):
             assert frame is native_frame
+            assert output_format == "half_sbs"
+            return "picture"
+
+        def encode_picture(self, picture, **kwargs):
+            assert picture == "picture"
             assert kwargs["frame_index"] == 0
             assert kwargs["force_keyframe"] is True
             encoded.set()
@@ -345,13 +351,16 @@ def test_macos_moonlight_drops_stale_native_frames_under_backpressure():
             self.allow_first = threading.Event()
             self.frames = []
 
-        def encode_native_frame(self, frame, **kwargs):
+        def draw_native_frame(self, frame, *, output_format):
             self.frames.append(frame.marker)
             if frame.marker == 1:
                 self.started.set()
                 assert self.allow_first.wait(2.0)
+            return frame.marker
+
+        def encode_picture(self, picture, **kwargs):
             return {
-                "data": bytes((frame.marker,)),
+                "data": bytes((picture,)),
                 "frame_index": kwargs["frame_index"],
                 "idr": kwargs["force_keyframe"],
             }
@@ -440,7 +449,10 @@ def test_macos_moonlight_close_releases_waiting_native_frame():
             self.started = threading.Event()
             self.allow_encode = threading.Event()
 
-        def encode_native_frame(self, _frame, **kwargs):
+        def draw_native_frame(self, _frame, *, output_format):
+            return "picture"
+
+        def encode_picture(self, _picture, **kwargs):
             self.started.set()
             assert self.allow_encode.wait(2.0)
             return {
@@ -488,8 +500,9 @@ def test_macos_moonlight_close_releases_waiting_native_frame():
             submit(active)
             assert encoder.started.wait(1.0)
             submit(waiting)
+            # Drawing goes on, and frees the capture surface, during the encode.
+            assert waiting.released.wait(1.0)
         closer.start()
-        assert waiting.released.wait(1.0)
         encoder.allow_encode.set()
         closer.join(timeout=2.0)
         assert not closer.is_alive()
@@ -659,12 +672,18 @@ def test_videotoolbox_native_pack_composes_and_fits_each_eye_on_metal():
             self.source_size = (width, height)
             return 1234
 
-        def d2s_videotoolbox_encode(
-            self, _handle, _frame_index, _force, region_count, source_bgra, regions,
-            output, output_size, keyframe, _error, _error_size,
+        def d2s_videotoolbox_draw_picture(
+            self, _handle, region_count, source_bgra, regions, _error, _error_size,
         ):
             self.source_bgra = source_bgra
             self.regions = tuple(regions[: region_count * 8])
+            return 5678
+
+        def d2s_videotoolbox_encode_picture(
+            self, _handle, picture, _frame_index, _force,
+            output, output_size, keyframe, _error, _error_size,
+        ):
+            assert picture == 5678
             self.encoded = (ctypes.c_uint8 * 7)(0, 0, 0, 1, 0x65, 0x88, 0x84)
             ctypes.cast(output, ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)))[0] = (
                 ctypes.cast(self.encoded, ctypes.POINTER(ctypes.c_uint8))
@@ -680,6 +699,8 @@ def test_videotoolbox_native_pack_composes_and_fits_each_eye_on_metal():
     encoder.display_mode = "Half-SBS"
     encoder.input_size = (1920, 1080)
     encoder._handle = 1
+    encoder._draw_lock = threading.Lock()
+    encoder._encode_lock = threading.Lock()
     encoder._library = _Library()
     native_frame = _NativeFrame()
 
@@ -1433,3 +1454,94 @@ def test_moonlight_is_idr_reads_the_first_picture_slice(codec, nals, expected):
     payload = b"".join(b"\x00\x00\x00\x01" + nal + b"\x55" * 8 for nal in nals)
 
     assert MoonlightSbsOutput._is_idr(payload, codec) is expected
+
+
+def test_macos_pointer_bounds_span_the_main_display_only():
+    # macOS Sunshine spreads the "desktop" over the main display, so a second
+    # display must not widen it, or the pointer lands at half its position.
+    monitors = [
+        {"left": 0, "top": 0, "width": 1920, "height": 1080},
+        {"left": 1920, "top": 0, "width": 1920, "height": 1080},
+    ]
+    main = moonlight_output.macos_input_bounds((0, 0, 1920, 1080), monitors)
+    assert main == (0, 0, 1920, 1080, 1920, 1080)
+    assert moonlight_output.macos_input_bounds((0, 0, 1920, 1080), monitors[::-1]) == main
+    assert moonlight_output.macos_input_bounds((1920, 0, 1920, 1080), monitors) is None
+
+
+def test_frame_demand_follows_the_client_rate_and_encoder_backlog():
+    clock = [100.0]
+    backlog = [False]
+    demand = FrameDemand(lambda: backlog[0], clock=lambda: clock[0])
+    assert demand.wait(0.0)  # nobody streams: capture runs freely
+
+    demand.open(72.0)
+    captured = 0
+    for _ in range(240):  # two seconds of a 120 fps source
+        if demand.wait(0.0):
+            demand.captured()
+            captured += 1
+        clock[0] += 1.0 / 120.0
+    assert captured == pytest.approx(144, abs=2)
+
+    clock[0] += 5.0  # a still screen earns no burst
+    assert demand.wait(0.0)
+    demand.captured()
+    demand.captured()
+    assert not demand.wait(0.0)
+
+    clock[0] += 1.0
+    backlog[0] = True
+    assert not demand.wait(0.0)
+    demand.close()
+    assert demand.wait(0.0)
+
+
+def test_frame_demand_wakes_capture_when_the_backlog_clears():
+    backlog = [True]
+    demand = FrameDemand(lambda: backlog[0])
+    demand.open(60.0)
+    woken = threading.Event()
+    waiter = threading.Thread(target=lambda: demand.wait(5.0) and woken.set(), daemon=True)
+    waiter.start()
+    assert not woken.wait(0.05)
+    backlog[0] = False
+    demand.backlog_cleared()
+    assert woken.wait(1.0)
+
+
+@pytest.mark.skipif(moonlight_output.sys.platform != "darwin", reason="VideoToolbox is macOS-only")
+def test_videotoolbox_draws_the_next_picture_while_one_is_pending():
+    import ctypes
+
+    from streaming.videotoolbox_encoder import VideoToolboxEncoder
+
+    class _NativeFrame:
+        source_size = (640, 360)
+
+        def pack_metal(self, _destination, *_layout):
+            pass
+
+    try:
+        encoder = VideoToolboxEncoder(
+            1280, 360, 60, 5_000_000, hevc=True, display_mode="Full-SBS", input_size=(640, 360)
+        )
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    try:
+        first = encoder.draw_native_frame(_NativeFrame(), output_format="full_sbs")
+        second = encoder.draw_native_frame(_NativeFrame(), output_format="full_sbs")
+        assert isinstance(first, int) and ctypes.c_void_p(first) and first != second
+        units = [
+            encoder.encode_picture(picture, frame_index=index, force_keyframe=index == 0)
+            for index, picture in enumerate((first, second))
+        ]
+        assert units[0]["idr"] and not units[1]["idr"]
+        assert all(unit["data"].startswith(b"\0\0\0\1") for unit in units)
+        repeated = encoder.repeat_last_frame(frame_index=2, force_keyframe=False)
+        assert repeated["data"]
+        late = encoder.draw_native_frame(_NativeFrame(), output_format="full_sbs")
+    finally:
+        encoder.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        encoder.encode_picture(late, frame_index=3, force_keyframe=False)

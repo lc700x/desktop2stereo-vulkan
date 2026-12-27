@@ -13,6 +13,9 @@
 #include <string>
 #include <vector>
 
+// One picture being encoded, one waiting for it and one being drawn.
+static const int D2SPooledFrames = 3;
+
 struct D2SVideoToolboxEncoder {
   CFTypeRef device = nullptr;
   CFTypeRef source_buffer = nullptr;
@@ -52,41 +55,48 @@ static NSString *const D2SResizeMetalSource = @"\
 #include <metal_stdlib>\n\
 using namespace metal;\n\
 struct ResizeParams { uint sw; uint sh; uint dw; uint dh; uint count; uint source_bgra; uint regions[16]; };\n\
-kernel void d2s_resize_rgba(device const uchar *source [[buffer(0)]],\n\
-                            texture2d<float, access::write> target [[texture(0)]],\n\
-                            constant ResizeParams& p [[buffer(1)]],\n\
-                            uint2 gid [[thread_position_in_grid]]) {\n\
-  if (gid.x >= p.dw || gid.y >= p.dh) return;\n\
-  float4 color = float4(0.0f, 0.0f, 0.0f, 1.0f);\n\
+static float3 d2s_fit(device const uchar4 *source, constant ResizeParams& p, uint2 gid) {\n\
   for (uint region = 0; region < p.count; ++region) {\n\
-    uint base = region * 8;\n\
-    uint sx0 = p.regions[base]; uint sy0 = p.regions[base + 1];\n\
-    uint sx1 = p.regions[base + 2]; uint sy1 = p.regions[base + 3];\n\
-    uint dx0 = p.regions[base + 4]; uint dy0 = p.regions[base + 5];\n\
-    uint dx1 = p.regions[base + 6]; uint dy1 = p.regions[base + 7];\n\
-    if (gid.x < dx0 || gid.y < dy0 || gid.x >= dx1 || gid.y >= dy1) continue;\n\
-    float2 src_size = float2(sx1 - sx0, sy1 - sy0);\n\
-    float2 dst_size = float2(dx1 - dx0, dy1 - dy0);\n\
-    float2 pixel = float2(gid) + 0.5f;\n\
-    float2 coord = float2(sx0, sy0) + ((pixel - float2(dx0, dy0)) / dst_size) * src_size - 0.5f;\n\
-    coord = clamp(coord, float2(sx0, sy0), float2(sx1 - 1, sy1 - 1));\n\
-    uint2 p0 = uint2(floor(coord));\n\
-    uint2 p1 = min(p0 + 1u, uint2(sx1 - 1, sy1 - 1));\n\
-    float2 f = coord - float2(p0);\n\
-    uint i00 = (p0.y * p.sw + p0.x) * 4;\n\
-    uint i10 = (p0.y * p.sw + p1.x) * 4;\n\
-    uint i01 = (p1.y * p.sw + p0.x) * 4;\n\
-    uint i11 = (p1.y * p.sw + p1.x) * 4;\n\
-    for (uint channel = 0; channel < 3; ++channel) {\n\
-      uint source_channel = p.source_bgra != 0 && channel != 1 ? 2 - channel : channel;\n\
-      float a = mix(float(source[i00 + source_channel]), float(source[i10 + source_channel]), f.x);\n\
-      float b = mix(float(source[i01 + source_channel]), float(source[i11 + source_channel]), f.x);\n\
-      color[channel] = mix(a, b, f.y) / 255.0f;\n\
+    constant uint *r = p.regions + region * 8;\n\
+    if (gid.x < r[4] || gid.y < r[5] || gid.x >= r[6] || gid.y >= r[7]) continue;\n\
+    uint2 low = uint2(r[0], r[1]); uint2 high = uint2(r[2], r[3]) - 1u;\n\
+    uint2 src_size = high + 1u - low; uint2 dst_size = uint2(r[6] - r[4], r[7] - r[5]);\n\
+    uint2 offset = gid - uint2(r[4], r[5]);\n\
+    float4 color;\n\
+    if (all(src_size == dst_size)) {\n\
+      uint2 at = low + offset;\n\
+      color = float4(source[at.y * p.sw + at.x]);\n\
+    } else {\n\
+      float2 coord = float2(low) + (float2(offset) + 0.5f) / float2(dst_size) * float2(src_size) - 0.5f;\n\
+      coord = clamp(coord, float2(low), float2(high));\n\
+      uint2 p0 = uint2(coord); uint2 p1 = min(p0 + 1u, high);\n\
+      float2 f = coord - float2(p0);\n\
+      color = mix(mix(float4(source[p0.y * p.sw + p0.x]), float4(source[p0.y * p.sw + p1.x]), f.x),\n\
+                  mix(float4(source[p1.y * p.sw + p0.x]), float4(source[p1.y * p.sw + p1.x]), f.x), f.y);\n\
     }\n\
-    color.a = 1.0f;\n\
-    break;\n\
+    return (p.source_bgra != 0 ? color.bgr : color.rgb) / 255.0f;\n\
   }\n\
-  target.write(color, gid);\n\
+  return float3(0.0f);\n\
+}\n\
+// One thread per 2x2 block: BT.709 limited range, which VideoToolbox also\n\
+// picked for BGRA input, without its extra conversion pass before encoding.\n\
+kernel void d2s_fit_nv12(device const uchar4 *source [[buffer(0)]],\n\
+                         constant ResizeParams& p [[buffer(1)]],\n\
+                         texture2d<float, access::write> luma [[texture(0)]],\n\
+                         texture2d<float, access::write> chroma [[texture(1)]],\n\
+                         uint2 gid [[thread_position_in_grid]]) {\n\
+  const float3 weights = float3(0.2126f, 0.7152f, 0.0722f);\n\
+  float3 sum = float3(0.0f);\n\
+  for (uint i = 0; i < 4; ++i) {\n\
+    uint2 at = gid * 2u + uint2(i & 1u, i >> 1u);\n\
+    float3 rgb = d2s_fit(source, p, at);\n\
+    luma.write(float4((16.0f + 219.0f * dot(rgb, weights)) / 255.0f, 0.0f, 0.0f, 1.0f), at);\n\
+    if (i % 2 == 0) sum += rgb;  // 4:2:0 chroma sits on the left column\n\
+  }\n\
+  sum *= 0.5f;\n\
+  float y = dot(sum, weights);\n\
+  float2 uv = float2((sum.b - y) / 1.8556f, (sum.r - y) / 1.5748f);\n\
+  chroma.write(float4((128.0f + 224.0f * uv) / 255.0f, 0.0f, 1.0f), gid);\n\
 }\n\
 ";
 
@@ -212,9 +222,8 @@ static void d2s_output_callback(void *, void *source_frame_refcon, OSStatus stat
   } else {
     error = "VideoToolbox returned an empty compressed frame";
   }
-  // Return the pooled pixel buffer before waking the caller. The pool is
-  // intentionally capped at one live buffer, so the next encode must not race
-  // this callback's release after its completion signal.
+  // Return the pooled pixel buffer before waking the caller: the pool is
+  // capped, so its next frame must not race this release.
   CVPixelBufferRelease(frame->pixel_buffer);
   delete frame;
   {
@@ -289,7 +298,7 @@ void *d2s_videotoolbox_create(int width, int height, int fps, int bitrate,
     NSError *metal_error = nil;
     id<MTLLibrary> library = [device newLibraryWithSource:D2SResizeMetalSource
                                                   options:nil error:&metal_error];
-    id<MTLFunction> function = [library newFunctionWithName:@"d2s_resize_rgba"];
+    id<MTLFunction> function = [library newFunctionWithName:@"d2s_fit_nv12"];
     id<MTLComputePipelineState> pipeline = function
         ? [device newComputePipelineStateWithFunction:function error:&metal_error]
         : nil;
@@ -305,14 +314,14 @@ void *d2s_videotoolbox_create(int width, int height, int fps, int bitrate,
     encoder->resize_pipeline = CFRetain((__bridge CFTypeRef)pipeline);
 
     NSDictionary *pixel_attributes = @{
-      (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+      (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
       (__bridge NSString *)kCVPixelBufferWidthKey: @(width),
       (__bridge NSString *)kCVPixelBufferHeightKey: @(height),
       (__bridge NSString *)kCVPixelBufferMetalCompatibilityKey: @YES,
       (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
     };
     NSDictionary *pool_attributes = @{
-      (__bridge NSString *)kCVPixelBufferPoolMinimumBufferCountKey: @1,
+      (__bridge NSString *)kCVPixelBufferPoolMinimumBufferCountKey: @(D2SPooledFrames),
     };
     OSStatus status = CVPixelBufferPoolCreate(
         kCFAllocatorDefault, (__bridge CFDictionaryRef)pool_attributes,
@@ -395,15 +404,14 @@ void *d2s_videotoolbox_source_buffer(void *handle, int width, int height,
   return (__bridge void *)(__bridge id<MTLBuffer>)encoder->source_buffer;
 }
 
-int d2s_videotoolbox_encode(void *handle, int64_t frame_index, int force_keyframe,
-                            int region_count, int source_bgra, const int32_t *regions,
-                            const uint8_t **output, size_t *output_size,
-                            int *is_keyframe, char *error, size_t error_capacity) {
+// Draw the source buffer into a pooled NV12 picture. The caller owns the result
+// and passes it to d2s_videotoolbox_encode_picture or d2s_videotoolbox_release_picture.
+void *d2s_videotoolbox_draw_picture(void *handle, int region_count, int source_bgra,
+                                    const int32_t *regions, char *error, size_t error_capacity) {
   auto *encoder = static_cast<D2SVideoToolboxEncoder *>(handle);
-  if (!encoder || !output || !output_size || !is_keyframe || !regions ||
-      region_count < 1 || region_count > 2 || !encoder->source_buffer) {
-    d2s_set_error(error, error_capacity, "Invalid VideoToolbox encode request");
-    return -1;
+  if (!encoder || !regions || region_count < 1 || region_count > 2 || !encoder->source_buffer) {
+    d2s_set_error(error, error_capacity, "Invalid VideoToolbox picture request");
+    return nullptr;
   }
   for (int region = 0; region < region_count; ++region) {
     const int32_t *r = regions + region * 8;
@@ -412,17 +420,95 @@ int d2s_videotoolbox_encode(void *handle, int64_t frame_index, int force_keyfram
         r[4] < 0 || r[5] < 0 || r[6] <= r[4] || r[7] <= r[5] ||
         r[6] > encoder->width || r[7] > encoder->height) {
       d2s_set_error(error, error_capacity, "Invalid stereo fit region");
-      return -1;
+      return nullptr;
     }
+  }
+
+  CVPixelBufferRef pixel_buffer = nullptr;
+  NSDictionary *auxiliary_attributes = @{
+    (__bridge NSString *)kCVPixelBufferPoolAllocationThresholdKey: @(D2SPooledFrames),
+  };
+  OSStatus status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+      kCFAllocatorDefault, encoder->pixel_pool,
+      (__bridge CFDictionaryRef)auxiliary_attributes, &pixel_buffer);
+  if (status != kCVReturnSuccess || !pixel_buffer) {
+    d2s_set_error(error, error_capacity,
+        "Could not acquire a pooled CoreVideo frame (" + std::to_string(status) + ")");
+    return nullptr;
+  }
+
+  @autoreleasepool {
+    CVMetalTextureRef planes[2] = {nullptr, nullptr};
+    for (int plane = 0; plane < 2 && status == kCVReturnSuccess; ++plane) {
+      status = CVMetalTextureCacheCreateTextureFromImage(
+          kCFAllocatorDefault, encoder->texture_cache, pixel_buffer, nullptr,
+          plane ? MTLPixelFormatRG8Unorm : MTLPixelFormatR8Unorm,
+          encoder->width >> plane, encoder->height >> plane, plane, &planes[plane]);
+    }
+    id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)encoder->command_queue;
+    id<MTLComputePipelineState> pipeline = (__bridge id<MTLComputePipelineState>)encoder->resize_pipeline;
+    id<MTLCommandBuffer> command = status == kCVReturnSuccess ? [queue commandBuffer] : nil;
+    id<MTLComputeCommandEncoder> compute = [command computeCommandEncoder];
+    if (compute) {
+      D2SResizeParams params{};
+      params.source_width = encoder->source_width;
+      params.source_height = encoder->source_height;
+      params.target_width = encoder->width;
+      params.target_height = encoder->height;
+      params.region_count = static_cast<uint32_t>(region_count);
+      params.source_bgra = source_bgra ? 1u : 0u;
+      for (int i = 0; i < region_count * 8; ++i) {
+        params.regions[i] = static_cast<uint32_t>(regions[i]);
+      }
+      [compute setComputePipelineState:pipeline];
+      [compute setBuffer:(__bridge id<MTLBuffer>)encoder->source_buffer offset:0 atIndex:0];
+      [compute setTexture:CVMetalTextureGetTexture(planes[0]) atIndex:0];
+      [compute setTexture:CVMetalTextureGetTexture(planes[1]) atIndex:1];
+      [compute setBytes:&params length:sizeof(params) atIndex:1];
+      const NSUInteger tw = std::min<NSUInteger>(16, pipeline.maxTotalThreadsPerThreadgroup);
+      const NSUInteger th = std::min<NSUInteger>(
+          16, std::max<NSUInteger>(1, pipeline.maxTotalThreadsPerThreadgroup / tw));
+      [compute dispatchThreads:MTLSizeMake(encoder->width / 2, encoder->height / 2, 1)
+          threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+      [compute endEncoding];
+      [command commit];
+      [command waitUntilCompleted];
+    }
+    for (CVMetalTextureRef plane : planes) {
+      if (plane) CFRelease(plane);
+    }
+    if (!compute || command.status != MTLCommandBufferStatusCompleted) {
+      CVPixelBufferRelease(pixel_buffer);
+      d2s_set_error(error, error_capacity, "Metal could not fit the stereo frame to the negotiated size");
+      return nullptr;
+    }
+  }
+  return pixel_buffer;
+}
+
+void d2s_videotoolbox_release_picture(void *picture) {
+  CVPixelBufferRelease(static_cast<CVPixelBufferRef>(picture));
+}
+
+// Encode and release a drawn picture. May run while the next one is drawn.
+int d2s_videotoolbox_encode_picture(void *handle, void *picture, int64_t frame_index,
+                                    int force_keyframe, const uint8_t **output,
+                                    size_t *output_size, int *is_keyframe,
+                                    char *error, size_t error_capacity) {
+  auto *encoder = static_cast<D2SVideoToolboxEncoder *>(handle);
+  auto pixel_buffer = static_cast<CVPixelBufferRef>(picture);
+  if (!encoder || !pixel_buffer || !output || !output_size || !is_keyframe) {
+    CVPixelBufferRelease(pixel_buffer);
+    d2s_set_error(error, error_capacity, "Invalid VideoToolbox encode request");
+    return -1;
   }
   {
     std::lock_guard<std::mutex> guard(encoder->mutex);
-    if (encoder->failed) {
-      d2s_set_error(error, error_capacity, "VideoToolbox encoder failed and must reconnect");
-      return -1;
-    }
-    if (encoder->waiting) {
-      d2s_set_error(error, error_capacity, "VideoToolbox encoder is already processing a frame");
+    if (encoder->failed || encoder->waiting) {
+      CVPixelBufferRelease(pixel_buffer);
+      d2s_set_error(error, error_capacity, encoder->failed
+          ? "VideoToolbox encoder failed and must reconnect"
+          : "VideoToolbox encoder is already processing a frame");
       return -1;
     }
     encoder->waiting = true;
@@ -430,127 +516,6 @@ int d2s_videotoolbox_encode(void *handle, int64_t frame_index, int force_keyfram
     encoder->active_frame_index = frame_index;
     encoder->bytes.clear();
     encoder->error.clear();
-  }
-
-  CVPixelBufferRef pixel_buffer = nullptr;
-  NSDictionary *auxiliary_attributes = @{
-    (__bridge NSString *)kCVPixelBufferPoolAllocationThresholdKey: @1,
-  };
-  OSStatus status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
-      kCFAllocatorDefault, encoder->pixel_pool,
-      (__bridge CFDictionaryRef)auxiliary_attributes, &pixel_buffer);
-  if (status != kCVReturnSuccess || !pixel_buffer) {
-    std::lock_guard<std::mutex> guard(encoder->mutex);
-    encoder->waiting = false;
-    d2s_set_error(error, error_capacity,
-        "Could not acquire a pooled CoreVideo frame (" + std::to_string(status) + ")");
-    return -1;
-  }
-
-  @autoreleasepool {
-    CVMetalTextureRef wrapped_texture = nullptr;
-    status = CVMetalTextureCacheCreateTextureFromImage(
-        kCFAllocatorDefault, encoder->texture_cache, pixel_buffer, nullptr,
-        MTLPixelFormatBGRA8Unorm, encoder->width, encoder->height, 0,
-        &wrapped_texture);
-    id<MTLTexture> target = wrapped_texture
-        ? CVMetalTextureGetTexture(wrapped_texture) : nil;
-    id<MTLBuffer> source = (__bridge id<MTLBuffer>)encoder->source_buffer;
-    id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)encoder->command_queue;
-    id<MTLComputePipelineState> pipeline = (__bridge id<MTLComputePipelineState>)encoder->resize_pipeline;
-    id<MTLCommandBuffer> command = [queue commandBuffer];
-    if (status != kCVReturnSuccess || !target || !command) {
-      if (wrapped_texture) CFRelease(wrapped_texture);
-      CVPixelBufferRelease(pixel_buffer);
-      std::lock_guard<std::mutex> guard(encoder->mutex);
-      encoder->waiting = false;
-      d2s_set_error(error, error_capacity,
-          "Could not create a Metal view of the pooled CoreVideo frame (" +
-          std::to_string(status) + ")");
-      return -1;
-    }
-    D2SResizeParams params{};
-    params.source_width = encoder->source_width;
-    params.source_height = encoder->source_height;
-    params.target_width = encoder->width;
-    params.target_height = encoder->height;
-    params.region_count = static_cast<uint32_t>(region_count);
-    params.source_bgra = source_bgra ? 1u : 0u;
-    for (int i = 0; i < region_count * 8; ++i) {
-      params.regions[i] = static_cast<uint32_t>(regions[i]);
-    }
-    const int32_t *region = regions;
-    const bool matching_dimensions =
-        encoder->source_width == encoder->width &&
-        encoder->source_height == encoder->height;
-    const bool full_identity_region = region_count == 1 &&
-        region[0] == 0 && region[1] == 0 &&
-        region[2] == encoder->source_width && region[3] == encoder->source_height &&
-        region[4] == 0 && region[5] == 0 &&
-        region[6] == encoder->width && region[7] == encoder->height;
-    const bool half_sbs_identity_regions = region_count == 2 &&
-        encoder->source_width % 2 == 0 &&
-        region[0] == 0 && region[1] == 0 &&
-        region[2] == encoder->source_width / 2 &&
-        region[3] == encoder->source_height &&
-        region[4] == 0 && region[5] == 0 &&
-        region[6] == encoder->width / 2 && region[7] == encoder->height &&
-        region[8] == encoder->source_width / 2 && region[9] == 0 &&
-        region[10] == encoder->source_width && region[11] == encoder->source_height &&
-        region[12] == encoder->width / 2 && region[13] == 0 &&
-        region[14] == encoder->width && region[15] == encoder->height;
-    const bool identity_fit = source_bgra && matching_dimensions &&
-        (full_identity_region || half_sbs_identity_regions);
-    if (identity_fit) {
-      id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
-      if (!blit) {
-        if (wrapped_texture) CFRelease(wrapped_texture);
-        CVPixelBufferRelease(pixel_buffer);
-        std::lock_guard<std::mutex> guard(encoder->mutex);
-        encoder->waiting = false;
-        d2s_set_error(error, error_capacity,
-            "Could not create a Metal copy for the encoder pixel buffer");
-        return -1;
-      }
-      [blit copyFromBuffer:source sourceOffset:0
-          sourceBytesPerRow:static_cast<NSUInteger>(encoder->source_width) * 4u
-          sourceBytesPerImage:static_cast<NSUInteger>(encoder->source_width) *
-                              static_cast<NSUInteger>(encoder->source_height) * 4u
-          sourceSize:MTLSizeMake(encoder->source_width, encoder->source_height, 1)
-          toTexture:target destinationSlice:0 destinationLevel:0
-          destinationOrigin:MTLOriginMake(0, 0, 0)];
-      [blit endEncoding];
-    } else {
-      id<MTLComputeCommandEncoder> compute = [command computeCommandEncoder];
-      if (!compute) {
-        if (wrapped_texture) CFRelease(wrapped_texture);
-        CVPixelBufferRelease(pixel_buffer);
-        std::lock_guard<std::mutex> guard(encoder->mutex);
-        encoder->waiting = false;
-        d2s_set_error(error, error_capacity,
-            "Could not create a Metal stereo-fit pass");
-        return -1;
-      }
-      [compute setComputePipelineState:pipeline];
-      [compute setBuffer:source offset:0 atIndex:0];
-      [compute setTexture:target atIndex:0];
-      [compute setBytes:&params length:sizeof(params) atIndex:1];
-      NSUInteger tw = std::min<NSUInteger>(16, pipeline.maxTotalThreadsPerThreadgroup);
-      NSUInteger th = std::max<NSUInteger>(1, pipeline.maxTotalThreadsPerThreadgroup / tw);
-      [compute dispatchThreads:MTLSizeMake(encoder->width, encoder->height, 1)
-          threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
-      [compute endEncoding];
-    }
-    [command commit];
-    [command waitUntilCompleted];
-    if (wrapped_texture) CFRelease(wrapped_texture);
-    if (command.status != MTLCommandBufferStatusCompleted) {
-      CVPixelBufferRelease(pixel_buffer);
-      std::lock_guard<std::mutex> guard(encoder->mutex);
-      encoder->waiting = false;
-      d2s_set_error(error, error_capacity, "Metal could not fit the stereo frame to the negotiated size");
-      return -1;
-    }
   }
 
   auto *frame = new D2SFrameContext{encoder, pixel_buffer, frame_index};
@@ -563,7 +528,7 @@ int d2s_videotoolbox_encode(void *handle, int64_t frame_index, int force_keyfram
     }
   }
   VTEncodeInfoFlags flags = 0;
-  status = VTCompressionSessionEncodeFrame(
+  OSStatus status = VTCompressionSessionEncodeFrame(
       encoder->session, pixel_buffer, CMTimeMake(frame_index, encoder->fps),
       CMTimeMake(1, encoder->fps), properties, frame, &flags);
   if (properties) CFRelease(properties);

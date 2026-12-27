@@ -1015,7 +1015,17 @@ class RuntimeCallbacks:
                     flush=True,
                 )
 
+    def capture_tick(self):
+        """Before each grab: hold it back until a stream encoder wants a frame."""
+        self.log_source_health()
+        demand = getattr(self.stream_output, "frame_demand", None)
+        if demand is not None:
+            demand.wait(0.2)
+
     def put_raw_latest(self, item):
+        demand = getattr(self.stream_output, "frame_demand", None)
+        if demand is not None:
+            demand.captured()
         was_full = self.context.raw_q.full()
         self.queue_put_latest(self.context.raw_q, item)
         return was_full and not bool(getattr(self.context.raw_q, "_d2s_ordered", False))

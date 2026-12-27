@@ -10,6 +10,7 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import threading
 from typing import Any
 
 
@@ -103,20 +104,29 @@ def _native_library() -> ctypes.CDLL:
         ctypes.c_size_t,
     ]
     library.d2s_videotoolbox_source_buffer.restype = ctypes.c_void_p
-    library.d2s_videotoolbox_encode.argtypes = [
+    library.d2s_videotoolbox_draw_picture.argtypes = [
         ctypes.c_void_p,
-        ctypes.c_int64,
-        ctypes.c_int,
         ctypes.c_int,
         ctypes.c_int,
         ctypes.POINTER(ctypes.c_int32),
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+    ]
+    library.d2s_videotoolbox_draw_picture.restype = ctypes.c_void_p
+    library.d2s_videotoolbox_release_picture.argtypes = [ctypes.c_void_p]
+    library.d2s_videotoolbox_release_picture.restype = None
+    library.d2s_videotoolbox_encode_picture.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int64,
+        ctypes.c_int,
         ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)),
         ctypes.POINTER(ctypes.c_size_t),
         ctypes.POINTER(ctypes.c_int),
         ctypes.c_char_p,
         ctypes.c_size_t,
     ]
-    library.d2s_videotoolbox_encode.restype = ctypes.c_int
+    library.d2s_videotoolbox_encode_picture.restype = ctypes.c_int
     library.d2s_videotoolbox_destroy.argtypes = [ctypes.c_void_p]
     library.d2s_videotoolbox_destroy.restype = None
     return library
@@ -145,6 +155,9 @@ class VideoToolboxEncoder:
         self.display_mode = str(display_mode or "Half-SBS")
         self.input_size = input_size
         self._library = _native_library()
+        # A picture may be drawn while the previous one is encoded.
+        self._draw_lock = threading.Lock()
+        self._encode_lock = threading.Lock()
         self._last_layout: tuple[int, int, Any] | None = None
         error = ctypes.create_string_buffer(512)
         self._handle = self._library.d2s_videotoolbox_create(
@@ -176,8 +189,62 @@ class VideoToolboxEncoder:
         frame_index: int,
         force_keyframe: bool,
     ) -> dict[str, Any]:
-        if not self._handle:
-            raise RuntimeError("VideoToolbox encoder is closed")
+        picture = self.draw_native_frame(native_frame, output_format=output_format)
+        return self.encode_picture(
+            picture, frame_index=frame_index, force_keyframe=force_keyframe
+        )
+
+    def draw_native_frame(self, native_frame: Any, *, output_format: str) -> int:
+        """Render a frame for encode_picture, which takes ownership of the result."""
+        with self._draw_lock:
+            if not self._handle:
+                raise RuntimeError("VideoToolbox encoder is closed")
+            self._pack_native_frame(native_frame, output_format)
+            return self._draw_packed_frame()
+
+    def _draw_packed_frame(self) -> int:
+        region_count, source_bgra, region_array = self._last_layout
+        error = ctypes.create_string_buffer(512)
+        picture = self._library.d2s_videotoolbox_draw_picture(
+            self._handle, region_count, source_bgra, region_array, error, len(error)
+        )
+        if not picture:
+            raise RuntimeError(error.value.decode("utf-8", errors="replace"))
+        return picture
+
+    def release_picture(self, picture: int) -> None:
+        self._library.d2s_videotoolbox_release_picture(picture)
+
+    def encode_picture(
+        self, picture: int, *, frame_index: int, force_keyframe: bool
+    ) -> dict[str, Any]:
+        with self._encode_lock:
+            if not self._handle:
+                self.release_picture(picture)
+                raise RuntimeError("VideoToolbox encoder is closed")
+            output = ctypes.POINTER(ctypes.c_uint8)()
+            output_size = ctypes.c_size_t()
+            keyframe = ctypes.c_int()
+            error = ctypes.create_string_buffer(512)
+            if self._library.d2s_videotoolbox_encode_picture(
+                self._handle,
+                picture,
+                int(frame_index),
+                int(bool(force_keyframe)),
+                ctypes.byref(output),
+                ctypes.byref(output_size),
+                ctypes.byref(keyframe),
+                error,
+                len(error),
+            ):
+                raise RuntimeError(error.value.decode("utf-8", errors="replace"))
+            return {
+                "data": ctypes.string_at(output, output_size.value),
+                "frame_index": int(frame_index),
+                "idr": bool(keyframe.value),
+            }
+
+    def _pack_native_frame(self, native_frame: Any, output_format: str) -> None:
         from streaming.aspect import presentation_blit_regions
 
         source_size = tuple(map(int, native_frame.source_size))
@@ -230,46 +297,24 @@ class VideoToolboxEncoder:
             int(normalized_output == "half_sbs"),
             region_array,
         )
-        return self._encode(frame_index, force_keyframe)
 
     def repeat_last_frame(self, *, frame_index: int, force_keyframe: bool) -> dict[str, Any]:
         """Encode the last picture again; it is still in the encoder's Metal buffer."""
         if not self._handle or self._last_layout is None:
             raise RuntimeError("VideoToolbox encoder has no frame to repeat")
-        return self._encode(frame_index, force_keyframe)
-
-    def _encode(self, frame_index: int, force_keyframe: bool) -> dict[str, Any]:
-        region_count, half_sbs, region_array = self._last_layout
-        output = ctypes.POINTER(ctypes.c_uint8)()
-        output_size = ctypes.c_size_t()
-        keyframe = ctypes.c_int()
-        error = ctypes.create_string_buffer(512)
-        result = self._library.d2s_videotoolbox_encode(
-            self._handle,
-            int(frame_index),
-            int(bool(force_keyframe)),
-            region_count,
-            half_sbs,
-            region_array,
-            ctypes.byref(output),
-            ctypes.byref(output_size),
-            ctypes.byref(keyframe),
-            error,
-            len(error),
+        with self._draw_lock:
+            picture = self._draw_packed_frame()
+        return self.encode_picture(
+            picture, frame_index=frame_index, force_keyframe=force_keyframe
         )
-        if result:
-            raise RuntimeError(error.value.decode("utf-8", errors="replace"))
-        return {
-            "data": ctypes.string_at(output, output_size.value),
-            "frame_index": int(frame_index),
-            "idr": bool(keyframe.value),
-        }
 
     def close(self) -> None:
-        handle = getattr(self, "_handle", None)
-        self._handle = None
-        if handle:
-            self._library.d2s_videotoolbox_destroy(handle)
+        if not getattr(self, "_handle", None):
+            return
+        with self._draw_lock, self._encode_lock:
+            handle, self._handle = self._handle, None
+            if handle:
+                self._library.d2s_videotoolbox_destroy(handle)
 
     def __del__(self) -> None:
         try:
