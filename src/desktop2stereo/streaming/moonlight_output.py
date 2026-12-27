@@ -713,16 +713,33 @@ class MoonlightSbsOutput:
     def _client_ready_response(
         self, config: MoonlightClientConfig, requested: MoonlightClientConfig | None = None
     ) -> dict[str, Any]:
-        """Configure 2x width feedback or packed eye regions for absolute input."""
+        """Accept the stream and pick the pointer mapping for the display mode."""
         requested = requested or config
-        response = {"accepted_width": config.width, "accepted_height": config.height}
         mode = self._packed_mode()
+        if mode in {"full-sbs", "full-tab"}:
+            return self._full_input_mapping(config, requested)
+        response = {"accepted_width": config.width, "accepted_height": config.height}
         is_16_9 = config.width * 9 == config.height * 16
-        if mode in {"half-sbs", "half-tab"} or (is_16_9 and mode not in {"full-sbs", "full-tab"}):
-            response["input_width"] = config.width * 2
-            return response
-        if mode not in {"full-sbs", "full-tab"}:
-            return response
+        if mode in {"half-sbs", "half-tab"} or is_16_9:
+            response["input_width"] = self._half_input_width(requested)
+        return response
+
+    @staticmethod
+    def _half_input_width(requested: MoonlightClientConfig) -> int:
+        """Half modes: the width Sunshine's own mapping spreads the pointer over.
+
+        Sunshine scales this from the size the client asked for, which is larger
+        than the encoded frame when the source is smaller than the client. On
+        macOS the client's whole view covers the desktop once; the doubled width
+        is the existing contract of the other platforms.
+        """
+        return requested.width * (1 if sys.platform == "darwin" else 2)
+
+    def _full_input_mapping(
+        self, config: MoonlightClientConfig, requested: MoonlightClientConfig
+    ) -> dict[str, Any]:
+        """Full modes: map one eye's viewport over the whole client screen."""
+        mode = self._packed_mode()
         width, height = config.source_width, config.source_height
         from streaming.aspect import presentation_blit_regions
 

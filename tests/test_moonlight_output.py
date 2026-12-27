@@ -590,7 +590,7 @@ def test_macos_moonlight_accepts_video_toolbox_for_a_client():
     ):
         response = output._configure_encoder(config)
 
-    assert response == {"accepted_width": 1920, "accepted_height": 1080, "input_width": 3840}
+    assert response == {"accepted_width": 1920, "accepted_height": 1080, "input_width": 1920}
     assert isinstance(output._encoder, _Encoder)
 
 
@@ -1168,7 +1168,8 @@ def test_moonlight_full_sbs_non_16_9_uses_visible_rect_not_letterbox():
     ]
 
 
-def test_moonlight_half_sbs_uses_double_input_width():
+def test_moonlight_half_sbs_uses_double_input_width_off_macos(monkeypatch):
+    monkeypatch.setattr(moonlight_output.sys, "platform", "win32")
     output = MoonlightSbsOutput(
         base_dir=".", fps=60, display_mode="Half-SBS", fit_mode="contain",
         input_size=(1920, 1080), input_bounds=None, device="cuda:0",
@@ -1181,7 +1182,30 @@ def test_moonlight_half_sbs_uses_double_input_width():
     }
 
 
-def test_moonlight_half_tab_uses_double_input_width():
+@pytest.mark.parametrize("display_mode", ["Half-SBS", "Half-TAB"])
+@pytest.mark.parametrize("requested", [(1920, 1080), (2560, 1440), (3840, 2160)])
+@pytest.mark.parametrize(("platform", "right_edge"), [("darwin", 1.0), ("win32", 0.5)])
+def test_moonlight_half_pointer_does_not_depend_on_encoded_size(
+    monkeypatch, display_mode, requested, platform, right_edge
+):
+    monkeypatch.setattr(moonlight_output.sys, "platform", platform)
+    output = MoonlightSbsOutput(
+        base_dir=".", fps=60, display_mode=display_mode, fit_mode="contain",
+        input_size=(1920, 1080), input_bounds=None, device="mps", target_size=(1920, 1080),
+    )
+    client = MoonlightClientConfig(*requested, 72.0, 34_000, "hevc", 1920, 1080, 0, 0, 1920, 1080, 0)
+    config = output._encoder_config_for_target(output._full_packed_request(client))
+    response = output._client_ready_response(config, client)
+    assert (config.width, config.height) == (1920, 1080)
+    assert "input_regions" not in response
+    # Sunshine: normalized x * input_width / (requested width / source width).
+    source_per_client_pixel = 1920 / requested[0]
+    assert right_edge / 2 * response["input_width"] * source_per_client_pixel == 960
+    assert right_edge * response["input_width"] * source_per_client_pixel == 1920
+
+
+def test_moonlight_half_tab_uses_double_input_width_off_macos(monkeypatch):
+    monkeypatch.setattr(moonlight_output.sys, "platform", "win32")
     output = MoonlightSbsOutput(
         base_dir=".", fps=60, display_mode="Half-TAB", fit_mode="contain",
         input_size=(1920, 1080), input_bounds=None, device="cuda:0",
