@@ -337,6 +337,20 @@ private:
             config.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
         }
 
+        if (nv12_pitch_) {
+            // Live Moonlight stream: the client asks for an IDR when it needs
+            // one, so timed IDRs only add once-a-second bursts. A one-frame
+            // VBV keeps any frame from stalling the link.
+            config.gopLength = NVENC_INFINITE_GOPLENGTH;
+            if (hevc_) {
+                config.encodeCodecConfig.hevcConfig.idrPeriod = NVENC_INFINITE_GOPLENGTH;
+            } else {
+                config.encodeCodecConfig.h264Config.idrPeriod = NVENC_INFINITE_GOPLENGTH;
+            }
+            config.rcParams.vbvBufferSize = std::max<uint32_t>(1, bitrate_ / fps_);
+            config.rcParams.vbvInitialDelay = config.rcParams.vbvBufferSize;
+        }
+
         NV_ENC_INITIALIZE_PARAMS init{};
         init.version = NV_ENC_INITIALIZE_PARAMS_VER;
         init.encodeGUID = codec_guid;

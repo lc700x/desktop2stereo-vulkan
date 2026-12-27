@@ -263,7 +263,7 @@ class NvencCudaArrayEncoder:
                 raise RuntimeError(_last_error(self._library))
             output.append(
                 EncodedNvencPacket(
-                    data=bytes(buffer[: copied.packet_size]),
+                    data=ctypes.string_at(buffer, copied.packet_size),
                     pts=int(copied.pts),
                     dts=int(copied.dts),
                     duration=int(copied.duration),

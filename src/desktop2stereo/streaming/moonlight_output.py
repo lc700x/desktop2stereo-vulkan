@@ -660,12 +660,43 @@ class MoonlightSbsOutput:
         except (OSError, ValueError):
             return
 
-    def _client_ready_response(self, config: MoonlightClientConfig) -> dict[str, Any]:
+    def _packed_mode(self) -> str:
+        return self.display_mode.strip().casefold().replace("_", "-")
+
+    def _full_packed_request(self, config: MoonlightClientConfig) -> MoonlightClientConfig:
+        """Grow a one-eye sized request so Full-SBS/TAB keeps both eyes at full size.
+
+        A client that already asks for the packed shape (e.g. 3840x1080) is left alone.
+        """
+        mode = self._packed_mode()
+        if mode not in {"full-sbs", "full-tab"}:
+            return config
+        sbs = mode == "full-sbs"
+        if self.target_size is not None:
+            eye_w, eye_h = self.target_size
+            eye_w, eye_h = (eye_w / 2, eye_h) if sbs else (eye_w, eye_h / 2)
+        else:
+            eye_w, eye_h = self.input_size or (1920, 1080)
+        # Halfway (geometrically) between the one-eye and the packed aspect.
+        ratio = (config.width / config.height) / (eye_w / eye_h)
+        if ratio >= 2**0.5 if sbs else ratio <= 0.5**0.5:
+            return config
+        width = config.width * (2 if sbs else 1)
+        height = config.height * (1 if sbs else 2)
+        limit = 4096 if config.codec == "h264" else 8192
+        scale = min(1.0, limit / width, limit / height)
+        width, height = round(width * scale), round(height * scale)
+        return replace(config, width=width - (width % 2), height=height - (height % 2))
+
+    def _client_ready_response(
+        self, config: MoonlightClientConfig, requested: MoonlightClientConfig | None = None
+    ) -> dict[str, Any]:
         """Configure 2x width feedback or packed eye regions for absolute input."""
+        requested = requested or config
         response = {"accepted_width": config.width, "accepted_height": config.height}
-        mode = self.display_mode.strip().casefold().replace("_", "-")
+        mode = self._packed_mode()
         is_16_9 = config.width * 9 == config.height * 16
-        if mode in {"half-sbs", "half-tab"} or is_16_9:
+        if mode in {"half-sbs", "half-tab"} or (is_16_9 and mode not in {"full-sbs", "full-tab"}):
             response["input_width"] = config.width * 2
             return response
         if mode not in {"full-sbs", "full-tab"}:
@@ -680,6 +711,11 @@ class MoonlightSbsOutput:
         )
         eye_width = source[0] // 2 if not is_tab else source[0]
         eye_height = source[1] // 2 if is_tab else source[1]
+        # Sunshine rejects a canvas larger than the request. Absolute input is
+        # normalized, so the viewports can be expressed in a smaller canvas.
+        canvas_w = min(config.width, requested.width)
+        canvas_h = min(config.height, requested.height)
+        response = {"accepted_width": canvas_w, "accepted_height": canvas_h}
         mapping = []
         for index, (crop, viewport) in enumerate(regions):
             ox, oy = (0, index * eye_height) if is_tab else (index * eye_width, 0)
@@ -689,7 +725,12 @@ class MoonlightSbsOutput:
                 (crop[2] - ox) * width / eye_width,
                 (crop[3] - oy) * height / eye_height,
             )
-            mapping.append([*viewport, *source_crop])
+            x0, y0, x1, y1 = viewport
+            mapping.append([
+                x0 * canvas_w / config.width, y0 * canvas_h / config.height,
+                x1 * canvas_w / config.width, y1 * canvas_h / config.height,
+                *source_crop,
+            ])
         response["input_regions"] = mapping
         return response
 
@@ -713,7 +754,14 @@ class MoonlightSbsOutput:
     def _configure_encoder(self, config: MoonlightClientConfig) -> dict[str, Any] | None:
         if config.width > 8192 or config.height > 8192 or config.fps > 120:
             return None
-        config = self._encoder_config_for_target(config)
+        requested = config
+        config = self._encoder_config_for_target(self._full_packed_request(config))
+        if (config.width, config.height) != (requested.width, requested.height):
+            print(
+                f"[Moonlight] Client asked {requested.width}x{requested.height}; "
+                f"encoding {config.width}x{config.height} for {self.display_mode}",
+                flush=True,
+            )
         try:
             if sys.platform == "darwin":
                 if self.encoder_backend not in {"auto", "videotoolbox"}:
@@ -775,7 +823,7 @@ class MoonlightSbsOutput:
                     f"{config.codec.upper()}, {config.bitrate_kbps / 1000.0:g} Mbps",
                     flush=True,
                 )
-                return self._client_ready_response(config)
+                return self._client_ready_response(config, requested)
 
             import torch
 
@@ -861,7 +909,7 @@ class MoonlightSbsOutput:
                 f"{'AMF' if use_rocm else 'NVENC'}",
                 flush=True,
             )
-            return self._client_ready_response(config)
+            return self._client_ready_response(config, requested)
         except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
             print(f"[Moonlight] Could not configure GPU encoder: {type(exc).__name__}: {exc}", flush=True)
             self._client_disconnected()
@@ -1178,22 +1226,18 @@ class MoonlightSbsOutput:
 
     @staticmethod
     def _is_idr(payload: bytes, codec: str) -> bool:
-        nals = []
-        index = 0
-        while index + 4 < len(payload):
-            if payload[index:index + 4] == b"\x00\x00\x00\x01":
-                start = index + 4
-            elif payload[index:index + 3] == b"\x00\x00\x01":
-                start = index + 3
-            else:
-                index += 1
-                continue
-            if start < len(payload):
-                nals.append(payload[start])
-            index = start + 1
-        if codec == "h264":
-            return any((nal & 0x1F) == 5 for nal in nals)
-        return any(((nal >> 1) & 0x3F) in {19, 20, 21} for nal in nals)
+        # Runs on every frame: let bytes.find skip the slice data (a Python byte
+        # loop costs ~0.1 ms/KB) and stop at the first picture slice.
+        index = payload.find(b"\x00\x00\x01")
+        while 0 <= index < len(payload) - 3:
+            nal = payload[index + 3]
+            if codec == "h264":
+                if 1 <= (nal & 0x1F) <= 5:
+                    return (nal & 0x1F) == 5
+            elif ((nal >> 1) & 0x3F) < 32:
+                return ((nal >> 1) & 0x3F) in {19, 20, 21}
+            index = payload.find(b"\x00\x00\x01", index + 3)
+        return False
 
     def _submit_amd_rgba(
         self,
@@ -1379,7 +1423,8 @@ class MoonlightSbsOutput:
                 frame_index = self._frame_index
                 self._frame_index += 1
                 force_idr = self._force_idr.is_set()
-                self._force_idr.clear()
+                if force_idr:  # a request arriving after the read must survive
+                    self._force_idr.clear()
                 self._frame_timestamps[frame_index] = capture_ns
                 if len(self._frame_timestamps) > 64:
                     self._frame_timestamps.pop(min(self._frame_timestamps))

@@ -1386,3 +1386,50 @@ def test_moonlight_encoder_target_uses_scaled_transport_size(tmp_path):
 
     assert (effective.width, effective.height) == (3264, 1836)
     assert (smaller_client.width, smaller_client.height) == (1920, 1080)
+
+
+@pytest.mark.parametrize(
+    "display_mode,requested,codec,encoded",
+    [
+        ("Full-SBS", (2560, 1440), "hevc", (5120, 1440)),
+        ("Full-SBS", (3840, 1080), "hevc", (3840, 1080)),
+        ("Full-SBS", (2560, 1440), "h264", (4096, 1152)),
+        ("Full-TAB", (2560, 1440), "hevc", (2560, 2880)),
+        ("Full-TAB", (1920, 2160), "hevc", (1920, 2160)),
+        ("Half-SBS", (2560, 1440), "hevc", (2560, 1440)),
+    ],
+)
+def test_moonlight_full_packed_request_keeps_both_eyes(display_mode, requested, codec, encoded):
+    output = MoonlightSbsOutput(
+        base_dir=".", fps=60, display_mode=display_mode, fit_mode="contain",
+        input_size=(3840, 2160), input_bounds=None, device="cuda:0",
+    )
+    output.target_size = {"Full-SBS": (7680, 2160), "Full-TAB": (3840, 4320)}.get(display_mode, (3840, 2160))
+    client = MoonlightClientConfig(*requested, 72.0, 34_000, codec, 3840, 2160, 0, 0, 3840, 2160, 0)
+
+    config = output._encoder_config_for_target(output._full_packed_request(client))
+    response = output._client_ready_response(config, client)
+
+    assert (config.width, config.height) == encoded
+    assert response["accepted_width"] <= client.width and response["accepted_height"] <= client.height
+    if display_mode.startswith("Full"):
+        first, second = response["input_regions"]
+        assert first[4:] == second[4:] == [0, 0, 3840, 2160]
+        axis = 2 if display_mode == "Full-SBS" else 3
+        assert second[axis] == response["accepted_width" if axis == 2 else "accepted_height"]
+        assert first[axis] == second[axis] / 2
+
+
+@pytest.mark.parametrize(
+    ("codec", "nals", "expected"),
+    [
+        ("hevc", (b"\x40\x01", b"\x42\x01", b"\x26\x01"), True),
+        ("hevc", (b"\x02\x01",), False),
+        ("h264", (b"\x67", b"\x68", b"\x65"), True),
+        ("h264", (b"\x41",), False),
+    ],
+)
+def test_moonlight_is_idr_reads_the_first_picture_slice(codec, nals, expected):
+    payload = b"".join(b"\x00\x00\x00\x01" + nal + b"\x55" * 8 for nal in nals)
+
+    assert MoonlightSbsOutput._is_idr(payload, codec) is expected
