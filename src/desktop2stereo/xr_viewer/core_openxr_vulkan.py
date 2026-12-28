@@ -90,6 +90,7 @@ _SCREEN_INTERVAL_TRACE = os.environ.get(
     "D2S_OPENXR_SCREEN_INTERVAL_TRACE", ""
 ).strip().lower() not in {"", "0", "false", "off", "no"}
 
+from . import drop_ignored_api_layer_path
 from .core_controller_actions import CoreControllerActionsMixin
 from .core_input_helpers import CoreInputHelpersMixin
 from .core_controller_input import CoreControllerInputMixin
@@ -23426,6 +23427,7 @@ def _import_openxr() -> Any:
         raise OpenXrVulkanUnavailableError(
             "pyopenxr or the OpenXR loader is unavailable"
         ) from exc
+    drop_ignored_api_layer_path()
     return xr
 
 
@@ -23743,6 +23745,7 @@ def _import_openxr() -> Any:
         raise OpenXrVulkanUnavailableError(
             "pyopenxr or the OpenXR loader is unavailable"
         ) from exc
+    drop_ignored_api_layer_path()
     return xr
 
 

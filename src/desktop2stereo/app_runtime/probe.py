@@ -57,7 +57,9 @@ def _probe_vulkan_device() -> dict[str, object]:
 def _probe_openxr_extensions() -> dict[str, object]:
     try:
         import xr
+        from xr_viewer import drop_ignored_api_layer_path
 
+        drop_ignored_api_layer_path()
         extensions = {
             item.extension_name.decode("utf-8")
             if isinstance(item.extension_name, bytes)
