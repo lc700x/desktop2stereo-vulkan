@@ -12,15 +12,18 @@ from xr_viewer.screen_handles import (
     MAX_SCREEN_DISTANCE,
     MIN_SCREEN_DISTANCE,
     MOVE_HANDLE,
+    NAVIGATION_SLIDER_TRACK,
     NAVIGATION_TEXTURE_SIZE,
     NAVIGATION_WORLD_SIZE,
     SEAT_BUTTON,
     SETTINGS_BUTTON,
+    SOFT_EDGE_BUTTON,
     ScreenHandleGrab,
     accelerated_drag_distance,
     navigation_bar_button_centers,
     navigation_bar_rgba,
     navigation_button_at,
+    navigation_slider_at,
     near_window_perimeter,
     window_corner_near,
     window_edge_gap_at,
@@ -355,8 +358,11 @@ def test_navigation_rail_buttons_activate_from_their_own_quad(monkeypatch, butto
     controller["trigger"] = 0.9
     assert presenter._handle_navigation_bar_input()
     if button == CURVED_SCREEN_BUTTON:
+        assert not presenter._screen_curved  # a short press acts on release
+        controller["trigger"] = 0.0
+        assert presenter._handle_navigation_bar_input()
         assert presenter._screen_curved
-        assert presenter._screen_curve_half_angle == pytest.approx(np.deg2rad(20))
+        assert presenter._screen_curve_half_angle == pytest.approx(0.72)
     elif button == SEAT_BUTTON:
         assert seat_actions == [True]
     else:
@@ -612,7 +618,7 @@ def test_seat_navigation_tooltip_switches_between_seat_and_screen_preset(monkeyp
 @pytest.mark.parametrize(
     ("button", "expected"),
     [(DEPTH_BUTTON, [0.75, 1.0, 0.0, 0.25, 0.5]),
-     (CURVED_SCREEN_BUTTON, [np.deg2rad(20), np.deg2rad(30), 0.72, 0.0])],
+     (CURVED_SCREEN_BUTTON, [0.72, 0.0, 0.72])],
 )
 def test_navigation_cycles_strength_and_updates_settings(monkeypatch, button, expected):
     p = OpenXrVulkanPresenter()
@@ -638,14 +644,112 @@ def test_navigation_cycles_strength_and_updates_settings(monkeypatch, button, ex
         assert not p._handle_navigation_bar_input()
         inputs["trigger"] = 0.9
         assert p._handle_navigation_bar_input()
+        if button == CURVED_SCREEN_BUTTON:
+            inputs["trigger"] = 0.0
+            assert p._handle_navigation_bar_input()
         if button == DEPTH_BUTTON:
             assert p._settings_menu_values["depth_strength"] == pytest.approx(target)
             assert sent[-1] == ("set_runtime_setting", {"name": "depth_strength", "value": target, "persist": True})
         else:
             assert p._screen_curve_half_angle == pytest.approx(target)
             assert p._settings_menu_values["screen:curve_half_angle"] == pytest.approx(target)
-        inputs["trigger"] = 0.0
-        assert p._handle_navigation_bar_input()
+        if button == DEPTH_BUTTON:
+            inputs["trigger"] = 0.0
+            assert p._handle_navigation_bar_input()
+
+
+def _rail_under_ray(monkeypatch, button):
+    """A presenter whose left ray rests on ``button``, with a controllable clock."""
+    import xr_viewer.core_openxr_vulkan as core
+
+    p = OpenXrVulkanPresenter()
+    p._navigation_open = True
+    u, v = next((u, v) for key, u, v in navigation_bar_button_centers() if key == button)
+    state = {"trigger": 0.0, "uv": (u, v), "now": 100.0}
+    sent = []
+    monkeypatch.setattr(core.time, "monotonic", lambda: state["now"])
+    monkeypatch.setattr(p, "_controller_input", lambda hand: {"trigger": state["trigger"]} if hand == 0 else {})
+    monkeypatch.setattr(p, "_menu_claims_hand", lambda _hand: False)
+    monkeypatch.setattr(p, "_navigation_ray_hit", lambda hand: (*state["uv"], 0.9) if hand == 0 else None)
+    monkeypatch.setattr(p, "_pulse_haptic", lambda *_a, **_kw: None)
+    monkeypatch.setattr(p, "_on_controller_shortcut", lambda action, **kw: sent.append((action, kw)) or True)
+
+    def step(trigger, uv=None, advance=0.0):
+        state["trigger"] = trigger
+        state["uv"] = uv or state["uv"]
+        state["now"] += advance
+        return p._handle_navigation_bar_input()
+
+    return p, step, sent
+
+
+def test_navigation_soft_edges_short_press_toggles_and_keeps_the_last_width(monkeypatch):
+    p, step, sent = _rail_under_ray(monkeypatch, SOFT_EDGE_BUTTON)
+
+    step(0.9)
+    step(0.0, advance=0.1)
+    assert p._screen_feather == pytest.approx(0.08)
+    p._set_screen_feather(0.123)
+    step(0.9)
+    step(0.0, advance=0.1)
+    assert p._screen_feather == 0.0
+    step(0.9)
+    step(0.0, advance=0.1)
+    assert p._screen_feather == pytest.approx(0.123)
+    assert not p._navigation_slider
+    assert sent[-1] == ("persist_openxr_screen_feather", {"percent": 12.3})
+
+
+def test_navigation_long_press_opens_a_slider_that_saves_on_release(monkeypatch):
+    p, step, sent = _rail_under_ray(monkeypatch, SOFT_EDGE_BUTTON)
+    left, right = NAVIGATION_SLIDER_TRACK
+
+    step(0.9)
+    step(0.9, advance=0.6)
+    assert p._navigation_slider == SOFT_EDGE_BUTTON
+    assert p._screen_feather == 0.0  # holding opens the slider without toggling
+    step(0.0)
+    step(0.0)
+
+    step(0.9, uv=(right, 0.5))
+    assert p._screen_feather == pytest.approx(0.15)
+    step(0.9, uv=((left + right) / 2, 0.5))
+    assert p._screen_feather == pytest.approx(0.075, abs=0.001)
+    assert sent == []  # nothing is written while dragging
+    step(0.0)
+    assert [action for action, _kw in sent] == ["persist_openxr_screen_feather"]
+
+    done = next(u / 1000 for u in range(1000) if navigation_slider_at(u / 1000, 0.5) == "done")
+    step(0.9, uv=(done, 0.5))
+    assert p._navigation_slider == ()
+
+
+def test_navigation_slider_steps_with_plus_and_closes_with_the_rail(monkeypatch):
+    p, step, _sent = _rail_under_ray(monkeypatch, CURVED_SCREEN_BUTTON)
+    step(0.9)
+    step(0.9, advance=0.6)
+    step(0.0)
+    step(0.0)
+    plus = next(u / 1000 for u in range(1000) if navigation_slider_at(u / 1000, 0.5) == "plus")
+
+    step(0.9, uv=(plus, 0.5))
+    step(0.0)
+    assert p._screen_curve_half_angle == pytest.approx(np.deg2rad(1.0))
+
+    p._toggle_navigation_menu()
+    assert p._navigation_slider == ()
+
+
+def test_navigation_press_slid_off_the_icon_does_nothing(monkeypatch):
+    p, step, sent = _rail_under_ray(monkeypatch, SOFT_EDGE_BUTTON)
+
+    step(0.9)
+    step(0.9, uv=(0.0, 0.0), advance=0.6)
+    step(0.0)
+
+    assert p._screen_feather == 0.0
+    assert not p._navigation_slider
+    assert sent == []
 
 
 def test_meta_style_marks_leave_panel_and_edge_midpoints_clear():

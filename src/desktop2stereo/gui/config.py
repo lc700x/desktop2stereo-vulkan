@@ -393,6 +393,7 @@ _OPENXR_RUNTIME_SETTINGS = (
     "OpenXR Glow Modes",
     "OpenXR Glow Transparency",
     "OpenXR Soft Screen Edges",
+    "OpenXR Screen Feather",
 )
 
 

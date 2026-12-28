@@ -82,17 +82,6 @@ def test_environment_preview_resolver_has_fallback_and_cache():
     assert _environment_preview_png.cache_info().hits >= 1
 
 
-def test_curvature_preview_artifacts_are_distinct_and_use_shared_tokens():
-    from xr_viewer.desktop_settings_menu import _curvature_preview_png
-
-    flat = _curvature_preview_png(0, "text_primary")
-    deep = _curvature_preview_png(20, "text_primary")
-
-    assert flat.startswith(b"\x89PNG")
-    assert deep.startswith(b"\x89PNG")
-    assert flat != deep
-
-
 def test_media_slider_keeps_distinct_volume_fill_and_hover_roles():
     volume = make_semantic_slider("volume", value=0.5)
     seek = make_semantic_slider("seek", value=0.5)

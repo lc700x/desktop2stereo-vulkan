@@ -49,6 +49,14 @@ _NAVIGATION_RAIL_LEFT = 122
 _NAVIGATION_RAIL_RIGHT = 1030
 _NAVIGATION_RAIL_CENTER_Y = 145
 _NAVIGATION_RAIL_END_LIFT = 0
+# Slider mode of the same rail: icon, minus, track, plus, value, done.
+_NAVIGATION_SLIDER_ICON_X = 112
+_NAVIGATION_SLIDER_MINUS_X = 224
+_NAVIGATION_SLIDER_TRACK_X = (306, 822)
+_NAVIGATION_SLIDER_PLUS_X = 896
+_NAVIGATION_SLIDER_VALUE_X = 978
+_NAVIGATION_SLIDER_DONE_X = 1064
+NAVIGATION_SLIDER_TRACK = tuple(x / NAVIGATION_TEXTURE_SIZE[0] for x in _NAVIGATION_SLIDER_TRACK_X)
 
 
 def _navigation_button_pixels() -> tuple[tuple[tuple[int, ...], float, float], ...]:
@@ -485,20 +493,12 @@ def _theme_rgba(name: str, alpha: int = 255) -> tuple[int, int, int, int]:
     return tuple(bytes.fromhex(value)) + (int(alpha),)
 
 
-@lru_cache(maxsize=24)
-def navigation_bar_rgba(
-    hovered: tuple[int, ...] = (),
-    enabled_buttons: tuple[tuple[int, ...], ...] = (),
-    tooltip: str = "",
-) -> np.ndarray:
-    """Render the larger head-relative navigation rail and its circular arc."""
+def _navigation_shell(scale: int) -> tuple[Image.Image, ImageDraw.ImageDraw]:
+    """Start a rail canvas with the translucent Moonlight Blue glass housing."""
     width, height = NAVIGATION_TEXTURE_SIZE
-    scale = 2
     image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     shell = (24 * scale, 48 * scale, (width - 24) * scale, (height - 14) * scale)
-
-    # Match the settings menu's translucent Moonlight Blue glass housing.
     draw.rounded_rectangle(
         (shell[0] + 3 * scale, shell[1] + 5 * scale, shell[2] + 3 * scale, shell[3] + 5 * scale),
         radius=88 * scale,
@@ -511,6 +511,121 @@ def navigation_bar_rgba(
         outline=_theme_rgba("primary_hover", 224),
         width=3 * scale,
     )
+    return image, draw
+
+
+def _navigation_label(draw: ImageDraw.ImageDraw, text: str, scale: int) -> None:
+    """Draw the floating pill above the rail."""
+    from .overlay_textures import load_overlay_font_for_text
+
+    font = load_overlay_font_for_text(24 * scale, text)
+    center_x = NAVIGATION_TEXTURE_SIZE[0] * scale * 0.5
+    center_y = 25 * scale
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font, anchor="mm")
+    draw.rounded_rectangle(
+        (center_x + left - 13 * scale, center_y + top - 6 * scale,
+         center_x + right + 13 * scale, center_y + bottom + 6 * scale),
+        radius=12 * scale,
+        fill=_theme_rgba("surface_header", 246),
+        outline=_theme_rgba("outline", 92),
+        width=1 * scale,
+    )
+    draw.text((center_x, center_y), text, anchor="mm", font=font, fill=_theme_rgba("text_primary"))
+
+
+def navigation_slider_at(u: float, v: float) -> str:
+    """Hit-test the rail in slider mode: minus, track, plus, done or nothing."""
+    width, height = NAVIGATION_TEXTURE_SIZE
+    px, py = float(u) * width, (1.0 - float(v)) * height
+    dy = py - _NAVIGATION_RAIL_CENTER_Y
+    for part, center in (
+        ("minus", _NAVIGATION_SLIDER_MINUS_X),
+        ("plus", _NAVIGATION_SLIDER_PLUS_X),
+        ("done", _NAVIGATION_SLIDER_DONE_X),
+    ):
+        if (px - center) ** 2 + dy * dy <= NAVIGATION_HIT_RADIUS ** 2:
+            return part
+    left, right = _NAVIGATION_SLIDER_TRACK_X
+    # A little overshoot so both end values are easy to reach.
+    return "track" if left - 20 <= px <= right + 20 and abs(dy) <= NAVIGATION_HIT_RADIUS else ""
+
+
+@lru_cache(maxsize=8)
+def navigation_slider_rgba(
+    icon: tuple[int, ...],
+    fraction: float,
+    value_text: str,
+    label: str,
+    hovered: str = "",
+) -> np.ndarray:
+    """Render the rail as one horizontal slider for the long-pressed icon."""
+    from .overlay_textures import load_overlay_font_for_text
+
+    width, height = NAVIGATION_TEXTURE_SIZE
+    scale = 2
+    image, draw = _navigation_shell(scale)
+    center_y = _NAVIGATION_RAIL_CENTER_Y * scale
+
+    def circle(x: float, radius: float, fill, outline=None) -> None:
+        draw.ellipse(
+            ((x - radius) * scale, center_y - radius * scale, (x + radius) * scale, center_y + radius * scale),
+            fill=fill, outline=outline, width=3 * scale if outline else 0,
+        )
+
+    def bar(x0: float, x1: float, half: float, fill) -> None:
+        draw.rounded_rectangle(
+            (x0 * scale, center_y - half * scale, x1 * scale, center_y + half * scale),
+            radius=half * scale, fill=fill,
+        )
+
+    size = NAVIGATION_ICON_SIZE * scale
+    mask = _navigation_icon_mask(icon).resize((size, size), Image.Resampling.LANCZOS)
+    image.paste(
+        _theme_rgba("primary_hover"),
+        (round(_NAVIGATION_SLIDER_ICON_X * scale - size / 2), round(center_y - size / 2)),
+        mask,
+    )
+
+    text_color = _theme_rgba("text_primary")
+    for part, x in (("minus", _NAVIGATION_SLIDER_MINUS_X), ("plus", _NAVIGATION_SLIDER_PLUS_X)):
+        circle(x, 36, _theme_rgba("primary" if hovered == part else "surface_container_high"))
+        bar(x - 15, x + 15, 3, text_color)
+        if part == "plus":
+            draw.rounded_rectangle(
+                ((x - 3) * scale, center_y - 15 * scale, (x + 3) * scale, center_y + 15 * scale),
+                radius=3 * scale, fill=text_color,
+            )
+
+    left, right = _NAVIGATION_SLIDER_TRACK_X
+    thumb = left + (right - left) * min(1.0, max(0.0, float(fraction)))
+    bar(left, right, 8, _theme_rgba("surface_container_high"))
+    bar(left, max(left + 16, thumb), 8, _theme_rgba("primary_hover"))
+    circle(thumb, 30 if hovered == "track" else 25, text_color, _theme_rgba("primary_hover"))
+
+    font = load_overlay_font_for_text(28 * scale, value_text)
+    draw.text((_NAVIGATION_SLIDER_VALUE_X * scale, center_y), value_text, anchor="mm", font=font, fill=text_color)
+
+    x = _NAVIGATION_SLIDER_DONE_X
+    circle(x, 36, _theme_rgba("primary_hover" if hovered == "done" else "primary"))
+    draw.line(
+        [((x - 16) * scale, center_y), ((x - 4) * scale, center_y + 13 * scale),
+         ((x + 17) * scale, center_y - 12 * scale)],
+        fill=text_color, width=6 * scale, joint="curve",
+    )
+    _navigation_label(draw, label, scale)
+    return np.asarray(image.resize((width, height), Image.Resampling.LANCZOS), dtype=np.uint8)
+
+
+@lru_cache(maxsize=24)
+def navigation_bar_rgba(
+    hovered: tuple[int, ...] = (),
+    enabled_buttons: tuple[tuple[int, ...], ...] = (),
+    tooltip: str = "",
+) -> np.ndarray:
+    """Render the larger head-relative navigation rail and its circular arc."""
+    width, height = NAVIGATION_TEXTURE_SIZE
+    scale = 2
+    image, draw = _navigation_shell(scale)
     icon_source = {key: _navigation_icon_mask(key) for key in _SCREEN_BUTTONS}
     active = set(enabled_buttons)
     for key, x_norm, v in navigation_bar_button_centers():
@@ -527,24 +642,7 @@ def navigation_bar_rgba(
         image.paste(color, (round(x - icon_size / 2), round(y - icon_size / 2)), icon)
 
     if tooltip:
-        from .overlay_textures import load_overlay_font_for_text
-
-        font = load_overlay_font_for_text(24 * scale, tooltip)
-        center_x = width * scale * 0.5
-        center_y = 25 * scale
-        left, top, right, bottom = draw.textbbox((0, 0), tooltip, font=font, anchor="mm")
-        left += center_x
-        right += center_x
-        top += center_y
-        bottom += center_y
-        draw.rounded_rectangle(
-            (left - 13 * scale, top - 6 * scale, right + 13 * scale, bottom + 6 * scale),
-            radius=12 * scale,
-            fill=_theme_rgba("surface_header", 246),
-            outline=_theme_rgba("outline", 92),
-            width=1 * scale,
-        )
-        draw.text((center_x, center_y), tooltip, anchor="mm", font=font, fill=_theme_rgba("text_primary"))
+        _navigation_label(draw, tooltip, scale)
 
     return np.asarray(image.resize((width, height), Image.Resampling.LANCZOS), dtype=np.uint8)
 

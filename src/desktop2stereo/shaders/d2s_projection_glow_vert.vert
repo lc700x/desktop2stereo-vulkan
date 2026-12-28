@@ -67,12 +67,12 @@ vec3 screen_surface(float u, float v) {
 }
 
 vec3 soft_edge_support_surface(vec2 uv) {
-    if (state.reserved.x > 0.5) {
-        // The image fades over 5.5% of its shorter dimension. Let the
-        // existing light surface reach just past that band on the inside.
+    if (state.reserved.x > 0.0) {
+        // reserved.x is the feather as a fraction of the shorter dimension.
+        // Let the existing light surface reach just inside that band.
         // Its colour UV stays on the light mesh; never duplicate the image.
         vec2 half_size = max(screen.size_curve.xy, vec2(0.00001));
-        vec2 inset = 0.078 * min(half_size.x, half_size.y) / half_size;
+        vec2 inset = 0.975 * state.reserved.x * min(half_size.x, half_size.y) / half_size;
         uv = mix(inset, vec2(1.0) - inset, uv);
     }
     return screen_surface(uv.x, uv.y);
@@ -142,9 +142,9 @@ void glow_band_range(
     float uo1 = min(1.0, u1 + uv_glow_range);
     float vo0 = max(0.0, v0 - uv_glow_range);
     float vo1 = min(1.0, v1 + uv_glow_range);
-    if (state.reserved.x > 0.5) {
+    if (state.reserved.x > 0.0) {
         // Carry the outer Glow behind the soft image edge as one surface.
-        vec2 inset = 0.157 * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
+        vec2 inset = 1.9625 * state.reserved.x * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
         u0 += inset.x;
         u1 -= inset.x;
         v0 += inset.y;
@@ -306,8 +306,8 @@ void main() {
         float u1 = 0.5 + screen_half_x;
         float v0 = 0.5 - screen_half_y;
         float v1 = 0.5 + screen_half_y;
-        if (state.reserved.x > 0.5) {
-            vec2 inset = 0.157 * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
+        if (state.reserved.x > 0.0) {
+            vec2 inset = 1.9625 * state.reserved.x * min(state.geometry.z, state.geometry.w) / state.geometry.xy;
             u0 += inset.x;
             u1 -= inset.x;
             v0 += inset.y;
@@ -463,7 +463,7 @@ void main() {
         // Hard edges: reach just under the picture so no dark rim shows between
         // its antialiased border and the wall.
         vec3 rear;
-        if (state.reserved.x > 0.5) {
+        if (state.reserved.x > 0.0) {
             rear = soft_edge_support_surface(vec2(u, v));
         } else {
             vec2 half_size = max(screen.size_curve.xy, vec2(0.00001));

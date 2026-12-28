@@ -376,24 +376,13 @@ def test_stereo_swapchain_pair_only_releases_images_that_were_waited() -> None:
     assert released == [0]
 
 
-def test_desktop_edge_softening_updates_shared_glow_menu_selection() -> None:
-    from xr_viewer.desktop_settings_menu import _toggle_value_for
-
+def test_desktop_feather_slider_drives_the_screen_quad_feather() -> None:
     presenter = OpenXrVulkanPresenter()
-    presenter._settings_menu.set_tab("glow")
-    key = "glow:edge_softening"
-    layout = {control.key: control for control in presenter._settings_menu.controls(show_glow=True)}
-    switch = layout[key]
-    reset = layout["reset:glow_transparency"]
-    assert switch.kind == "toggle"
-    assert switch.group == reset.group == "glow_transparency"
-    assert switch.rect[1::2] == reset.rect[1::2]
-    assert switch.rect[2] < reset.rect[0]
+    presenter._settings_menu.set_tab("screen")
 
-    presenter._apply_desktop_settings_action(key, None)
-    assert presenter._screen_edge_softening
-    assert _toggle_value_for(key, presenter._settings_menu_values)
+    presenter._apply_desktop_settings_action("screen:feather", 15.0)
+    assert presenter._screen_feather == pytest.approx(0.15)
+    assert presenter._settings_menu_values["screen:feather"] == pytest.approx(15.0)
 
-    presenter._apply_desktop_settings_action(key, None)
-    assert not presenter._screen_edge_softening
-    assert not _toggle_value_for(key, presenter._settings_menu_values)
+    presenter._apply_desktop_settings_action("screen:feather", 0.0)
+    assert presenter._screen_feather == 0.0

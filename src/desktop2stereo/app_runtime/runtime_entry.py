@@ -346,6 +346,17 @@ def _openxr_glow_modes(settings: dict) -> dict[str, object]:
     }
 
 
+def _openxr_screen_feather_percent(settings: dict) -> float:
+    """Load the edge feather, reading the older on/off switch when unset."""
+    value = settings.get("OpenXR Screen Feather")
+    if value is None:
+        return 8.0 if settings.get("OpenXR Soft Screen Edges") is True else 0.0
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _openxr_filament_config(
     settings: dict,
 ) -> dict[str, object]:
@@ -524,7 +535,7 @@ def _openxr_filament_config(
             if isinstance(settings.get("OpenXR Room Settings", {}), dict)
             else {}
         ),
-        "screen_edge_softening": settings.get("OpenXR Soft Screen Edges") is True,
+        "screen_feather_percent": _openxr_screen_feather_percent(settings),
         "filament_glow_modes": _openxr_glow_modes(settings),
         "filament_glow_transparencies": dict(saved_transparency),
     }

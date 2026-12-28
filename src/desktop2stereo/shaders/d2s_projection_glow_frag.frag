@@ -86,8 +86,8 @@ vec2 veil_sight_uv() {
         sight = vertical ? sight.yx : sight;
     }
     vec2 border = vec2(1.0);
-    if (state.reserved.x > 0.5) {
-        border -= 0.156 * min(half_size.x, half_size.y) / half_size;
+    if (state.reserved.x > 0.0) {
+        border -= 1.95 * state.reserved.x * min(half_size.x, half_size.y) / half_size;
     }
     sight /= border;
     sight /= max(max(abs(sight.x), abs(sight.y)), 0.00001);
@@ -129,7 +129,7 @@ void screen_glow() {
     vec2 centered = texture_uv - vec2(0.5);
     vec2 p = abs(centered) - screen_half;
     float signed_distance = max(p.x, p.y);
-    bool soft_screen = state.reserved.x > 0.5;
+    bool soft_screen = state.reserved.x > 0.0;
     float inner = min(screen_half.x, screen_half.y) * 0.075;
     bool inner_pass = effect_uv.x >= 0.5;
     if (inner_pass) {

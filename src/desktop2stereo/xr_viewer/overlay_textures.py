@@ -425,30 +425,10 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
         key = control.key
         if key.startswith("tab:"):
             return key[4:] == menu.tab
-        if key.startswith("screen:type:"):
-            custom = bool(values.get("screen:curve_custom", False))
-            if key == "screen:type:custom":
-                return custom
-            if custom:
-                return False
-            target_angles = {
-                "screen:type:flat": 0.0,
-                "screen:type:subtle": np.deg2rad(20.0),
-                "screen:type:medium": np.deg2rad(30.0),
-                "screen:type:deep": 0.72,
-            }
-            target = target_angles.get(key)
-            if target is None:
-                return False
-            return abs(
-                float(values.get("screen:curve_half_angle", 0.0)) - target
-            ) < 1e-3
         if key == "depth:toggle_stereo":
             return float(values.get("depth_strength", 0.0)) > 0.0
         if key == "depth:toggle_cross_eyed":
             return bool(values.get("cross_eyed", False))
-        if key == "glow:edge_softening":
-            return bool(values.get(key, False))
         if key == "screen:curve_vertical":
             return bool(values.get(key, False))
         if key.startswith("glow:"):
@@ -674,6 +654,8 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
                 if control.key in {"screen:crop_width", "screen:crop_height"}
                 else f"{current:.0f}°"
                 if control.key == "screen:curve_half_angle_deg"
+                else f"{current:.1f}%"
+                if control.key == "screen:feather"
                 else f"{current:.0f}%"
                 if control.key.startswith("screen:crop_")
                 else f"{current:.2f}"
@@ -954,36 +936,6 @@ def build_settings_menu_rgba(menu, values, *, hover_key=None, cursor_uv=None, la
             target.text(
                 (icon_left + 36 - bbox[0], text_top),
                 label, font=font, fill=text_color,
-            )
-            return
-
-        if control.key.startswith("screen:type:"):
-            cx = (x0 + x1) // 2
-            arc_y = y0 + 22
-            half_span = min(35, max(24, (x1 - x0) // 3))
-            depth = {
-                "screen:type:flat": 0,
-                "screen:type:subtle": 7,
-                "screen:type:medium": 13,
-                "screen:type:deep": 20,
-                "screen:type:custom": 13,
-            }.get(control.key, 13)
-            arc_color = (
-                colors["disabled"] if not control.enabled
-                else colors["blue_state_text"] if active
-                else colors["muted"]
-            )
-            points = []
-            for index in range(25):
-                t = index / 24.0
-                x = cx - half_span + 2.0 * half_span * t
-                y = arc_y + depth * (1.0 - (2.0 * t - 1.0) ** 2)
-                points.append((x, y))
-            target.line(points, fill=arc_color, width=4)
-            text_box = (x0 + 4, y0 + 42, x1 - 4, y1 - 4)
-            centered_text(
-                target, label, text_box, body_font_size,
-                bold=True, color=text_color,
             )
             return
 

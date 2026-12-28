@@ -196,7 +196,6 @@ class OpenXrSettingsMenu:
         # the crop controls, but not both without making laser targets too
         # small.  The desktop Flet mirror reads this same state.
         self.screen_section = "layout"
-        self.screen_curve_custom = False
         self.hover_key: str | None = None
         self.active_hand: int | None = None
         self.active_key: str | None = None
@@ -266,7 +265,7 @@ class OpenXrSettingsMenu:
         cache_key = (
             self.tab, self.screen_section, bool(allow_curve), bool(show_glow),
             str(lang), self.room_models, self.stopping,
-            bool(self.screen_curve_custom), screen_pose_locked, screen_curved,
+            screen_pose_locked, screen_curved,
         )
         if cache_key == self._layout_cache_key and self._layout_cache_base is not None:
             return self._materialize_layout(self._layout_cache_base, values)
@@ -646,14 +645,6 @@ class OpenXrSettingsMenu:
                 ),
                 group="glow_transparency",
             )
-            add_button(
-                "glow:edge_softening", "Soft screen edges",
-                (
-                    _CONTENT_LEFT, glow_transparency_top + 152,
-                    304, _MENU_STANDARD_CONTROL_HEIGHT,
-                ),
-                group="glow_transparency", kind="toggle",
-            )
         elif self.tab == "room":
             y = _PAGE_CONTENT_TOP
             if self.room_models:
@@ -822,22 +813,16 @@ class OpenXrSettingsMenu:
             screen_shape_controls_top = (
                 screen_shape_top + _MENU_TITLE_HEIGHT + _MENU_TITLE_CARD_GAP + _MENU_GROUP_PADDING
             )
-            screen_shape_controls_height = _MENU_CHOICE_CONTROL_HEIGHT
             screen_curve_vertical_top = (
-                screen_shape_controls_top + _MENU_CHOICE_CONTROL_HEIGHT
-                + _SCREEN_SETTINGS_ROW_GAP
+                screen_shape_controls_top + _MENU_SLIDER_ROW_EXTENT + _SCREEN_SETTINGS_ROW_GAP
             )
-            screen_shape_controls_height += (
-                _SCREEN_SETTINGS_ROW_GAP + _MENU_STANDARD_CONTROL_HEIGHT
-            )
-            screen_curve_slider_top = (
+            screen_feather_top = (
                 screen_curve_vertical_top + _MENU_STANDARD_CONTROL_HEIGHT
                 + _SCREEN_SETTINGS_ROW_GAP
             )
-            if self.screen_curve_custom:
-                screen_shape_controls_height += (
-                    _SCREEN_SETTINGS_ROW_GAP + _MENU_SLIDER_ROW_EXTENT
-                )
+            screen_shape_controls_height = (
+                screen_feather_top + _MENU_SLIDER_ROW_EXTENT - screen_shape_controls_top
+            )
             screen_shape_reset_top = (
                 screen_shape_controls_top + screen_shape_controls_height
                 + _SCREEN_SETTINGS_ROW_GAP
@@ -883,28 +868,11 @@ class OpenXrSettingsMenu:
                 "screen_shape", _CONTENT_PANEL_LEFT, screen_shape_top,
                 _CONTENT_PANEL_WIDTH, screen_shape_group_height, title="Screen shape",
             )
-            shape_items = (
-                ("screen:type:flat", "Flat", True),
-                ("screen:type:subtle", "Subtle", allow_curve),
-                ("screen:type:medium", "Medium", allow_curve),
-                ("screen:type:deep", "Deep", allow_curve),
-                ("screen:type:custom", "Custom", allow_curve),
+            add_slider(
+                "screen:curve_half_angle_deg", "Curvature",
+                _CONTENT_LEFT, screen_shape_controls_top, _CONTENT_WIDTH,
+                0.0, 90.0, 1.0, "screen_shape", enabled=bool(allow_curve),
             )
-            shape_width = (
-                _CONTENT_WIDTH - 4 * _MENU_CONTROL_GAP
-            ) // 5
-            shape_total_width = shape_width * 5 + 4 * _MENU_CONTROL_GAP
-            shape_start_x = _CONTENT_LEFT + (_CONTENT_WIDTH - shape_total_width) // 2
-            for index, (key, label, enabled) in enumerate(shape_items):
-                x0 = shape_start_x + index * (shape_width + _MENU_CONTROL_GAP)
-                add_button(
-                    key, label,
-                    (
-                        x0, screen_shape_controls_top, shape_width,
-                        _MENU_CHOICE_CONTROL_HEIGHT,
-                    ),
-                    group="screen_shape", enabled=enabled,
-                )
             add_button(
                 "screen:curve_vertical", "Vertical",
                 (
@@ -914,18 +882,11 @@ class OpenXrSettingsMenu:
                 group="screen_shape", kind="toggle",
                 enabled=bool(allow_curve and screen_curved),
             )
-            if self.screen_curve_custom:
-                add_slider(
-                    "screen:curve_half_angle_deg",
-                    "Custom curvature",
-                    _CONTENT_LEFT,
-                    screen_curve_slider_top,
-                    _CONTENT_WIDTH,
-                    0.0,
-                    90.0,
-                    1.0,
-                    "screen_shape",
-                )
+            add_slider(
+                "screen:feather", "Edge feather",
+                _CONTENT_LEFT, screen_feather_top, _CONTENT_WIDTH,
+                0.0, 15.0, 0.1, "screen_shape",
+            )
             add_button(
                 "reset:screen_shape", "Reset",
                 (

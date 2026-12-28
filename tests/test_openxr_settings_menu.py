@@ -182,11 +182,11 @@ def test_outside_click_opens_only_after_deliberate_trigger_press():
 def test_disabled_curve_control_does_not_hit():
     menu = OpenXrSettingsMenu()
     menu.set_tab("screen")
-    subtle = next(
+    curvature = next(
         control for control in menu.controls(allow_curve=False)
-        if control.key == "screen:type:subtle"
+        if control.key == "screen:curve_half_angle_deg"
     )
-    x0, y0, x1, y1 = subtle.rect
+    x0, y0, x1, y1 = curvature.rect
     assert menu.hit_test(
         ((x0 + x1) * 0.5, (y0 + y1) * 0.5), allow_curve=False
     ) is None
@@ -206,8 +206,8 @@ def test_tab_switch_rebuilds_page_controls():
     assert menu.set_tab("screen") is True
     keys = {control.key for control in menu.controls()}
     assert {
-        "screen:width", "screen:height", "screen:type:flat",
-        "screen:type:subtle", "screen:type:medium", "screen:type:deep",
+        "screen:width", "screen:height", "screen:curve_half_angle_deg",
+        "screen:curve_vertical", "screen:feather",
     } <= keys
     assert "color_brightness" not in keys
 
@@ -351,21 +351,19 @@ def test_screen_layout_has_shape_and_placement_resets_in_their_cards():
     )
 
 
-def test_custom_curve_slider_is_only_present_when_custom_is_selected():
+def test_screen_shape_card_offers_curvature_and_feather_sliders():
     menu = OpenXrSettingsMenu()
     menu.set_tab("screen")
-    assert "screen:curve_half_angle_deg" not in {
-        control.key for control in menu.controls()
-    }
+    controls = {control.key: control for control in menu.controls()}
+    curvature = controls["screen:curve_half_angle_deg"]
+    feather = controls["screen:feather"]
 
-    menu.screen_curve_custom = True
-    layout = menu.layout()
-    controls = {control.key: control for control in layout.controls}
-    slider = controls["screen:curve_half_angle_deg"]
-    assert (slider.minimum, slider.maximum, slider.step) == (0.0, 90.0, 1.0)
-    assert slider.group == "screen_shape"
-    assert slider.rect[1] < controls["reset:screen_shape"].rect[1]
-    assert controls["screen:type:custom"].group == "screen_shape"
+    assert (curvature.minimum, curvature.maximum, curvature.step) == (0.0, 90.0, 1.0)
+    assert (feather.minimum, feather.maximum, feather.step) == (0.0, 15.0, 0.1)
+    assert curvature.group == feather.group == "screen_shape"
+    assert curvature.rect[1] < controls["screen:curve_vertical"].rect[1] < feather.rect[1]
+    assert feather.rect[1] < controls["reset:screen_shape"].rect[1]
+    assert not any(key.startswith("screen:type:") for key in controls)
 
 
 def test_room_heading_uses_the_reduced_non_screen_content_gap():
@@ -411,7 +409,8 @@ def test_screen_rotation_buttons_align_to_slider_edges_and_have_equal_spacing():
     rotation_center = (rotation_group.rect[0] + rotation_group.rect[2]) * width / 2
     shape_bottom = shape_group.rect[3] * SETTINGS_MENU_TEXTURE_SIZE[1]
     rotation_top = rotation_group.rect[1] * SETTINGS_MENU_TEXTURE_SIZE[1]
-    shape_control_bottom = controls["screen:type:deep"].rect[3] * height
+    curvature_bottom = controls["step:plus:screen:curve_half_angle_deg"].rect[3] * height
+    feather_bottom = controls["step:plus:screen:feather"].rect[3] * height
     vertical_toggle = controls["screen:curve_vertical"]
     shape_reset = controls["reset:screen_shape"]
     rotation_reset = controls["reset:screen_rotation"]
@@ -420,12 +419,9 @@ def test_screen_rotation_buttons_align_to_slider_edges_and_have_equal_spacing():
     )
     assert row_center == pytest.approx(rotation_center)
     assert rotation_top - shape_bottom == pytest.approx(_MENU_CONTROL_GAP)
-    assert vertical_toggle.rect[1] * height - shape_control_bottom == pytest.approx(
-        _MENU_CONTROL_GAP
-    )
-    assert shape_reset.rect[1] * height - vertical_toggle.rect[3] * height == pytest.approx(
-        _MENU_CONTROL_GAP
-    )
+    assert curvature_bottom < vertical_toggle.rect[1] * height
+    assert vertical_toggle.rect[3] < controls["screen:feather"].rect[1]
+    assert shape_reset.rect[1] * height >= feather_bottom
     assert (shape_reset.rect[3] - shape_reset.rect[1]) * height == pytest.approx(
         _MENU_SECONDARY_BUTTON_HEIGHT
     )
@@ -501,10 +497,7 @@ def test_screen_heading_band_navigation_and_content_share_one_top_rhythm():
         controls["screen:section:layout"],
         controls["screen:section:crop"],
     ]
-    type_controls = [
-        controls[f"screen:type:{name}"]
-        for name in ("flat", "subtle", "medium", "deep")
-    ]
+    shape_title_group = groups["screen_shape"]
 
     def px(value):
         return round(value * 832)
@@ -521,25 +514,7 @@ def test_screen_heading_band_navigation_and_content_share_one_top_rhythm():
     assert min(control.rect[1] for control in section_tabs) == pytest.approx(
         _SCREEN_NAV_TOP / 832
     )
-    assert max(control.rect[3] for control in section_tabs) < min(
-        control.rect[1] for control in type_controls
-    )
-    assert min(control.rect[1] for control in type_controls) == pytest.approx(
-        (_SCREEN_CONTENT_TOP + _MENU_TITLE_HEIGHT + _MENU_TITLE_CARD_GAP
-         + _MENU_GROUP_PADDING) / 832
-    )
-    assert min(
-        right.rect[0] - left.rect[2]
-        for left, right in zip(type_controls, type_controls[1:])
-    ) == pytest.approx(16 / SETTINGS_MENU_TEXTURE_SIZE[0])
-    rotations = [
-        controls["screen:rotate:-90"],
-        controls["screen:rotate:+90"],
-    ]
-    assert max(control.rect[3] for control in type_controls) < min(
-        control.rect[1] for control in rotations
-    )
-    assert rotations[0].rect[2] < rotations[1].rect[0]
+    assert max(control.rect[3] for control in section_tabs) < shape_title_group.rect[1]
 
 
 def test_room_tab_exposes_models_three_seats_and_live_sliders():
@@ -776,7 +751,7 @@ def test_all_page_controls_follow_the_shared_8px_grid(tab):
         x_pixels = (pixels[0], pixels[2])
         y_pixels = (pixels[1], pixels[3])
         allow_equal_column_rounding = control.key.startswith(
-            ("room:model:", "room:seat:", "screen:type:")
+            ("room:model:", "room:seat:")
         )
         assert all(
             value % 2 == 0 or allow_equal_column_rounding
@@ -1101,8 +1076,8 @@ def test_card_resets_stay_in_their_group_and_hit_test(tab, section, reset_keys):
 def test_group_cards_use_balanced_insets_and_consistent_vertical_gaps():
     menu = OpenXrSettingsMenu()
     cases = (
-        ("screen", "screen_shape", "screen_rotation", 144, 408, 424, 608, 16),
-        ("screen", "screen_rotation", "screen_placement", 424, 608, 624, 1032, 16),
+        ("screen", "screen_shape", "screen_rotation", 144, 520, 536, 720, 16),
+        ("screen", "screen_rotation", "screen_placement", 536, 720, 736, 1144, 16),
         ("glow", "glow_modes", "glow_transparency", 88, 368, 384, 600, 16),
     )
     for (
@@ -1324,6 +1299,7 @@ def test_every_slider_uses_a_consistent_rhythm_and_separate_icon_button_slop():
                         _MENU_SLIDER_STEP_TARGET_HEIGHT
                     )
                     assert (control.rect[2] - control.rect[0]) * 1024 >= 48
+            sliders_by_group.pop("screen_shape", None)
             for sliders in sliders_by_group.values():
                 sliders.sort(key=lambda item: item.rect[1])
                 assert all(

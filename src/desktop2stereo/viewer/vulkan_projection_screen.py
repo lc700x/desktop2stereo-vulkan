@@ -1914,7 +1914,7 @@ class VulkanProjectionScreenPass:
                 ),
                 content_fit_ratio=float(item.get("content_fit_ratio", 1.0)),
                 source_ready_in_submission=True,
-                edge_softening=bool(item.get("edge_softening", False)),
+                edge_softening=float(item.get("edge_softening", 0.0)),
                 descriptor_set=self.preview_descriptor_sets[descriptor_index],
                 descriptor_timelines=self.preview_descriptor_timelines,
                 descriptor_index=descriptor_index,
@@ -2004,7 +2004,7 @@ class VulkanProjectionScreenPass:
                 clear_color=item["clear_color"],
                 source_crop_uv=item.get("source_crop_uv"),
                 content_fit_ratio=float(item.get("content_fit_ratio", 1.0)),
-                edge_softening=bool(item.get("edge_softening", False)),
+                edge_softening=float(item.get("edge_softening", 0.0)),
                 target_rect=item.get("target_rect"),
                 overlay=bool(load_target),
             )
@@ -2373,7 +2373,7 @@ class VulkanProjectionScreenPass:
                 clear_color=item["clear_color"],
                 source_crop_uv=item.get("source_crop_uv"),
                 content_fit_ratio=float(item.get("content_fit_ratio", 1.0)),
-                edge_softening=bool(item.get("edge_softening", False)),
+                edge_softening=float(item.get("edge_softening", 0.0)),
             )
             filtered["target_old_layout"] = self.context.image_state(scratch.image).layout
             filtered_draws.append(filtered)
@@ -2526,7 +2526,7 @@ class VulkanProjectionScreenPass:
                     clear_color=item["clear_color"],
                     source_crop_uv=item.get("source_crop_uv"),
                     content_fit_ratio=float(item.get("content_fit_ratio", 1.0)),
-                    edge_softening=bool(item.get("edge_softening", False)),
+                    edge_softening=float(item.get("edge_softening", 0.0)),
                     target_rect=item.get("target_rect"),
                     source_ready_in_submission=True,
                     overlay=bool(load_target),
@@ -2959,7 +2959,7 @@ class VulkanProjectionScreenPass:
                     push_constants=item["push_constants"], clear_color=item["clear_color"],
                     source_crop_uv=item.get("source_crop_uv"),
                     content_fit_ratio=float(item.get("content_fit_ratio", 1.0)),
-                    edge_softening=bool(item.get("edge_softening", False)),
+                    edge_softening=float(item.get("edge_softening", 0.0)),
                     target_rect=item.get("target_rect"),
                     source_ready_in_submission=True,
                     overlay=bool(load_target),
@@ -3759,7 +3759,7 @@ class VulkanProjectionScreenPass:
         clear_color: tuple[float, float, float, float],
         source_crop_uv: tuple[float, float, float, float] | None = None,
         content_fit_ratio: float = 1.0,
-        edge_softening: bool = False,
+        edge_softening: float = 0.0,
         target_rect: tuple[int, int, int, int] | None = None,
         source_ready_in_submission: bool = False,
         descriptor_set: Any | None = None,

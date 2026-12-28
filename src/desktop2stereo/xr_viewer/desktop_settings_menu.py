@@ -28,7 +28,6 @@ from gui.ui_components import (
     action_button_style,
     make_environment_preview_card,
     make_semantic_slider,
-    make_stateful_tile,
 )
 from gui.ui_components import (
     navigation_button_style as shared_navigation_button_style,
@@ -316,38 +315,6 @@ def _environment_preview_png(key: str) -> bytes:
     return buffer.getvalue()
 
 
-@lru_cache(maxsize=16)
-def _curvature_preview_png(depth: int, color_token: str) -> bytes:
-    """Draw the same curvature silhouette used by the in-headset shape cards."""
-    from PIL import Image, ImageDraw
-
-    scale = 4
-    width, height = 96, 48
-    image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    center_x = width * scale / 2
-    half_span = 31 * scale
-    arc_y = 14 * scale
-    points = []
-    for index in range(33):
-        fraction = index / 32.0
-        x = center_x - half_span + 2 * half_span * fraction
-        y = arc_y + max(0, int(depth)) * scale * (
-            1.0 - (2.0 * fraction - 1.0) ** 2
-        )
-        points.append((x, y))
-    draw.line(
-        points,
-        fill=_menu_color(color_token),
-        width=3 * scale,
-        joint="curve",
-    )
-    image = image.resize((width, height), Image.Resampling.LANCZOS)
-    buffer = BytesIO()
-    image.save(buffer, format="PNG", compress_level=3)
-    return buffer.getvalue()
-
-
 def _png_data_uri(data: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
 
@@ -355,11 +322,6 @@ def _png_data_uri(data: bytes) -> str:
 @lru_cache(maxsize=64)
 def _environment_preview_src(key: str) -> str:
     return _png_data_uri(_environment_preview_png(key))
-
-
-@lru_cache(maxsize=16)
-def _curvature_preview_src(depth: int, color_token: str) -> str:
-    return _png_data_uri(_curvature_preview_png(depth, color_token))
 
 
 def _flet_icon_for_control(ft: Any, control: Any) -> Any | None:
@@ -704,6 +666,8 @@ def _bounded_slider_value(value: float, minimum: float, maximum: float) -> float
 def _format_value(value: float, step: float, key: str = "") -> str:
     if key == "screen:curve_half_angle_deg":
         return f"{value:.0f}°"
+    if key == "screen:feather":
+        return f"{value:.1f}%"
     if key in {"screen:crop_width", "screen:crop_height"}:
         return f"{value:.0f}% each"
     if key.startswith("screen:crop_"):
@@ -742,28 +706,6 @@ def _control_is_selected(key: str, values: dict[str, Any]) -> bool:
         return bool(values.get("openxr_render_auto", False))
     if key.startswith("screen:section:"):
         return key.rsplit(":", 1)[1] == str(values.get("screen:section", "layout"))
-    if key.startswith("screen:type:"):
-        custom = bool(values.get("screen:curve_custom", False))
-        if key == "screen:type:custom":
-            return custom
-        if custom:
-            return False
-        target_angles = {
-            "screen:type:flat": 0.0,
-            "screen:type:subtle": math.radians(20.0),
-            "screen:type:medium": math.radians(30.0),
-            "screen:type:deep": 0.72,
-        }
-        target = target_angles.get(key)
-        if target is None:
-            return False
-        try:
-            angle = float(values.get("screen:curve_half_angle", 0.0))
-        except (TypeError, ValueError):
-            return False
-        return abs(angle - target) < 1e-3
-    if key == "glow:edge_softening":
-        return bool(values.get(key, False))
     if key == "screen:curve_vertical":
         return bool(values.get(key, False))
     if key.startswith("glow:"):
@@ -781,8 +723,6 @@ def _control_is_selected(key: str, values: dict[str, Any]) -> bool:
 
 def _screen_button_row_group(key: str) -> str | None:
     """Return the Flet row group for a screen-tab button, if applicable."""
-    if key.startswith("screen:type:"):
-        return "screen_curveness"
     if key.startswith("screen:rotate:"):
         return "screen_rotation"
     if key.startswith("screen:section:"):
@@ -812,19 +752,6 @@ def _button_row_group(key: str) -> str | None:
     if key == "room:toggle_screen_reflection":
         return "room_scene"
     return None
-
-
-def _shape_group_items(items: list[Any]) -> tuple[list[Any], list[Any]]:
-    """Split curvature presets from the optional custom-curvature slider."""
-    presets = [
-        item for item in items
-        if str(item.key).startswith("screen:type:")
-    ]
-    detail_items = [
-        item for item in items
-        if not str(item.key).startswith("screen:type:")
-    ]
-    return presets, detail_items
 
 
 def _run_flet_desktop_settings_app(
@@ -1454,57 +1381,12 @@ def _run_flet_desktop_settings_app(
                     on_change=lambda event, toggle_key=key: queue_action(
                         toggle_key,
                         bool(event.control.value)
-                        if toggle_key in {"glow:edge_softening", "screen:curve_vertical"}
+                        if toggle_key == "screen:curve_vertical"
                         else None,
                     ),
                 )
                 toggle_widgets[key] = toggle
                 return toggle
-
-            def curvature_tile(control: Any) -> Any:
-                key = str(control.key)
-                selected = _control_is_selected(key, values)
-                depth = {
-                    "screen:type:flat": 0,
-                    "screen:type:subtle": 7,
-                    "screen:type:medium": 13,
-                    "screen:type:deep": 20,
-                    "screen:type:custom": 13,
-                }.get(key, 13)
-                icon_token = "primary_state_text" if selected else "text_primary"
-                content = ft.Column(
-                    controls=[
-                        ft.Image(
-                            src=_curvature_preview_src(depth, icon_token),
-                            width=48,
-                            height=24,
-                            fit=ft.BoxFit.CONTAIN,
-                        ),
-                        ft.Text(
-                            translate(str(control.label)),
-                            size=13,
-                            weight=ft.FontWeight.W_600,
-                            color=_menu_color("text_primary"),
-                            max_lines=1,
-                            no_wrap=True,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                            text_align=ft.TextAlign.CENTER,
-                        ),
-                    ],
-                    spacing=4,
-                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                    alignment=ft.MainAxisAlignment.CENTER,
-                )
-                return make_stateful_tile(
-                    content,
-                    selected=selected,
-                    enabled=bool(control.enabled),
-                    on_click=queue_button(key),
-                    width=_compact_flet_dimension(120),
-                    height=_compact_flet_dimension(80),
-                    padding=ft.Padding.symmetric(horizontal=4, vertical=4),
-                    tooltip=translate(str(control.label)),
-                )
 
             def environment_preview_card(control: Any) -> Any:
                 key = str(control.key)
@@ -1552,7 +1434,6 @@ def _run_flet_desktop_settings_app(
                 ]
                 children: list[Any] = []
                 pending_buttons: list[Any] = []
-                footer_switch = None
 
                 def flush_buttons() -> None:
                     if not pending_buttons:
@@ -1571,25 +1452,6 @@ def _run_flet_desktop_settings_app(
 
                 if group_key == "room_models":
                     children.extend(environment_rows(items))
-                elif group_key == "screen_shape":
-                    shape_items, shape_details = _shape_group_items(items)
-                    children.append(
-                        ft.Row(
-                            controls=[curvature_tile(item) for item in shape_items],
-                            spacing=_FLET_SPACING,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        )
-                    )
-                    for item in shape_details:
-                        if str(item.kind) == "slider":
-                            children.append(render_slider(item))
-                        elif str(item.kind) == "toggle":
-                            children.append(
-                                ft.Row(
-                                    controls=[render_toggle(item)],
-                                    alignment=ft.MainAxisAlignment.START,
-                                )
-                            )
                 elif group_key == "screen_rotation":
                     rotation_items = [
                         item for item in items
@@ -1628,13 +1490,12 @@ def _run_flet_desktop_settings_app(
                             children.append(render_slider(item))
                         elif str(item.kind) == "toggle":
                             flush_buttons()
-                            toggle = render_toggle(item)
-                            if item.key == "glow:edge_softening":
-                                footer_switch = toggle
-                            else:
-                                children.append(
-                                    ft.Row(controls=[toggle], alignment=ft.MainAxisAlignment.START)
+                            children.append(
+                                ft.Row(
+                                    controls=[render_toggle(item)],
+                                    alignment=ft.MainAxisAlignment.START,
                                 )
+                            )
                         else:
                             width = None
                             key = str(item.key)
@@ -1654,15 +1515,10 @@ def _run_flet_desktop_settings_app(
                         make_button(item, width=_reset_button_width_for_group(group_key))
                         for item in reset_items
                     ]
-                    if footer_switch is not None:
-                        footer.insert(0, footer_switch)
                     children.append(
                         ft.Row(
                             controls=footer,
-                            alignment=(
-                                ft.MainAxisAlignment.SPACE_BETWEEN if footer_switch is not None
-                                else ft.MainAxisAlignment.END
-                            ),
+                            alignment=ft.MainAxisAlignment.END,
                         )
                     )
 
@@ -1671,27 +1527,7 @@ def _run_flet_desktop_settings_app(
                     or OPENXR_MENU_GROUP_LABELS.get(group_key, "")
                 )
                 group_card_height = None
-                if group_key == "screen_shape":
-                    custom_curve = any(
-                        str(item.key) == "screen:curve_half_angle_deg"
-                        for item in items
-                    )
-                    vertical_curve = any(
-                        str(item.key) == "screen:curve_vertical"
-                        for item in items
-                    )
-                    group_card_height = (
-                        2 * _FLET_GROUP_PADDING
-                        + _compact_flet_dimension(80)
-                        + _FLET_SPACING
-                        + (
-                            _FLET_SPACING + _compact_flet_dimension(48)
-                            if vertical_curve else 0
-                        )
-                        + (_compact_flet_dimension(104) + _FLET_SPACING if custom_curve else 0)
-                        + (_FLET_SECONDARY_BUTTON_HEIGHT + _FLET_SPACING if reset_items else 0)
-                    )
-                elif group_key == "room_models" and items:
+                if group_key == "room_models" and items:
                     rows = math.ceil(len(items) / _FLET_ENVIRONMENT_COLUMNS)
                     group_card_height = (
                         2 * _FLET_GROUP_PADDING

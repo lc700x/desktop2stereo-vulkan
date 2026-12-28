@@ -196,14 +196,12 @@ def test_flet_static_openxr_labels_have_english_and_chinese_translations():
     assert gettext_for("CN", messages[3]) == "正在等待 OpenXR 设置..."
 
 
-def test_screen_curveness_and_rotation_use_separate_flet_rows():
+def test_screen_rotation_and_section_buttons_use_separate_flet_rows():
     from xr_viewer.desktop_settings_menu import (
         _button_row_group,
         _screen_button_row_group,
     )
 
-    assert _screen_button_row_group("screen:type:flat") == "screen_curveness"
-    assert _screen_button_row_group("screen:type:deep") == "screen_curveness"
     assert _screen_button_row_group("screen:rotate:-90") == "screen_rotation"
     assert _screen_button_row_group("screen:rotate:+90") == "screen_rotation"
     assert _screen_button_row_group("screen:section:crop") == "screen_section"
@@ -220,24 +218,6 @@ def test_screen_curveness_and_rotation_use_separate_flet_rows():
     assert _button_row_group("reset:screen_placement") == "screen_placement"
     assert _button_row_group("screen:reset_crop") == "screen_crop"
     assert _button_row_group("section:reset_defaults") == "screen_placement"
-
-
-def test_flet_shape_group_keeps_custom_curvature_slider():
-    from xr_viewer.desktop_settings_menu import _shape_group_items
-
-    items = [
-        _control("screen:type:flat"),
-        _control("screen:type:custom"),
-        _control("screen:curve_half_angle_deg", kind="slider"),
-    ]
-    presets, details = _shape_group_items(items)
-
-    assert [item.key for item in presets] == [
-        "screen:type:flat",
-        "screen:type:custom",
-    ]
-    assert [item.key for item in details] == ["screen:curve_half_angle_deg"]
-    assert details[0].kind == "slider"
 
 
 def test_flet_controls_use_one_compact_dimension_step():
@@ -367,7 +347,7 @@ def test_flet_rotation_and_section_controls_use_consistent_icon_and_height():
     assert _flet_icon_for_control(
         ft, _control("screen:rotate:+90", icon="rotate_right")
     ) == ft.Icons.ROTATE_RIGHT
-    assert _flet_icon_for_control(ft, _control("screen:type:flat")) is None
+    assert _flet_icon_for_control(ft, _control("screen:curve_vertical")) is None
 
 
 def test_flet_step_button_symbols_use_centered_zero_padding_style():
@@ -406,6 +386,7 @@ def test_flet_formats_symmetric_crop_values_for_the_shared_snapshot():
     assert _format_value(12.0, 1.0, "screen:crop_width") == "12% each"
     assert _format_value(7.0, 1.0, "screen:crop_height") == "7% each"
     assert _format_value(45.0, 1.0, "screen:curve_half_angle_deg") == "45°"
+    assert _format_value(7.5, 0.1, "screen:feather") == "7.5%"
 
 
 def test_flet_selectors_reflect_shared_menu_values():
@@ -416,7 +397,6 @@ def test_flet_selectors_reflect_shared_menu_values():
 
     values = {
         "screen:section": "crop",
-        "screen:curve_half_angle": 0.72,
         "depth_strength": 0.25,
         "cross_eyed": True,
         "room:screen_reflection_enabled": True,
@@ -427,14 +407,9 @@ def test_flet_selectors_reflect_shared_menu_values():
     }
 
     assert _control_is_selected("screen:section:crop", values)
-    assert _control_is_selected("screen:type:deep", values)
     assert _control_is_selected("glow:veil", values)
     assert _control_is_selected("room:model:3d_b", values)
     assert _control_is_selected("room:seat:back", values)
-    assert not _control_is_selected("screen:type:flat", values)
-    values["screen:curve_custom"] = True
-    assert _control_is_selected("screen:type:custom", values)
-    assert not _control_is_selected("screen:type:deep", values)
     assert _toggle_value_for("depth:toggle_stereo", values)
     assert _toggle_value_for("depth:toggle_cross_eyed", values)
     assert _toggle_value_for("room:toggle_screen_reflection", values)
@@ -757,7 +732,6 @@ def test_flet_vertical_curve_switch_reflects_shared_values_and_dispatches_bool()
     from xr_viewer import desktop_settings_menu
     from xr_viewer.desktop_settings_menu import (
         _control_is_selected,
-        _shape_group_items,
         _toggle_value_for,
     )
 
@@ -768,15 +742,7 @@ def test_flet_vertical_curve_switch_reflects_shared_values_and_dispatches_bool()
     assert gettext_for("EN", "Vertical") == "Vertical"
     assert gettext_for("CN", "Vertical") == "竖向"
 
-    presets, details = _shape_group_items([
-        _control("screen:type:flat", label="Flat"),
-        _control("screen:curve_vertical", label="Vertical", kind="toggle"),
-    ])
-    assert [item.key for item in presets] == ["screen:type:flat"]
-    assert [item.key for item in details] == ["screen:curve_vertical"]
-
     source = inspect.getsource(desktop_settings_menu)
-    assert 'toggle_key in {"glow:edge_softening", "screen:curve_vertical"}' in source
+    assert 'toggle_key == "screen:curve_vertical"' in source
     assert "bool(event.control.value)" in source
     assert "disabled=not bool(control.enabled)" in source
-    assert 'str(item.key) == "screen:curve_vertical"' in source

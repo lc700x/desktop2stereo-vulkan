@@ -3641,14 +3641,20 @@ def test_screen_quad_retains_source_for_projection_on_reused_ticks(monkeypatch) 
 
     presenter._settings_menu.set_tab("screen")
     controls = {item.key: item for item in presenter._settings_menu.controls()}
-    presenter._apply_settings_menu_control(controls["screen:type:medium"], None)
+    curvature = controls["screen:curve_half_angle_deg"]
+
+    def set_curvature(degrees: float) -> None:
+        x0, y0, x1, y1 = curvature.rect
+        presenter._apply_settings_menu_control(curvature, (x0 + (x1 - x0) * degrees / 90.0, (y0 + y1) / 2))
+
+    set_curvature(30.0)
     views = [object(), object()]
     assert presenter._render_projection_layer(views, frame) == "projection"
     assert frame.metadata.get("_vulkan_release_attempted") is None
     presenter._commit_output_frame(frame)
     assert [layer.central_angle for layer in presenter._last_screen_quad_layers] == pytest.approx([math.pi / 3] * 2)
 
-    presenter._apply_settings_menu_control(controls["screen:type:subtle"], None)
+    set_curvature(20.0)
     assert presenter._render_projection_layer(views, None) == "projection"
     assert [layer.central_angle for layer in presenter._last_screen_quad_layers] == pytest.approx([2 * math.pi / 9] * 2)
 
@@ -3666,7 +3672,7 @@ def test_screen_quad_retains_source_for_projection_on_reused_ticks(monkeypatch) 
 
     # No source output (producer ring reuse) must still update layer geometry.
     presenter._displayed_output = None
-    presenter._apply_settings_menu_control(controls["screen:type:flat"], None)
+    set_curvature(0.0)
     assert presenter._render_projection_layer(views, None) == "projection"
     assert all(not hasattr(layer, "central_angle") for layer in presenter._last_screen_quad_layers)
     assert len(calls) == 4
@@ -7001,10 +7007,11 @@ def test_veil_front_geometry_and_true_border_color() -> None:
     assert "vec3 color = glow_edge_color(texture_uv, screen_half, edge_t);" in screen_fragment
     assert "vec3 source = veil_edge_color(veil_sight_uv());" in veil_fragment
     assert "float falloff = pow(max(1.0 - smoothstep(0.0, 1.0, depth), 0.0), 0.58);" in veil_fragment
-    # With Soft Screen Edges the wall starts, and samples, at the inner end of
-    # the feather: 0.078 per side in uv is 0.156 of the half extent.
-    assert "vec2 inset = 0.078 * min(half_size.x, half_size.y) / half_size;" in vertex
-    assert "border -= 0.156 * min(half_size.x, half_size.y) / half_size;" in fragment
+    # With edge feather the wall starts, and samples, at the inner end of the
+    # band at any width: 0.975 x feather per side in uv is 1.95 x of the half
+    # extent.
+    assert "vec2 inset = 0.975 * state.reserved.x * min(half_size.x, half_size.y) / half_size;" in vertex
+    assert "border -= 1.95 * state.reserved.x * min(half_size.x, half_size.y) / half_size;" in fragment
     # No blur: exactly one tap on each path (live screen image, or the reduced
     # Glow copy when there is none), on texel centres for the live image.
     assert veil_color.count("textureLod(") == 2
@@ -11220,8 +11227,10 @@ def test_glb_screen_size_persists_per_room_and_keeps_authored_pose() -> None:
     assert artemis._effective_filament_screen()[1:3] == pytest.approx((112.5, 63.28125))
     resize(artemis, 1.2)
     resize(cinema, 0.8)
-    curve = MenuControl("screen:type:medium", "Medium", (0.0, 0.0, 1.0, 1.0))
-    artemis._apply_settings_menu_control(curve, (0.5, 0.5), persist=True)
+    curve = MenuControl(
+        "screen:curve_half_angle_deg", "Curvature", (0.0, 0.0, 1.0, 1.0), "slider", 0.0, 90.0, 1.0,
+    )
+    artemis._apply_settings_menu_control(curve, (30.0 / 90.0, 0.5), persist=True)
     chosen_curve = artemis._effective_screen_curve_half_angle()
     assert chosen_curve > 0.0
     reopened_artemis = open_room("3d_artemis")
@@ -11928,57 +11937,31 @@ def test_visible_settings_menu_disables_screen_edge_ray_attraction() -> None:
     assert direction == pytest.approx(expected)
 
 
-@pytest.mark.parametrize(
-    ("key", "half_angle"),
-    (
-        ("screen:type:flat", 0.0),
-        ("screen:type:subtle", math.radians(20.0)),
-        ("screen:type:medium", math.radians(30.0)),
-        ("screen:type:deep", 0.72),
-    ),
-)
-def test_settings_menu_screen_type_sets_real_curve_half_angle(key, half_angle):
+@pytest.mark.parametrize("degrees", (0.0, 20.0, 45.0, 90.0))
+def test_curvature_slider_sets_real_curve_half_angle(degrees):
     presenter = OpenXrVulkanPresenter()
     presenter._settings_menu.set_tab("screen")
-    control = next(item for item in presenter._settings_menu.controls() if item.key == key)
-    presenter._apply_settings_menu_control(control, (0.5, 0.5))
-    assert presenter._screen_curve_half_angle == pytest.approx(half_angle)
-    assert presenter._screen_curved is (half_angle > 0.0)
+    presenter._apply_desktop_settings_action("screen:curve_half_angle_deg", degrees)
+    assert presenter._screen_curve_half_angle == pytest.approx(math.radians(degrees))
+    assert presenter._screen_curved is (degrees > 0.0)
 
 
-def test_custom_curve_enables_slider_and_navigation_extra_step() -> None:
+def test_navigation_curve_press_toggles_between_flat_and_the_last_curvature() -> None:
     presenter = OpenXrVulkanPresenter()
     presenter._settings_menu.set_tab("screen")
-    presenter._screen_curve_half_angle = math.radians(20.0)
-    presenter._screen_curved = True
-    controls = {item.key: item for item in presenter._settings_menu.controls()}
-
-    presenter._apply_settings_menu_control(controls["screen:type:custom"], None)
-
-    assert presenter._screen_curve_custom is True
-    assert presenter._screen_curve_custom_enabled is True
-    custom_controls = {item.key: item for item in presenter._settings_menu.controls()}
-    slider = custom_controls["screen:curve_half_angle_deg"]
-    assert (slider.minimum, slider.maximum, slider.step) == (0.0, 90.0, 1.0)
-    assert len(presenter._screen_curve_steps()) == 5
+    presenter._apply_desktop_settings_action("screen:curve_half_angle_deg", 37.0)
 
     presenter._activate_navigation_button(CURVED_SCREEN_BUTTON, 1)
-    assert presenter._screen_curve_custom is False
-    assert presenter._screen_curve_custom_enabled is True
+    assert presenter._screen_curved is False
     assert presenter._screen_curve_half_angle == 0.0
-    assert len(presenter._screen_curve_steps()) == 5
 
-    for _ in range(4):
-        presenter._activate_navigation_button(CURVED_SCREEN_BUTTON, 1)
-    assert presenter._screen_curve_custom is True
-    assert presenter._screen_curve_half_angle == pytest.approx(math.radians(20.0))
+    presenter._activate_navigation_button(CURVED_SCREEN_BUTTON, 1)
+    assert presenter._screen_curve_half_angle == pytest.approx(math.radians(37.0))
 
 
-def test_custom_curve_slider_clamps_to_zero_and_ninety_degrees() -> None:
+def test_curvature_slider_clamps_to_zero_and_ninety_degrees() -> None:
     presenter = OpenXrVulkanPresenter()
     presenter._settings_menu.set_tab("screen")
-    presenter._screen_curve_custom = True
-    presenter._screen_curve_custom_enabled = True
     presenter._refresh_settings_menu_values()
     slider = next(
         item for item in presenter._settings_menu.controls()
@@ -11987,23 +11970,19 @@ def test_custom_curve_slider_clamps_to_zero_and_ninety_degrees() -> None:
 
     presenter._apply_settings_menu_control(slider, (0.0, 0.5))
     assert presenter._screen_curve_half_angle == pytest.approx(0.0)
-    assert presenter._screen_curve_custom is True
-    assert presenter._screen_curve_custom_enabled is True
 
     presenter._apply_settings_menu_control(slider, (1.0, 0.5))
     assert presenter._screen_curve_half_angle == pytest.approx(math.pi / 2.0)
     assert presenter._screen_curved is True
 
 
-def test_custom_curve_state_is_persisted_and_restored() -> None:
+def test_curve_state_is_persisted_and_restored() -> None:
     calls = []
     presenter = OpenXrVulkanPresenter(
         on_controller_shortcut=lambda action, **values: calls.append((action, values)) or True
     )
     presenter._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
     presenter._filament_screen_initial = presenter._filament_screen
-    presenter._screen_curve_custom = True
-    presenter._screen_curve_custom_enabled = True
     presenter._screen_curve_custom_angle = math.radians(45.0)
     presenter._screen_curve_half_angle = math.radians(45.0)
     presenter._screen_curved = True
@@ -12011,18 +11990,15 @@ def test_custom_curve_state_is_persisted_and_restored() -> None:
     presenter._persist_screen_state(force=True)
 
     payload = calls[-1][1]["state"]
-    assert payload["curve_custom"] is True
-    assert payload["curve_custom_enabled"] is True
     assert payload["curve_custom_angle_rad"] == pytest.approx(math.radians(45.0))
-    normalized = presenter._normalize_screen_state(payload)
+    # States saved by older builds also carry the preset flags.
+    normalized = presenter._normalize_screen_state({**payload, "curve_custom": True, "curve_custom_enabled": True})
     assert normalized is not None
 
     restored = OpenXrVulkanPresenter()
     restored._filament_screen = ((0.0, 0.0, -2.0), 2.4, 1.35, (0.0, 0.0, 0.0))
     restored._filament_screen_persisted_state = normalized
     restored._apply_persisted_screen_state()
-    assert restored._screen_curve_custom is True
-    assert restored._screen_curve_custom_enabled is True
     assert restored._screen_curve_custom_angle == pytest.approx(math.radians(45.0))
     assert restored._screen_curve_half_angle == pytest.approx(math.radians(45.0))
 
@@ -13362,10 +13338,10 @@ def test_settings_menu_vertical_toggle_headset_desktop_and_reset_paths():
     assert presenter._screen_curve_axis == "vertical"
     assert calls[-1][1]["state"]["curve_axis"] == "vertical"
 
-    presenter._apply_settings_menu_control(controls["screen:type:flat"], None)
+    presenter._apply_desktop_settings_action("screen:curve_half_angle_deg", 0.0)
     assert presenter._screen_curved is False
     assert presenter._screen_curve_axis == "vertical"
-    presenter._apply_settings_menu_control(controls["screen:type:deep"], None)
+    presenter._apply_desktop_settings_action("screen:curve_half_angle_deg", 41.0)
     assert presenter._screen_curved is True
     assert presenter._screen_curve_is_vertical() is True
 

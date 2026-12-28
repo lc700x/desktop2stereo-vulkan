@@ -346,6 +346,7 @@ def test_settings_menu_has_no_decorative_borders_or_dividers(tab) -> None:
 
 def test_openxr_settings_menu_text_is_centered_and_active_selection_has_no_underline():
     menu = OpenXrSettingsMenu()
+    menu.scroll_offset = 160.0  # the Size card sits below the Screen shape card
     rgba = build_settings_menu_rgba(menu, {}, lang="EN")
 
     def visible_text_center(color, box):
@@ -382,15 +383,12 @@ def test_openxr_settings_menu_text_is_centered_and_active_selection_has_no_under
     slider_text_center = (text_x.min() + text_x.max()) / 2 + text_left
     assert slider_text_center == pytest.approx((text_left + text_right) / 2, abs=4)
 
-    flat = next(control for control in menu.controls() if control.key == "screen:type:flat")
+    flat = next(control for control in menu.controls() if control.key == "screen:section:layout")
     center_x = round((flat.rect[0] + flat.rect[2]) * 0.5 * rgba.shape[1])
     bottom_y = round(flat.rect[3] * rgba.shape[0]) - 2
     below_y = round(flat.rect[3] * rgba.shape[0]) + 8
     assert tuple(rgba[bottom_y, center_x]) == _token_rgba("primary")
-    assert tuple(rgba[below_y, center_x]) == _composite_rgba(
-        _token_rgba("surface_container", 232),
-        _token_rgba("surface", 250),
-    )
+    assert tuple(rgba[below_y, center_x]) == _token_rgba("surface", 250)
     stop = controls["runtime:stop"]
     stop_box = tuple(round(value * size) for value, size in zip(
         stop.rect, (rgba.shape[1], rgba.shape[0], rgba.shape[1], rgba.shape[0])
@@ -504,46 +502,10 @@ def test_slider_text_keeps_a_safe_inset_inside_its_control_shell():
     )
 
 
-def test_screen_shape_choices_have_equal_width_and_symmetric_spacing():
-    menu = OpenXrSettingsMenu()
-    controls = [
-        item for item in menu.controls()
-        if item.key.startswith("screen:type:")
-    ]
-    boxes = [
-        tuple(round(value * size) for value, size in zip(
-            control.rect, (1024, 832, 1024, 832)
-        ))
-        for control in controls
-    ]
-    widths = [right - left for left, _top, right, _bottom in boxes]
-    gaps = [
-        next_left - right
-        for (_, _, right, _), (next_left, _, _, _) in zip(boxes, boxes[1:])
-    ]
-
-    expected_width = (_CONTENT_WIDTH - 4 * _MENU_CONTROL_GAP) // 5
-    assert widths == [expected_width] * 5
-    assert gaps == [_MENU_CONTROL_GAP] * 4
-    assert boxes[0][0] - _CONTENT_LEFT == _CONTENT_RIGHT - boxes[-1][2]
-
-
-def test_custom_curve_choice_renders_without_selection_key_error():
-    menu = OpenXrSettingsMenu()
-    menu.set_tab("screen")
-    values = {
-        "screen:curve_custom": True,
-        "screen:curve_half_angle": np.deg2rad(45.0),
-        "screen:curve_half_angle_deg": 45.0,
-    }
-    rgba = build_settings_menu_rgba(menu, values)
-    assert rgba.shape[:2] == (832, 1024)
-    assert np.any(rgba[..., 3])
-
-
 @pytest.mark.parametrize(("value", "at_left"), ((0.25, True), (2.0, False)))
 def test_openxr_slider_handle_stays_inside_the_rail_at_both_limits(value, at_left):
     menu = OpenXrSettingsMenu()
+    menu.scroll_offset = 160.0  # the Size card sits below the Screen shape card
     controls = {control.key: control for control in menu.controls()}
     slider = controls["screen:width"]
     rgba = build_settings_menu_rgba(menu, {"screen:width": value}, lang="EN")
@@ -593,7 +555,7 @@ def test_openxr_slider_icon_buttons_show_meta_hover_press_and_disabled_states():
 
 def test_openxr_hover_keeps_the_selected_option_visual():
     menu = OpenXrSettingsMenu()
-    selected = next(control for control in menu.controls() if control.key == "screen:type:flat")
+    selected = next(control for control in menu.controls() if control.key == "screen:section:layout")
     normal = build_settings_menu_rgba(menu, {})
     hovered = build_settings_menu_rgba(menu, {}, hover_key=selected.key)
     sample_x = round((selected.rect[0] + selected.rect[2]) * 1024 / 2)
@@ -605,7 +567,7 @@ def test_openxr_hover_keeps_the_selected_option_visual():
 
 def test_openxr_unselected_option_uses_navigation_glass_and_hover_highlight():
     menu = OpenXrSettingsMenu()
-    control = next(control for control in menu.controls() if control.key == "screen:type:subtle")
+    control = next(control for control in menu.controls() if control.key == "screen:rotate:-90")
     normal = build_settings_menu_rgba(menu, {})
     hovered = build_settings_menu_rgba(menu, {}, hover_key=control.key)
     sample_x = round((control.rect[0] + control.rect[2]) * 1024 / 2)
@@ -774,7 +736,6 @@ def test_vertical_curve_switch_track_follows_shared_value():
             "screen:curve": True,
             "screen:curve_half_angle": 0.72,
             "screen:curve_vertical": vertical,
-            "screen:curve_custom": False,
         }
         toggle = next(
             control for control in menu.controls(values=values)

@@ -246,11 +246,12 @@ void main() {
     if (preserve_source_alpha) {
         opacity *= color.a;
     }
-    if (crop_state.target_viewport.z > 0.5 && params.size_curve.w >= -0.5) {
+    if (crop_state.target_viewport.z > 0.0 && params.size_curve.w >= -0.5) {
         vec2 crop_min = crop_min_uv();
         vec2 crop_span = crop_max_uv() - crop_min;
         // The two axes share the same world-scale edge width based on panel height.
-        vec2 band = 0.08 * min(params.size_curve.x, params.size_curve.y) / params.size_curve.xy;
+        vec2 band = crop_state.target_viewport.z
+            * min(params.size_curve.x, params.size_curve.y) / params.size_curve.xy;
         vec4 curtain = screen_light_curtain(
             screen_texture, texture_uv, vec4(crop_min, crop_span), band, color.rgb
         );

@@ -117,7 +117,8 @@ from .xr_math import (
 from .panel_placement import panel_view_rect, view_rect
 from .screen_handles import (
     CROP_BUTTON, CURVED_SCREEN_BUTTON, DEPTH_BUTTON, GLOW_BUTTON, HIDE_DELAY_S, KEYBOARD_BUTTON,
-    MAX_SCREEN_DISTANCE, MIN_SCREEN_DISTANCE, MOVE_HANDLE, NAVIGATION_TEXTURE_SIZE, NAVIGATION_WORLD_SIZE,
+    MAX_SCREEN_DISTANCE, MIN_SCREEN_DISTANCE, MOVE_HANDLE, NAVIGATION_SLIDER_TRACK, NAVIGATION_TEXTURE_SIZE,
+    NAVIGATION_WORLD_SIZE, navigation_slider_at, navigation_slider_rgba,
     PASSTHROUGH_BUTTON, SEAT_BUTTON, SETTINGS_BUTTON, SOFT_EDGE_BUTTON,
     ScreenHandleGrab, handle_atlas_size, navigation_bar_rgba, navigation_bar_button_centers,
     navigation_button_at,
@@ -141,6 +142,7 @@ from .overlay_textures import (
     build_short_osd_rgba,
 )
 from .settings_menu import (
+    MenuControl,
     OpenXrSettingsMenu,
     OPENXR_RENDER_SCALE_MAX,
     OPENXR_RENDER_SCALE_MIN,
@@ -881,7 +883,8 @@ class OpenXrVulkanConfig:
     filament_screen_states: dict[str, Any] = field(default_factory=dict)
     filament_room_states: dict[str, Any] = field(default_factory=dict)
     filament_glow_modes: dict[str, str] = field(default_factory=dict)
-    screen_edge_softening: bool = False
+    # Width of the transparent screen edge, percent of the shorter side.
+    screen_feather_percent: float = 0.0
     filament_glow_transparencies: dict[str, float] = field(default_factory=dict)
     filament_ambient_light_color: tuple[float, float, float] = (0.14, 0.13, 0.15)
     filament_ambient_light_intensity_lux: float = 30000.0
@@ -1041,6 +1044,9 @@ class OpenXrVulkanPresenter(
 
     _VULKAN_EXTENSION = "XR_KHR_vulkan_enable2"
     _DEFAULT_SCREEN_CURVE_HALF_ANGLE = 0.72
+    _DEFAULT_SCREEN_FEATHER = 0.08
+    _MAX_SCREEN_FEATHER = 0.15
+    _NAVIGATION_LONG_PRESS_S = 0.5
     _SCREEN_CURVE_AXIS_HORIZONTAL = "horizontal"
     _SCREEN_CURVE_AXIS_VERTICAL = "vertical"
     # Copy shader mode: target (u, v) samples media (v, 1 - u) so the
@@ -1312,9 +1318,13 @@ class OpenXrVulkanPresenter(
         self._screen_quad_preview_source_timeline = 0
         self._screen_quad_sampling_mode = "full_source"
         self._screen_quad_edge_alpha = False
-        self._screen_quad_soft_edges = bool(self.config.screen_edge_softening)
         self._screen_quad_edge_crop: tuple[float, float, float, float] | None = None
-        self._screen_edge_softening = bool(self.config.screen_edge_softening)
+        self._screen_feather = self._clamp_screen_feather(
+            float(self.config.screen_feather_percent) / 100.0
+        )
+        self._screen_feather_saved = self._screen_feather
+        self._screen_feather_last = self._screen_feather or self._DEFAULT_SCREEN_FEATHER
+        self._screen_quad_feather = self._screen_feather
         self._last_screen_quad_reprojection_status: tuple[Any, ...] | None = None
         if self._on_breakdown_set_latest is not None:
             self._on_breakdown_set_latest(
@@ -1561,6 +1571,11 @@ class OpenXrVulkanPresenter(
         self._navigation_open = False
         self._navigation_pose_world: np.ndarray | None = None
         self._navigation_hover: tuple[int, ...] = ()
+        # A pending long press is (hand, button, start time).
+        self._navigation_press: tuple[int, tuple[int, ...], float] | None = None
+        self._navigation_slider: tuple[int, ...] = ()
+        self._navigation_slider_hover = ""
+        self._navigation_drag_hand: int | None = None
         self._navigation_trigger_down = [False, False]
         self._navigation_wait_for_release = False
         self._screen_crop_editing = False
@@ -1589,8 +1604,6 @@ class OpenXrVulkanPresenter(
         self._screen_curved = False
         self._screen_curve_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
         self._screen_curve_half_angle = 0.0
-        self._screen_curve_custom = False
-        self._screen_curve_custom_enabled = False
         self._screen_curve_custom_angle = 0.0
         self._screen_initial_curve_half_angle = 0.0
         self._passthrough_backdrop = False
@@ -7498,6 +7511,7 @@ class OpenXrVulkanPresenter(
 
     def _toggle_navigation_menu(self) -> bool:
         """Show or hide the menu, anchoring it to the current view on show."""
+        self._close_navigation_slider()
         if self._navigation_open:
             self._navigation_open = False
             self._navigation_hover = ()
@@ -7608,33 +7622,6 @@ class OpenXrVulkanPresenter(
         )
         return pose
 
-    def _screen_curve_steps(self) -> tuple[tuple[str, float], ...]:
-        """Return the navigation curvature cycle, including Custom when active."""
-        steps: list[tuple[str, float]] = [
-            ("flat", 0.0),
-            ("subtle", math.radians(20.0)),
-            ("medium", math.radians(30.0)),
-            ("deep", 0.72),
-        ]
-        if self._screen_curve_custom_enabled:
-            custom_angle = max(
-                0.0, min(float(self._screen_curve_custom_angle), math.pi / 2.0)
-            )
-            steps.append(("custom", custom_angle))
-        return tuple(steps)
-
-    def _screen_curve_step_index(self, steps: tuple[tuple[str, float], ...]) -> int:
-        if self._screen_curve_custom:
-            for index, (name, _angle) in enumerate(steps):
-                if name == "custom":
-                    return index
-        angle = float(self._screen_curve_half_angle) if self._screen_curved else 0.0
-        preset_count = min(4, len(steps))
-        return min(
-            range(preset_count),
-            key=lambda index: abs(angle - steps[index][1]),
-        )
-
     def _navigation_button_states(self) -> tuple[tuple[tuple[int, ...], ...], str]:
         """Return active toggle visuals and the localized hover tooltip."""
         cropped = self._screen_crop_enabled and any(self._screen_crop_sides())
@@ -7647,7 +7634,7 @@ class OpenXrVulkanPresenter(
             (KEYBOARD_BUTTON, self._keyboard_visible),
             (SEAT_BUTTON, seat_navigation),
             (PASSTHROUGH_BUTTON, self._passthrough_backdrop),
-            (SOFT_EDGE_BUTTON, self._screen_edge_softening),
+            (SOFT_EDGE_BUTTON, self._screen_feather > 0.0),
             (GLOW_BUTTON, self._filament_glow_mode != "off"),
             (DEPTH_BUTTON, depth > 0.0),
             (CURVED_SCREEN_BUTTON, self._screen_curved),
@@ -7694,22 +7681,16 @@ class OpenXrVulkanPresenter(
                     "veil": ("光幕", "Veil"),
                 }.get(self._filament_glow_mode, status)
             elif hover == CURVED_SCREEN_BUTTON:
-                steps = self._screen_curve_steps()
-                index = self._screen_curve_step_index(steps)
-                name, angle = steps[index]
-                if name == "custom":
-                    status = (
-                        f"自定义 {math.degrees(angle):.0f}°",
-                        f"Custom {math.degrees(angle):.0f}°",
-                    )
-                else:
-                    status = (
-                        ("平面", "轻度", "中度", "深度")[index],
-                        ("Flat", "Subtle", "Medium", "Deep")[index],
-                    )
+                degrees_text = f"{math.degrees(self._screen_curve_half_angle):.0f}°"
+                status = (degrees_text, degrees_text) if self._screen_curved else ("平面", "Flat")
+            elif hover == SOFT_EDGE_BUTTON and self._screen_feather > 0.0:
+                percent_text = f"{self._screen_feather * 100.0:.1f}%"
+                status = (percent_text, percent_text)
             elif hover == DEPTH_BUTTON:
                 status = (f"{depth:.2f}", f"{depth:.2f}")
             tooltip = f"{names[hover][lang]} · {status[lang]}"
+            if self._navigation_button_has_slider(hover):
+                tooltip += f" · {('长按调节', 'Hold to adjust')[lang]}"
         return tuple(key for key, enabled in states if enabled), tooltip
 
     def _navigation_bar_spec(self) -> tuple | None:
@@ -7725,8 +7706,11 @@ class OpenXrVulkanPresenter(
             or _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
         ):
             return None
-        active, tooltip = self._navigation_button_states()
-        rgba = navigation_bar_rgba(self._navigation_hover, active, tooltip)
+        if self._navigation_slider:
+            rgba = self._navigation_slider_texture()
+        else:
+            active, tooltip = self._navigation_button_states()
+            rgba = navigation_bar_rgba(self._navigation_hover, active, tooltip)
         size = NAVIGATION_WORLD_SIZE
         if rgba.shape[1] != NAVIGATION_TEXTURE_SIZE[0] or rgba.shape[0] != NAVIGATION_TEXTURE_SIZE[1]:
             raise ValueError("navigation rail texture size changed without updating its swapchain")
@@ -7744,7 +7728,7 @@ class OpenXrVulkanPresenter(
         elif handle == PASSTHROUGH_BUTTON:
             self._dispatch_controller_shortcut("toggle_passthrough")
         elif handle == SOFT_EDGE_BUTTON:
-            self._set_screen_edge_softening(not self._screen_edge_softening)
+            self._toggle_screen_feather()
         elif handle == GLOW_BUTTON and self._filament_glow_environment_enabled:
             self._cycle_filament_glow_mode()
         elif handle == DEPTH_BUTTON:
@@ -7761,31 +7745,7 @@ class OpenXrVulkanPresenter(
             self._tool_overlay_depth_strength_pending = target
             self._settings_menu.mark_dirty()
         elif handle == CURVED_SCREEN_BUTTON:
-            steps = self._screen_curve_steps()
-            index = self._screen_curve_step_index(steps)
-            name, angle = steps[(index + 1) % len(steps)]
-            if angle and not self._settings_menu_allow_curve:
-                name, angle = "flat", 0.0
-                self._screen_curve_custom_enabled = False
-            self._screen_curve_custom = name == "custom"
-            if self._screen_curve_custom:
-                self._screen_curve_custom_angle = angle
-            self._screen_curve_half_angle = angle
-            self._screen_curved = angle > 0.0
-            self._settings_menu.screen_curve_custom = self._screen_curve_custom
-            self._settings_menu_values["screen:curve_custom"] = (
-                self._screen_curve_custom
-            )
-            self._settings_menu_values["screen:curve_custom_enabled"] = (
-                self._screen_curve_custom_enabled
-            )
-            self._settings_menu_values["screen:curve_half_angle"] = angle
-            self._settings_menu_values["screen:curve_half_angle_deg"] = math.degrees(
-                angle
-            )
-            self._settings_menu_values["screen:curve"] = self._screen_curved
-            self._persist_screen_state(force=True)
-            self._settings_menu.mark_dirty()
+            self._toggle_screen_curve()
         elif handle == SETTINGS_BUTTON:
             if self._settings_menu.visible:
                 self._close_settings_menu()
@@ -7804,6 +7764,7 @@ class OpenXrVulkanPresenter(
             or _env_flag("D2S_OPENXR_DISABLE_TOOL_QUADS")
         ):
             self._navigation_hover = ()
+            self._close_navigation_slider()
             return False
         inputs = (self._controller_input(0), self._controller_input(1))
         triggers = tuple(float(hand.get("trigger", 0.0) or 0.0) for hand in inputs)
@@ -7811,6 +7772,10 @@ class OpenXrVulkanPresenter(
             if all(value <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD for value in triggers):
                 self._navigation_wait_for_release = False
             return True
+        if self._navigation_slider:
+            return self._handle_navigation_slider_input(triggers)
+        if self._navigation_press is not None:
+            return self._handle_navigation_press(triggers)
 
         best: tuple[float, int, tuple[int, ...], float, float] | None = None
         for hand in (0, 1):
@@ -7841,12 +7806,150 @@ class OpenXrVulkanPresenter(
         )
         self._navigation_trigger_down[hand] = down
         if down and not was_down:
-            self._navigation_wait_for_release = True
             self._settings_menu.reset_trigger_sample(hand)
+            if self._navigation_button_has_slider(key):
+                # Short press acts on release, so a hold can open the slider.
+                self._navigation_press = (hand, key, time.monotonic())
+                return True
+            self._navigation_wait_for_release = True
             self._activate_navigation_button(key, hand)
-            self._pulse_haptic("/user/hand/left" if hand == 0 else "/user/hand/right")
+            self._pulse_navigation_haptic(hand)
             return True
         return False
+
+    def _pulse_navigation_haptic(self, hand: int) -> None:
+        self._pulse_haptic("/user/hand/left" if hand == 0 else "/user/hand/right")
+
+    def _navigation_button_has_slider(self, key: tuple[int, ...]) -> bool:
+        return key == SOFT_EDGE_BUTTON or (
+            key == CURVED_SCREEN_BUTTON and self._settings_menu_allow_curve
+        )
+
+    def _handle_navigation_press(self, triggers: tuple[float, ...]) -> bool:
+        """Resolve a press on Curve or Soft edges into a toggle or the slider."""
+        hand, key, started = self._navigation_press
+        hit = self._navigation_ray_hit(hand)
+        released = triggers[hand] <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
+        if hit is None or navigation_button_at(hit[0], hit[1]) != key:
+            # Sliding off the icon cancels, like any other button.
+            self._navigation_press = None
+            self._navigation_hover = ()
+            self._navigation_wait_for_release = not released
+            return True
+        self._navigation_hover = key
+        held = time.monotonic() - started >= self._NAVIGATION_LONG_PRESS_S
+        if not (released or held):
+            return True
+        self._navigation_press = None
+        self._navigation_trigger_down[hand] = not released
+        if held:
+            self._navigation_slider = key
+            self._navigation_hover = ()
+            self._navigation_wait_for_release = not released
+        else:
+            self._activate_navigation_button(key, hand)
+        self._pulse_navigation_haptic(hand)
+        return True
+
+    def _navigation_slider_control(self) -> MenuControl:
+        track = (NAVIGATION_SLIDER_TRACK[0], 0.0, NAVIGATION_SLIDER_TRACK[1], 1.0)
+        if self._navigation_slider == CURVED_SCREEN_BUTTON:
+            return MenuControl(
+                "screen:curve_half_angle_deg", "Curvature", track, "slider", 0.0, 90.0, 1.0,
+            )
+        return MenuControl(
+            "screen:feather", "Edge feather", track, "slider",
+            0.0, self._MAX_SCREEN_FEATHER * 100.0, 0.1,
+        )
+
+    def _navigation_slider_value(self) -> float:
+        if self._navigation_slider == CURVED_SCREEN_BUTTON:
+            return math.degrees(self._screen_curve_half_angle) if self._screen_curved else 0.0
+        return self._screen_feather * 100.0
+
+    def _set_navigation_slider_value(self, value: float, *, persist: bool) -> None:
+        if self._navigation_slider == CURVED_SCREEN_BUTTON:
+            self._set_screen_curve_half_angle(math.radians(value), persist=persist)
+        else:
+            self._set_screen_feather(value / 100.0, persist=persist)
+
+    def _navigation_slider_texture(self) -> np.ndarray:
+        control = self._navigation_slider_control()
+        value = self._navigation_slider_value()
+        chinese = self._overlay_language().upper() == "CN"
+        curve = self._navigation_slider == CURVED_SCREEN_BUTTON
+        label = ("曲率" if curve else "边缘羽化") if chinese else control.label
+        return navigation_slider_rgba(
+            self._navigation_slider,
+            round((value - control.minimum) / (control.maximum - control.minimum), 4),
+            f"{value:.0f}°" if curve else f"{value:.1f}%",
+            label,
+            self._navigation_slider_hover,
+        )
+
+    def _close_navigation_slider(self) -> None:
+        """Return the rail to its icons, saving a drag still in progress."""
+        if self._navigation_slider and self._navigation_drag_hand is not None:
+            self._set_navigation_slider_value(self._navigation_slider_value(), persist=True)
+        self._navigation_press = None
+        self._navigation_slider = ()
+        self._navigation_slider_hover = ""
+        self._navigation_drag_hand = None
+
+    def _handle_navigation_slider_input(self, triggers: tuple[float, ...]) -> bool:
+        control = self._navigation_slider_control()
+        drag_hand = self._navigation_drag_hand
+        if drag_hand is not None:
+            if triggers[drag_hand] <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD:
+                self._set_navigation_slider_value(self._navigation_slider_value(), persist=True)
+                self._navigation_drag_hand = None
+                self._navigation_trigger_down[drag_hand] = False
+                return True
+            hit = self._navigation_ray_hit(drag_hand)
+            if hit is not None:
+                self._set_navigation_slider_value(control.value_from_u(hit[0]), persist=False)
+            return True
+
+        best: tuple[float, int, str, float] | None = None
+        for hand in (0, 1):
+            if self._menu_claims_hand(hand):
+                continue
+            hit = self._navigation_ray_hit(hand)
+            if hit is None:
+                continue
+            u, v, reach = hit
+            part = navigation_slider_at(u, v)
+            if part and (best is None or reach < best[0]):
+                best = (reach, hand, part, u)
+        if best is None:
+            self._navigation_trigger_down = [False, False]
+            self._navigation_slider_hover = ""
+            return False
+
+        _reach, hand, part, u = best
+        self._navigation_slider_hover = part
+        was_down = self._navigation_trigger_down[hand]
+        down = triggers[hand] > (
+            SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD
+            if was_down
+            else SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD
+        )
+        self._navigation_trigger_down[hand] = down
+        if not down or was_down:
+            return down
+        self._settings_menu.reset_trigger_sample(hand)
+        if part == "done":
+            self._close_navigation_slider()
+            self._navigation_wait_for_release = True
+        elif part == "track":
+            self._navigation_drag_hand = hand
+            self._set_navigation_slider_value(control.value_from_u(u), persist=False)
+        else:
+            step = -control.step if part == "minus" else control.step
+            value = min(control.maximum, max(control.minimum, self._navigation_slider_value() + step))
+            self._set_navigation_slider_value(round(value / control.step) * control.step, persist=True)
+        self._pulse_navigation_haptic(hand)
+        return True
 
     def _update_default_tool_size(self, *, keyboard: bool) -> None:
         """Choose a world size from the headset FOV at the screen's distance."""
@@ -8428,8 +8531,6 @@ class OpenXrVulkanPresenter(
         self._screen_curved = False
         self._screen_curve_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
         self._screen_curve_half_angle = 0.0
-        self._screen_curve_custom = False
-        self._screen_curve_custom_enabled = False
         self._screen_curve_custom_angle = 0.0
         self._screen_initial_curve_half_angle = 0.0
         self._filament_glow_mode = "off"
@@ -8465,9 +8566,6 @@ class OpenXrVulkanPresenter(
             defaults["screen:curve_half_angle"] = float(
                 self._screen_initial_curve_half_angle
             )
-            defaults["screen:curve_custom"] = False
-            defaults["screen:curve_custom_enabled"] = False
-            defaults["screen:curve_custom_angle_rad"] = 0.0
 
         authored_glow = {**dict(profile_values or {}), **dict(lighting_values or {})}
         override_mode = os.environ.get("D2S_OPENXR_GLOW_MODE")
@@ -8510,8 +8608,6 @@ class OpenXrVulkanPresenter(
             ))
             self._screen_curve_half_angle = max(0.0, min(half_angle, math.pi / 2.0))
             self._screen_curve_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
-            self._screen_curve_custom = False
-            self._screen_curve_custom_enabled = False
             self._screen_curve_custom_angle = 0.0
             self._screen_curved = (
                 self._settings_menu_allow_curve
@@ -8519,7 +8615,7 @@ class OpenXrVulkanPresenter(
             )
             if not self._screen_curved:
                 self._screen_curve_half_angle = 0.0
-            self._settings_menu.screen_curve_custom = False
+            self._set_screen_feather(0.0)
             self._persist_screen_state(force=True)
             self._refresh_settings_menu_values()
         elif key == "reset:depth_stereo":
@@ -9115,23 +9211,11 @@ class OpenXrVulkanPresenter(
         self._settings_menu_values["screen:curve_vertical"] = bool(
             self._screen_curve_axis == self._SCREEN_CURVE_AXIS_VERTICAL
         )
-        self._settings_menu_values["screen:curve_custom"] = bool(
-            self._screen_curve_custom
-        )
-        self._settings_menu_values["screen:curve_custom_enabled"] = bool(
-            self._screen_curve_custom_enabled
-        )
-        self._settings_menu_values["screen:curve_custom_angle_rad"] = float(
-            self._screen_curve_custom_angle
-        )
         self._settings_menu_values["screen:curve_half_angle"] = float(
             self._screen_curve_half_angle
         )
         self._settings_menu_values["screen:curve_half_angle_deg"] = math.degrees(
             self._screen_curve_half_angle
-        )
-        self._settings_menu.screen_curve_custom = bool(
-            self._screen_curve_custom
         )
         self._settings_menu_values["screen:section"] = str(
             self._settings_menu.screen_section
@@ -9144,7 +9228,7 @@ class OpenXrVulkanPresenter(
         self._settings_menu_values["screen:pose_locked"] = self._environment_screen_position_locked()
         show_glow = bool(self._filament_glow_environment_enabled)
         self._settings_menu_values["show_glow_tab"] = show_glow
-        self._settings_menu_values["glow:edge_softening"] = self._screen_edge_softening
+        self._settings_menu_values["screen:feather"] = self._screen_feather * 100.0
         self._settings_menu_values["glow:mode"] = self._normalize_filament_glow_mode(
             self._filament_glow_mode
         )
@@ -9675,11 +9759,6 @@ class OpenXrVulkanPresenter(
         *,
         persist: bool = True,
     ) -> None:
-        if key == "glow:edge_softening" and isinstance(value, bool):
-            # A Switch sends its actual state, not a blind toggle. A repeated
-            # event or a queued event from the previous tab is harmless.
-            self._set_screen_edge_softening(value)
-            return
         if key == "screen:curve_vertical" and isinstance(value, bool):
             self._set_screen_curve_vertical(value)
             return
@@ -10220,13 +10299,59 @@ class OpenXrVulkanPresenter(
         if self._shutdown_event is not None:
             self._shutdown_event.set()
 
-    def _set_screen_edge_softening(self, enabled: bool) -> None:
-        changed = self._screen_edge_softening != enabled
-        self._screen_edge_softening = enabled
-        self._settings_menu_values["glow:edge_softening"] = enabled
-        if changed:
-            self._dispatch_controller_shortcut("persist_openxr_edge_softening", enabled=enabled)
+    @classmethod
+    def _clamp_screen_feather(cls, feather: float) -> float:
+        feather = float(feather)
+        if not math.isfinite(feather):
+            return 0.0
+        return max(0.0, min(cls._MAX_SCREEN_FEATHER, feather))
+
+    def _set_screen_feather(self, feather: float, *, persist: bool = True) -> None:
+        """Set the edge feather as a fraction; ``persist`` is False while dragging."""
+        feather = self._clamp_screen_feather(feather)
+        if feather != self._screen_feather:
+            self._screen_feather = feather
             self._settings_menu.mark_dirty()
+        self._settings_menu_values["screen:feather"] = feather * 100.0
+        if not persist:
+            return
+        if feather > 0.0:
+            self._screen_feather_last = feather
+        if feather != self._screen_feather_saved:
+            self._screen_feather_saved = feather
+            self._dispatch_controller_shortcut(
+                "persist_openxr_screen_feather", percent=round(feather * 100.0, 1)
+            )
+
+    def _toggle_screen_feather(self) -> None:
+        self._set_screen_feather(0.0 if self._screen_feather > 0.0 else self._screen_feather_last)
+
+    def _set_screen_curve_half_angle(self, half_angle: float, *, persist: bool = True) -> None:
+        if not self._settings_menu_allow_curve:
+            return
+        half_angle = max(0.0, min(float(half_angle), math.pi / 2.0))
+        if half_angle <= 1e-6:
+            half_angle = 0.0
+        self._screen_curve_half_angle = half_angle
+        self._screen_curved = half_angle > 0.0
+        self._settings_menu_values["screen:curve_half_angle"] = half_angle
+        self._settings_menu_values["screen:curve_half_angle_deg"] = math.degrees(half_angle)
+        self._settings_menu_values["screen:curve"] = self._screen_curved
+        if persist:
+            if half_angle:
+                self._screen_curve_custom_angle = half_angle
+            self._persist_screen_state(force=True)
+        self._settings_menu.mark_dirty()
+
+    def _toggle_screen_curve(self) -> None:
+        if self._screen_curved and self._screen_curve_half_angle > 1e-6:
+            # Remembered as ``curve_custom_angle_rad`` in the saved screen state.
+            self._screen_curve_custom_angle = self._screen_curve_half_angle
+            self._set_screen_curve_half_angle(0.0)
+        else:
+            self._set_screen_curve_half_angle(
+                self._screen_curve_custom_angle or self._DEFAULT_SCREEN_CURVE_HALF_ANGLE
+            )
 
     def _set_screen_curve_vertical(self, enabled: bool) -> None:
         if not self._settings_menu_allow_curve or not self._screen_curved:
@@ -10404,9 +10529,6 @@ class OpenXrVulkanPresenter(
             )
             self._settings_menu.mark_dirty()
             return
-        if key == "glow:edge_softening":
-            self._set_screen_edge_softening(not self._screen_edge_softening)
-            return
         if key == "screen:curve_vertical":
             self._set_screen_curve_vertical(
                 self._screen_curve_axis != self._SCREEN_CURVE_AXIS_VERTICAL
@@ -10518,25 +10640,10 @@ class OpenXrVulkanPresenter(
         if control.kind == "slider":
             value = control.value_from_u(float(uv[0]))
             if key == "screen:curve_half_angle_deg":
-                if not self._settings_menu_allow_curve:
-                    return
-                angle_deg = max(0.0, min(90.0, float(value)))
-                half_angle = math.radians(angle_deg)
-                self._screen_curve_custom = True
-                self._screen_curve_custom_enabled = True
-                self._screen_curve_custom_angle = half_angle
-                self._screen_curve_half_angle = half_angle
-                self._screen_curved = half_angle > 1e-6
-                self._settings_menu.screen_curve_custom = True
-                self._settings_menu_values["screen:curve_custom"] = True
-                self._settings_menu_values["screen:curve_custom_enabled"] = True
-                self._settings_menu_values["screen:curve_custom_angle_rad"] = half_angle
-                self._settings_menu_values["screen:curve_half_angle"] = half_angle
-                self._settings_menu_values["screen:curve_half_angle_deg"] = angle_deg
-                self._settings_menu_values["screen:curve"] = self._screen_curved
-                if persist:
-                    self._persist_screen_state(force=True)
-                self._settings_menu.mark_dirty()
+                self._set_screen_curve_half_angle(math.radians(float(value)), persist=persist)
+                return
+            if key == "screen:feather":
+                self._set_screen_feather(float(value) / 100.0, persist=persist)
                 return
             if key in {"media_seek", "media_volume"}:
                 self._settings_menu_values[key] = value
@@ -10649,53 +10756,6 @@ class OpenXrVulkanPresenter(
                     key, value, flush=persist
                 )
             self._settings_menu_values[key] = value
-            self._settings_menu.mark_dirty()
-        elif key.startswith("screen:type:"):
-            if key == "screen:type:custom":
-                if not self._settings_menu_allow_curve:
-                    return
-                current = float(self._screen_curve_half_angle)
-                stored = float(self._screen_curve_custom_angle)
-                half_angle = (
-                    stored if stored > 1e-6
-                    else current if current > 1e-6
-                    else math.radians(45.0)
-                )
-                half_angle = max(0.0, min(half_angle, math.pi / 2.0))
-                self._screen_curve_custom = True
-                self._screen_curve_custom_enabled = True
-                self._screen_curve_custom_angle = half_angle
-            else:
-                levels = {
-                    "screen:type:flat": 0.0,
-                    "screen:type:subtle": math.radians(20.0),
-                    "screen:type:medium": math.radians(30.0),
-                    "screen:type:deep": 0.72,
-                }
-                half_angle = levels.get(key)
-                if half_angle is None:
-                    return
-                if half_angle > 0.0 and not self._settings_menu_allow_curve:
-                    return
-                self._screen_curve_custom = False
-            self._screen_curve_half_angle = half_angle
-            self._screen_curved = half_angle > 0.0
-            self._settings_menu.screen_curve_custom = self._screen_curve_custom
-            self._settings_menu_values["screen:curve_custom"] = (
-                self._screen_curve_custom
-            )
-            self._settings_menu_values["screen:curve_custom_enabled"] = (
-                self._screen_curve_custom_enabled
-            )
-            self._settings_menu_values["screen:curve_custom_angle_rad"] = (
-                self._screen_curve_custom_angle
-            )
-            self._settings_menu_values["screen:curve_half_angle"] = half_angle
-            self._settings_menu_values["screen:curve_half_angle_deg"] = math.degrees(
-                half_angle
-            )
-            self._settings_menu_values["screen:curve"] = self._screen_curved
-            self._persist_screen_state(force=True)
             self._settings_menu.mark_dirty()
 
     def _apply_settings_menu_seat(self, index: int) -> None:
@@ -10886,6 +10946,11 @@ class OpenXrVulkanPresenter(
                                     value=self._settings_menu_values.get(active_key, 1.0),
                                 )
                                 self._settings_menu_last_media_volume_dispatch = time.monotonic()
+                            elif active_key == "screen:feather":
+                                self._set_screen_feather(self._screen_feather)
+                            elif active_key == "screen:curve_half_angle_deg":
+                                # Also remembers the width the rail button restores.
+                                self._set_screen_curve_half_angle(self._screen_curve_half_angle)
                             elif active_key.startswith("screen:"):
                                 self._persist_screen_state(force=True)
                             else:
@@ -13972,7 +14037,7 @@ class OpenXrVulkanPresenter(
                 min(1.0, max(0.0, float(self._veil_alpha))),
                 0.0,
                 0.0,
-                float(self._screen_edge_softening),
+                float(self._screen_feather),
                 0.0,
                 0.0,
                 0.0,
@@ -14465,7 +14530,7 @@ class OpenXrVulkanPresenter(
                 "push_constants": screen_push_constants,
                 "source_crop_uv": source_crop_uv,
                 "content_fit_ratio": content_fit_ratio,
-                "edge_softening": self._screen_edge_softening,
+                "edge_softening": self._screen_feather,
                 "clear_color": (
                     (0.0, 0.31854677812509186, 0.033104766570885055, 1.0)
                     if self._passthrough_backdrop else self.config.clear_color
@@ -15761,10 +15826,6 @@ class OpenXrVulkanPresenter(
             "curve_axis": OpenXrVulkanPresenter._normalize_curve_axis(
                 value.get("curve_axis", "horizontal")
             ),
-            "curve_custom": bool(value.get("curve_custom", False)),
-            "curve_custom_enabled": bool(value.get(
-                "curve_custom_enabled", value.get("curve_custom", False)
-            )),
             "curve_custom_angle_rad": max(
                 0.0, min(curve_custom_angle, math.pi / 2.0)
             ),
@@ -15814,15 +15875,6 @@ class OpenXrVulkanPresenter(
             self._screen_curve_half_angle = float(
                 state.get("curve_half_angle_rad", self._screen_curve_half_angle)
             )
-            self._screen_curve_custom = bool(
-                state.get("curve_custom", self._screen_curve_custom)
-            )
-            self._screen_curve_custom_enabled = bool(
-                state.get(
-                    "curve_custom_enabled",
-                    state.get("curve_custom", self._screen_curve_custom_enabled),
-                )
-            )
             self._screen_curve_custom_angle = float(
                 state.get("curve_custom_angle_rad", self._screen_curve_half_angle)
             )
@@ -15834,12 +15886,9 @@ class OpenXrVulkanPresenter(
             )
         else:
             self._screen_curve_half_angle = 0.0
-            self._screen_curve_custom = False
-            self._screen_curve_custom_enabled = False
             self._screen_curve_custom_angle = 0.0
             self._screen_curved = False
             self._screen_curve_axis = self._SCREEN_CURVE_AXIS_HORIZONTAL
-        self._settings_menu.screen_curve_custom = self._screen_curve_custom
         self._screen_crop_width_percent = self._clamp_screen_crop_percent(
             state.get("crop_width_percent", 0.0)
         )
@@ -15869,8 +15918,6 @@ class OpenXrVulkanPresenter(
             *(float(item) for item in rotation),
             bool(self._screen_curved),
             str(self._screen_curve_axis),
-            bool(self._screen_curve_custom),
-            bool(self._screen_curve_custom_enabled),
             float(self._screen_curve_custom_angle),
             float(self._screen_curve_half_angle),
             *self._screen_crop_sides(),
@@ -15890,8 +15937,6 @@ class OpenXrVulkanPresenter(
             "rotation_deg": [float(item) for item in rotation],
             "curved": bool(self._screen_curved),
             "curve_axis": str(self._screen_curve_axis),
-            "curve_custom": bool(self._screen_curve_custom),
-            "curve_custom_enabled": bool(self._screen_curve_custom_enabled),
             "curve_custom_angle_rad": float(self._screen_curve_custom_angle),
             "curve_half_angle_rad": float(self._screen_curve_half_angle),
             "crop_width_percent": (self._screen_crop_sides()[0] + self._screen_crop_sides()[2]) * 0.5,
@@ -16272,8 +16317,6 @@ class OpenXrVulkanPresenter(
                 0.0,
                 min(profile_half_angle, math.pi / 2.0),
             )
-            self._screen_curve_custom = False
-            self._screen_curve_custom_enabled = False
             self._screen_curve_custom_angle = 0.0
             self._screen_curved = (
                 profile_allows_curve
@@ -17254,7 +17297,7 @@ class OpenXrVulkanPresenter(
                     ),
                     "source_crop_uv": screen_crop,
                     "content_fit_ratio": screen_fit,
-                    "edge_softening": self._screen_edge_softening,
+                    "edge_softening": self._screen_feather,
                 }
             )
             if self._screen_quad_preview_source is not None:
@@ -20695,8 +20738,8 @@ class OpenXrVulkanPresenter(
         transpose_mode = self._screen_quad_transpose_mode()
         if (
             self._screen_quad_reprojection_frame_id == int(frame.frame_id)
-            and self._screen_quad_soft_edges == self._screen_edge_softening
-            and (not self._screen_edge_softening or self._screen_quad_edge_crop == edge_crop)
+            and self._screen_quad_feather == self._screen_feather
+            and (not self._screen_feather or self._screen_quad_edge_crop == edge_crop)
         ):
             self._reuse_screen_quad_layers()
             return
@@ -20798,7 +20841,7 @@ class OpenXrVulkanPresenter(
             # A vertical curved screen also needs that shader to transpose the
             # media into the rolled CylinderKHR swapchain.
             if (
-                (self._screen_edge_softening or transpose_mode != 0)
+                (self._screen_feather > 0.0 or transpose_mode != 0)
                 and projection_pass is not None
             ):
                 sampled_texture = projection_pass.supports_stereo_quality_image(
@@ -20813,8 +20856,8 @@ class OpenXrVulkanPresenter(
 
         # Negative width selects the colour curtain; positive retains the old AA.
         edge_pixels = (
-            -0.08 * min(width * edge_crop[2], height * edge_crop[3])
-            if self._screen_edge_softening else 1.5
+            -self._screen_feather * min(width * edge_crop[2], height * edge_crop[3])
+            if self._screen_feather > 0.0 else 1.5
         )
         previous_texture_extent = self._screen_quad_texture_extent
         diagnostic = _env_flag("D2S_OPENXR_SCREEN_QUAD_EYE_DIAGNOSTIC")
@@ -20994,7 +21037,7 @@ class OpenXrVulkanPresenter(
             copy_timeline,
         )
         self._screen_quad_edge_alpha = sampled_texture and not diagnostic
-        self._screen_quad_soft_edges = self._screen_edge_softening
+        self._screen_quad_feather = self._screen_feather
         self._screen_quad_edge_crop = edge_crop
         screen_layers, screen_layer_types = self._build_screen_quad_layers()
         self._quad_glow_active = False
