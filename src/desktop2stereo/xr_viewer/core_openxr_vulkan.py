@@ -4726,7 +4726,7 @@ class OpenXrVulkanPresenter(
         direction /= max(float(np.linalg.norm(direction)), 1e-8)
         right_axis = aim_matrix[:3, 0].astype(np.float64)
         right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
-        angle = math.radians(12.0)
+        angle = self._controller_aim_tilt_rad()
         direction = self._normalize_interaction_ray(
             direction * math.cos(angle)
             + np.cross(right_axis, direction) * math.sin(angle)
@@ -21144,7 +21144,7 @@ class OpenXrVulkanPresenter(
             laser_fwd = -np.asarray(aim[:3, 2], dtype=np.float64)
             right_axis = np.asarray(aim[:3, 0], dtype=np.float64)
             right_axis /= max(float(np.linalg.norm(right_axis)), 1e-10)
-            angle = math.radians(12.0)
+            angle = self._controller_aim_tilt_rad()
             laser_fwd = (
                 laser_fwd * math.cos(angle)
                 + np.cross(right_axis, laser_fwd) * math.sin(angle)

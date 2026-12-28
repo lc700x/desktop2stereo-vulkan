@@ -1,0 +1,14 @@
+{
+    "profileId" : "huawei-vr-glass",
+    "models" : "PICO",
+    "overrides" : {
+        "model_offset": [0.0, -0.0256, -0.056],
+        "model_rotation_deg": -24.6,
+        "aim_tilt_deg": 0.0,
+        "material_roughness_factor": 0.3,
+        "material_metallic_factor": 0.0,
+        "material_specular_color_factor": [1.0, 1.0, 1.0],
+        "controller_head_light_cast_shadows": true,
+        "controller_top_light_cast_shadows": true
+    }
+}

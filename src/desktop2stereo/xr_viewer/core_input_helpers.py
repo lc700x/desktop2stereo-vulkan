@@ -21,6 +21,11 @@ from .windows_input import (
 
 
 class CoreInputHelpersMixin:
+    def _controller_aim_tilt_rad(self) -> float:
+        """Upward tilt of the laser from the runtime's aim pose."""
+        brand = getattr(self, "_controller_brand", None)
+        return math.radians(getattr(brand, "aim_tilt_deg", 12.0))
+
     def _release_locked_modifiers(self) -> None:
         """Release modifiers that were left toggled when the keyboard hides."""
         for modifier_name, virtual_key in (
@@ -197,7 +202,7 @@ class CoreInputHelpersMixin:
                 grip_mat = self._grip_mat_l if aim_mat is self._aim_mat_l else self._grip_mat_r
                 fw = -aim_mat[:3, 2].astype('f8')
                 right = aim_mat[:3, 0].astype('f8')
-                ang = math.radians(12)
+                ang = self._controller_aim_tilt_rad()
                 ca = math.cos(ang)
                 sa = math.sin(ang)
                 axis = right / (np.linalg.norm(right) + 1e-10)

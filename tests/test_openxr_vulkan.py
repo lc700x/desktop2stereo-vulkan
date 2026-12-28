@@ -956,6 +956,18 @@ def test_controller_profile_selects_ambient_light_multiplier(
     )
 
 
+def test_huawei_controller_borrows_pico_meshes_without_laser_tilt() -> None:
+    presenter = OpenXrVulkanPresenter()
+    brands = presenter._controller_brands
+
+    assert brands["HUAWEI"].left_glb == brands["PICO"].left_glb
+    assert brands["HUAWEI"].right_glb == brands["PICO"].right_glb
+    presenter._controller_brand = brands["HUAWEI"]
+    assert presenter._controller_aim_tilt_rad() == 0.0
+    presenter._controller_brand = brands["PICO"]
+    assert presenter._controller_aim_tilt_rad() == pytest.approx(math.radians(12.0))
+
+
 def test_controller_brand_switch_recalculates_b_button_anchor() -> None:
     presenter = OpenXrVulkanPresenter()
     previous_brand = presenter._controller_brand
