@@ -956,12 +956,16 @@ def test_controller_profile_selects_ambient_light_multiplier(
     )
 
 
-def test_huawei_controller_borrows_pico_meshes_without_laser_tilt() -> None:
+def test_huawei_controller_has_placed_meshes_and_no_laser_tilt() -> None:
     presenter = OpenXrVulkanPresenter()
     brands = presenter._controller_brands
 
-    assert brands["HUAWEI"].left_glb == brands["PICO"].left_glb
-    assert brands["HUAWEI"].right_glb == brands["PICO"].right_glb
+    # The SteamVR placement lives inside the GLBs, not in the profile.
+    assert brands["HUAWEI"].offset == (0.0, 0.0, 0.0)
+    assert brands["HUAWEI"].rotation_deg == 0.0
+    for glb in (brands["HUAWEI"].left_glb, brands["HUAWEI"].right_glb):
+        assert glb.parent.name == "HUAWEI"
+        assert b"steamvr_placement" in glb.read_bytes()
     presenter._controller_brand = brands["HUAWEI"]
     assert presenter._controller_aim_tilt_rad() == 0.0
     presenter._controller_brand = brands["PICO"]

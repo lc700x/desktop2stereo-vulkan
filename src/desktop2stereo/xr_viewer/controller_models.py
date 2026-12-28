@@ -50,6 +50,8 @@ def discover_controller_brands(root: str | Path) -> dict[str, ControllerBrand]:
     if not base.is_dir():
         return result
     for directory in sorted(item for item in base.iterdir() if item.is_dir()):
+        left_glb = directory / "left.glb"
+        right_glb = directory / "right.glb"
         profile = {}
         profile_path = directory / "profile.json"
         if profile_path.is_file():
@@ -57,10 +59,6 @@ def discover_controller_brands(root: str | Path) -> dict[str, ControllerBrand]:
                 profile = json.loads(profile_path.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError):
                 profile = {}
-        # A profile may borrow another brand's meshes and only change placement.
-        models = base / str(profile.get("models", directory.name)) if isinstance(profile, dict) else directory
-        left_glb = models / "left.glb"
-        right_glb = models / "right.glb"
         has_models = left_glb.is_file() and right_glb.is_file()
         if not has_models and not profile:
             continue
