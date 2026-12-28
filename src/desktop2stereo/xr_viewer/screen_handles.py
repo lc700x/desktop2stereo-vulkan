@@ -256,6 +256,9 @@ class ScreenHandleGrab:
     # bars use the same constrained, one-to-one translation path.
     grip_start_position: np.ndarray | None = None
     grip_start_rotation: np.ndarray | None = None
+    # How depth is read (hand-to-head radius or travel along the view), chosen
+    # once per grab: the two disagree, so switching mid-drag jumps the panel.
+    radial_hand: bool | None = None
 
     def apply(
         self,
@@ -309,10 +312,9 @@ class ScreenHandleGrab:
                     self.base_radius = base_length
                 if self.grab_axis is None:
                     self.grab_axis = radial / base_length
-                if (
-                    grip_position is not None and self.grip_start_position is not None
-                    and float(np.dot(self.grip_start_position - head_vec, self.grab_axis)) > 1e-6
-                ):
+                if self.radial_hand is None and grip_position is not None and self.grip_start_position is not None:
+                    self.radial_hand = float(np.dot(self.grip_start_position - head_vec, self.grab_axis)) > 1e-6
+                if self.radial_hand and grip_position is not None:
                     # Polar hand radius is unchanged by a sweep around the head.
                     travel = float(np.linalg.norm(np.asarray(grip_position) - head_vec)) - float(
                         np.linalg.norm(self.grip_start_position - head_vec)

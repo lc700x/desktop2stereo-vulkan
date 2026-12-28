@@ -124,6 +124,27 @@ def test_move_bar_translation_changes_radius_without_cartesian_distance_drift(ke
     assert moved[1:3] == screen[1:3]
 
 
+def test_move_bar_distance_does_not_jump_when_the_head_passes_the_grab_start():
+    # A hand resting at the side starts almost level with the head, so a few
+    # millimetres of head movement puts the grab start behind it.
+    head = np.zeros(3)
+    start = np.asarray((0.2, -0.6, -0.002))
+    direction = np.asarray((0.0, 0.0, -1.0))
+    grab = ScreenHandleGrab(
+        1, "grip", MOVE_HANDLE, ((0.0, 0.0, -1.9), 1.7, 0.95, (0.0, 0.0, 0.0)),
+        start.copy(), direction, 1.9, np.zeros(3),
+    )
+    grab.grip_start_position, grab.grip_start_rotation = start.copy(), np.eye(3)
+    grip = start + np.asarray((0.0, 0.2, -0.35))
+    radii = []
+    for head_z in (0.0, -0.004):
+        head[2] = head_z
+        grab.screen = grab.apply(grip, direction, head, grip_position=grip, grip_rotation=np.eye(3))
+        radii.append(float(np.linalg.norm(np.asarray(grab.screen[0]) - head)))
+
+    assert radii[1] == pytest.approx(radii[0], abs=0.02)
+
+
 @pytest.mark.parametrize(("x", "y"), [(-1, -1), (-1, 1), (1, -1), (1, 1)])
 def test_resize_uses_grab_plane_and_scales_all_corners_from_center(x, y):
     screen = ((0.0, 1.0, -2.0), 2.4, 1.2, (5.0, -3.0, 0.0))

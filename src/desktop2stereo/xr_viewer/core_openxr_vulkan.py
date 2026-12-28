@@ -5469,6 +5469,7 @@ class OpenXrVulkanPresenter(
             return
         grab.base_radius = radius
         grab.grab_axis = radial / radius
+        grab.radial_hand = None
 
     def _advance_window_handle_distance_target(
         self, panel_key: str, joystick_y: float
