@@ -74,12 +74,7 @@ class CoreControllerRayMixin:
         ):
             if aim_matrix is None:
                 continue
-            if grip_matrix is not None:
-                raw_position = (
-                    grip_matrix[:3, 3] + grip_matrix[:3, 1] * 0.020
-                ).astype(np.float64)
-            else:
-                raw_position = aim_matrix[:3, 3].astype(np.float64)
+            raw_position = self._controller_ray_origin(grip_matrix, aim_matrix)
             self._apply_ray_smoothing(hand, raw_position, aim_matrix)
 
     def _apply_ray_smoothing(self, hand, raw_position, aim_matrix) -> None:

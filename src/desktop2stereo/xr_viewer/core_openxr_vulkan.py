@@ -4753,25 +4753,14 @@ class OpenXrVulkanPresenter(
         grip_matrix = self._grip_mat_l if hand == 0 else self._grip_mat_r
         origin, direction = self._get_smoothed_ray(hand)
         has_smoothed_ray = origin is not None and direction is not None
+        raw_origin = self._controller_ray_origin(grip_matrix, aim_matrix)
         if not has_smoothed_ray:
-            if grip_matrix is not None:
-                raw_origin = (
-                    grip_matrix[:3, 3] + grip_matrix[:3, 1] * 0.020
-                ).astype(np.float64)
-            else:
-                raw_origin = aim_matrix[:3, 3].astype(np.float64)
             origin = raw_origin
             direction = (-aim_matrix[:3, 2]).astype(np.float64)
         else:
             origin = np.asarray(origin, dtype=np.float64)
             direction = np.asarray(direction, dtype=np.float64)
-            if grip_matrix is not None:
-                raw_origin = (
-                    grip_matrix[:3, 3] + grip_matrix[:3, 1] * 0.020
-                ).astype(np.float64)
-            else:
-                raw_origin = aim_matrix[:3, 3].astype(np.float64)
-        direction /= max(float(np.linalg.norm(direction)), 1e-8)
+        direction /=max(float(np.linalg.norm(direction)), 1e-8)
         right_axis = aim_matrix[:3, 0].astype(np.float64)
         right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
         angle = self._controller_aim_tilt_rad()
@@ -14131,11 +14120,12 @@ class OpenXrVulkanPresenter(
             return None
         right_axis = aim_matrix[:3, 0].astype(np.float64)
         right_axis /= max(float(np.linalg.norm(right_axis)), 1e-8)
-        beam_origin = origin.astype(np.float64) + direction * 0.11
+        start = self._controller_laser_start()
+        beam_origin = origin.astype(np.float64) + direction * start
         length = 0.4
         panel_distance = self._foreground_panel_ray_distance(origin, direction)
         if panel_distance is not None:
-            length = min(length, panel_distance - 0.11 - 0.002)
+            length = min(length, panel_distance - start - 0.002)
         if length <= 0.0:
             return None
         normal_axis = np.cross(right_axis, direction)

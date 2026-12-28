@@ -25,6 +25,8 @@ class ControllerBrand:
     material_metallic_factor: float | None
     material_specular_color_factor: tuple[float, float, float] | None
     aim_tilt_deg: float
+    # Metres along the ray where the beam starts, for a ray taken from the aim pose itself.
+    laser_start_m: float | None
 
 
 def _vector3(value, default=(0.0, 0.0, 0.0)) -> tuple[float, float, float]:
@@ -88,6 +90,7 @@ def discover_controller_brands(root: str | Path) -> dict[str, ControllerBrand]:
                 overrides.get("material_specular_color_factor")
             ),
             aim_tilt_deg=float(overrides.get("aim_tilt_deg", 12.0)),
+            laser_start_m=_optional_float(overrides.get("laser_start_m")),
         )
     return result
 

@@ -26,6 +26,18 @@ class CoreInputHelpersMixin:
         brand = getattr(self, "_controller_brand", None)
         return math.radians(getattr(brand, "aim_tilt_deg", 12.0))
 
+    def _controller_ray_origin(self, grip_matrix, aim_matrix) -> np.ndarray:
+        """Where the pointing ray starts: the aim pose, or the legacy point above the grip."""
+        brand = getattr(self, "_controller_brand", None)
+        if grip_matrix is None or getattr(brand, "laser_start_m", None) is not None:
+            return aim_matrix[:3, 3].astype(np.float64)
+        return (grip_matrix[:3, 3] + grip_matrix[:3, 1] * 0.020).astype(np.float64)
+
+    def _controller_laser_start(self) -> float:
+        """Distance along the pointing ray at which the visible beam begins."""
+        start = getattr(getattr(self, "_controller_brand", None), "laser_start_m", None)
+        return 0.11 if start is None else start
+
     def _release_locked_modifiers(self) -> None:
         """Release modifiers that were left toggled when the keyboard hides."""
         for modifier_name, virtual_key in (
@@ -207,11 +219,7 @@ class CoreInputHelpersMixin:
                 sa = math.sin(ang)
                 axis = right / (np.linalg.norm(right) + 1e-10)
                 fw = fw * ca + np.cross(axis, fw) * sa + axis * np.dot(axis, fw) * (1 - ca)
-                if grip_mat is not None:
-                    cp = (grip_mat[:3, 3] + grip_mat[:3, 1] * 0.020).astype('f8')
-                else:
-                    cp = aim_mat[:3, 3].astype('f8')
-                cp = cp + fw * 0.11
+                cp = self._controller_ray_origin(grip_mat, aim_mat) + fw * self._controller_laser_start()
                 lx_ly = self._keyboard_plane_hit(cp, fw)
                 raw_idx = None
                 if lx_ly[0] is not None:

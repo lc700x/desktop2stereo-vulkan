@@ -7276,6 +7276,23 @@ def test_projection_laser_packs_legacy_beam_transform_and_animation() -> None:
     assert values[16] == pytest.approx(12.0)
 
 
+@pytest.mark.parametrize(("brand", "origin", "start"), [("HUAWEI", (0.1, 0.2, 0.3), 0.0), ("PICO", (0, 0.02, 0), 0.11)])
+def test_laser_starts_at_the_aim_pose_only_for_brands_that_ask(brand, origin, start) -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._controller_brand = presenter._controller_brands[brand]
+    aim = np.eye(4)
+    aim[:3, 3] = (0.1, 0.2, 0.3)
+
+    assert presenter._controller_ray_origin(np.eye(4), aim) == pytest.approx(origin)
+    assert presenter._controller_laser_start() == start
+
+
+def test_only_the_huawei_profile_changes_the_laser_start() -> None:
+    brands = OpenXrVulkanPresenter()._controller_brands
+
+    assert [name for name, brand in brands.items() if brand.laser_start_m is not None] == ["HUAWEI"]
+
+
 @pytest.mark.parametrize("hand", (0, 1))
 @pytest.mark.parametrize("panel", ("navigation", "settings"))
 def test_foreground_panel_stops_laser_and_screen_hit(hand, panel):

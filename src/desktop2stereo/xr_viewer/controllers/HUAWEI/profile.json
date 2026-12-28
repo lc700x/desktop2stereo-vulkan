@@ -4,6 +4,7 @@
         "model_offset": [0.0, 0.0, 0.0],
         "model_rotation_deg": 0.0,
         "aim_tilt_deg": 0.0,
+        "laser_start_m": 0.0,
         "ambient_light_multiplier": 20.0
     }
 }
