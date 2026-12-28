@@ -1083,6 +1083,60 @@ def test_missing_gpu_session_exclusion_binding_falls_back_with_status(monkeypatc
     assert errors
 
 
+def test_rejected_session_exclusion_reopens_capture_without_reporting_a_failure(monkeypatch):
+    # Windows builds without the WGC exclusion API reject the list (0x80004002).
+    # The GPU wrapper then closes the session and raises. Either callback would
+    # make the session loop abort a GPU capture before the retry.
+    module = _install_capture_module(monkeypatch, "wc_cuda")
+    module.WindowsCapture.set_excluded_windows = lambda self, handles: 2
+    module.WindowsCapture.window_exclusion_available = True
+    monkeypatch.setattr(windows_capture_event, "_setup_dpi_awareness", lambda: None)
+    monkeypatch.setattr(
+        windows_capture_event.WindowsCaptureEventRunner,
+        "_start_keyboard_worker",
+        lambda self, event: None,
+    )
+    monkeypatch.setattr(
+        windows_capture_event,
+        "_capture_adapter_luid",
+        lambda *_args, **_kwargs: (0x1234, None),
+    )
+    shutdown_event = threading.Event()
+    sessions, fallback, errors, closed = [], [], [], []
+
+    def start(self):
+        sessions.append(self.kwargs)
+        close = next(handler for handler in self.handlers if handler.__name__ == "on_closed")
+        close()
+        if "excluded_window_handles" in self.kwargs:
+            raise RuntimeError("Capture error: WGC window exclusion is unavailable: (0x80004002)")
+        shutdown_event.set()
+
+    module.WindowsCapture.start = start
+    runner = windows_capture_event.WindowsCaptureEventRunner(
+        CaptureConfig(
+            os_name="Windows",
+            capture_tool="WindowsCaptureCUDA",
+            device_id=0,
+            excluded_window_handles_provider=lambda: (0x1234,),
+            on_window_exclusion_fallback=fallback.append,
+        )
+    )
+
+    runner.run(
+        shutdown_event=shutdown_event,
+        on_frame=lambda _frame: None,
+        on_error=errors.append,
+        on_closed=lambda: closed.append(len(sessions)),
+    )
+
+    assert len(sessions) == 2
+    assert "excluded_window_handles" not in sessions[1]
+    assert fallback and "window exclusion" in fallback[0]
+    assert errors == []
+    assert closed == [2]
+
+
 def test_empty_exclusion_handles_fall_back_to_global_exclusion(monkeypatch):
     # A session opened with an empty exclusion list still reports a
     # configuration iteration but excludes nothing, which silently restores the

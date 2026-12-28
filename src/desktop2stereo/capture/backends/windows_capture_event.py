@@ -902,10 +902,14 @@ class WindowsCaptureEventRunner:
                     handler_seconds=handler_end_time - capture_start_time,
                 )
 
+            session_closed = False
+
             @cap.event
             def on_closed():
-                if on_closed_callback is not None:
-                    on_closed_callback()
+                # Reported after start() returns: a session that the OS rejects
+                # closes before it raises, and is retried rather than reported.
+                nonlocal session_closed
+                session_closed = True
 
             try:
                 start_free_threaded = getattr(cap, "start_free_threaded", None)
@@ -929,19 +933,21 @@ class WindowsCaptureEventRunner:
                 else:
                     cap.start()
             except Exception as exc:
-                if (
-                    not self._window_exclusion_disabled
-                    and callable(
-                        getattr(self.config, "excluded_window_handles_provider", None)
-                    )
-                    and "window exclusion" in str(exc).casefold()
-                ):
+                if exclusion_requested and "window exclusion" in str(exc).casefold():
+                    # Windows without the WGC exclusion API. Reopen without the
+                    # list; the output windows are excluded globally instead.
                     self._fallback_window_exclusion(str(exc))
+                    continue
+                if session_closed and on_closed_callback is not None:
+                    on_closed_callback()
                 if on_error is not None:
                     on_error(exc)
                 else:
                     raise
                 time.sleep(0.5)
+            else:
+                if session_closed and on_closed_callback is not None:
+                    on_closed_callback()
             finally:
                 self._control = None
                 self._session = None
