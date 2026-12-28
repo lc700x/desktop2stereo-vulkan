@@ -360,6 +360,20 @@ class CudaVulkanOutputAdapter(GpuProducerAdapter):
         self, runtime_result, *, frame_id: int, timestamp: float,
         left, right, width: int, height: int,
     ) -> VulkanStereoOutputFrame | None:
+        previous = getattr(self, "_cross_adapter_gpu_bridge", None)
+        if (
+            previous is not None
+            and not self._cross_adapter_gpu_bridge_error
+            and (previous.width, previous.height) != (width, height)
+        ):
+            # The shared D3D12 resources are sized once. Rebuild them for the new
+            # eye size, or every later frame goes through system memory.
+            drop_frames = getattr(self.presenter, "_drop_output_frames", None)
+            if callable(drop_frames):
+                drop_frames()
+            self.close()
+            with self._lease_condition:
+                self._closed = False
         bridge = self._ensure_cross_adapter_gpu_bridge(width, height)
         if bridge is None:
             return self._convert_cross_adapter_host_staging(
@@ -2304,8 +2318,11 @@ class RocmVulkanOutputAdapter(CudaVulkanOutputAdapter):
             if host_glow_input:
                 glow_update_start = time.perf_counter() if breakdown_enabled else 0.0
                 if host_compute_source_required:
+                    # After a direct copy left_pixels views uncached Vulkan
+                    # memory, seconds per frame to read back: give Glow the CUDA
+                    # tensor, which it shrinks on the GPU.
                     glow_metadata = self._update_glow_gpu_source(
-                        left_pixels, frame_id=frame_id
+                        left_pixels if direct_cuda_copy is None else left, frame_id=frame_id
                     )
                 else:
                     self._screen_light_sample_path = "cuda_async_sample"

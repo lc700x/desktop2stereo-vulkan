@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -483,3 +484,70 @@ def test_consumer_stops_cleanly_when_presenter_release_times_out():
     assert not worker.is_alive()
     assert shutdown.is_set()
     assert any(name == "runtime_output_sink_errors" for name, _amount, _values in stats)
+
+
+@pytest.mark.parametrize("direct_copy", [True, False])
+def test_cross_adapter_glow_never_reads_back_mapped_vulkan_memory(monkeypatch, direct_copy):
+    # A direct copy leaves the pixels in uncached Vulkan memory: reading them
+    # for Glow took 1.4 s a frame, so Glow gets the CUDA tensor instead.
+    event = SimpleNamespace(record=lambda _stream: None, synchronize=lambda: None)
+    torch = SimpleNamespace(cuda=SimpleNamespace(Event=lambda: event, current_stream=lambda **_kwargs: None))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    left, right = (SimpleNamespace(shape=(2, 4, 4)) for _ in range(2))
+    sources = []
+    host = SimpleNamespace(upload=lambda _pixels: None, _layout=SimpleNamespace(rowPitch=16))
+    adapter = object.__new__(RocmVulkanOutputAdapter)
+    adapter.presenter = SimpleNamespace(_filament_glow_mode="surround", config=SimpleNamespace())
+    adapter.ring_size = 1
+    adapter.left_slots = adapter.right_slots = [SimpleNamespace(resource=object())]
+    adapter._host_eye_slots = [(host, host)]
+    adapter._host_frame_slots, adapter._source_frames = {}, {}
+    adapter._released_source_frames = set()
+    adapter._force_host_staging = True
+    adapter._cuda_direct_host_transfer_enabled = direct_copy
+    adapter.external_semaphore_enabled = False
+    adapter._screen_light_rgb = (0.0, 0.0, 0.0)
+    adapter._screen_light_sample_path = "none"
+    adapter._ensure_slots = adapter._claim_slot = lambda *_args: None
+    adapter._glow_needs_host_input = adapter._glow_environment_enabled = lambda: True
+    adapter._queue_cuda_eyes_to_vulkan_host = lambda *_args, **_kwargs: (
+        ("mapped-left", "mapped-right", "cuda:0") if direct_copy else None
+    )
+    adapter._queue_pinned_cuda_eye = lambda tensor, *, eye, **_kwargs: (f"pinned-{eye}", None)
+    adapter._update_glow_gpu_source = lambda source, **_kwargs: sources.append(source) or {}
+    adapter._adapter_transfer_metadata = dict
+    adapter.source_image_contract = lambda _resource: {"layout": 0, "queue_family": 0}
+
+    adapter._convert_host_staging(
+        SimpleNamespace(left_eye=left, right_eye=right), frame_id=3, timestamp=1.0
+    )
+
+    assert sources == [left if direct_copy else "pinned-0"]
+
+
+@pytest.mark.parametrize(("size", "rebuilt"), [((8, 4), True), ((4, 2), False)])
+def test_cross_adapter_gpu_bridge_is_rebuilt_for_a_new_eye_size(size, rebuilt):
+    # A size change used to drop to the host-memory copy for the whole session.
+    events = []
+    adapter = object.__new__(CudaVulkanOutputAdapter)
+    adapter.presenter = SimpleNamespace(_drop_output_frames=lambda: events.append("drop"))
+    adapter._cross_adapter_gpu_bridge = SimpleNamespace(width=4, height=2)
+    adapter._cross_adapter_gpu_bridge_error = None
+    adapter._lease_condition = threading.Condition()
+    adapter._closed = False
+
+    def close():
+        events.append("close")
+        adapter._closed = True
+
+    adapter.close = close
+    adapter._ensure_cross_adapter_gpu_bridge = lambda *_args: events.append("ensure")
+    adapter._convert_cross_adapter_host_staging = lambda *_args, **_kwargs: None
+    width, height = size
+
+    adapter._convert_cross_adapter_gpu(
+        None, frame_id=1, timestamp=0.0, left=None, right=None, width=width, height=height
+    )
+
+    assert events == (["drop", "close", "ensure"] if rebuilt else ["ensure"])
+    assert adapter._closed is False

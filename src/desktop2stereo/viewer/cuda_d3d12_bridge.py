@@ -562,6 +562,9 @@ class CudaD3D12OutputBridge:
         if self._source_fence is not None:
             self._source_fence.close_export_handle()
             self._source_fence = None
+        if self._source_consumed_fence is not None:
+            self._source_consumed_fence.close_export_handle()
+            self._source_consumed_fence = None
         if self._bridge and self._bridge.value:
             self._library.d2s_d3d12_bridge_destroy(self._bridge)
             self._bridge = ctypes.c_void_p()
