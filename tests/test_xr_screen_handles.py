@@ -8,7 +8,9 @@ from xr_viewer.screen_crop import crop_handles_rgba
 from xr_viewer.screen_handles import (
     CURVED_SCREEN_BUTTON,
     DEPTH_BUTTON,
+    GLOW_BUTTON,
     HANDLE_ATLAS_SCALE,
+    KEYBOARD_BUTTON,
     MAX_SCREEN_DISTANCE,
     MIN_SCREEN_DISTANCE,
     MOVE_HANDLE,
@@ -766,6 +768,34 @@ def test_navigation_press_slid_off_the_icon_does_nothing(monkeypatch):
     assert p._screen_feather == 0.0
     assert not p._navigation_slider
     assert sent == []
+
+
+@pytest.mark.parametrize("slider", [False, True])
+def test_navigation_rail_follows_the_hand_pulling_the_trigger(monkeypatch, slider):
+    p, _step, _sent = _rail_under_ray(monkeypatch, CURVED_SCREEN_BUTTON)
+    if slider:
+        p._navigation_slider = CURVED_SCREEN_BUTTON
+        minus, plus = (
+            next(u / 1000 for u in range(1000) if navigation_slider_at(u / 1000, 0.5) == part)
+            for part in ("minus", "plus")
+        )
+        hits = {0: (minus, 0.5, 0.5), 1: (plus, 0.5, 0.9)}
+    else:
+        centers = {key: (u, v) for key, u, v in navigation_bar_button_centers()}
+        hits = {0: (*centers[KEYBOARD_BUTTON], 0.5), 1: (*centers[GLOW_BUTTON], 0.9)}
+    triggers = [0.0, 0.0]
+    acted = []
+    monkeypatch.setattr(p, "_controller_input", lambda hand: {"trigger": triggers[hand]})
+    monkeypatch.setattr(p, "_navigation_ray_hit", lambda hand: hits[hand])
+    monkeypatch.setattr(p, "_activate_navigation_button", lambda key, hand: acted.append((key, hand)))
+    monkeypatch.setattr(p, "_set_navigation_slider_value", lambda value, **_kw: acted.append((value, 1)))
+
+    # The other hand rests nearer the rail; the farther one clicks twice.
+    for value in (0.0, 0.9, 0.0, 0.0, 0.9, 0.0):
+        triggers[1] = value
+        p._handle_navigation_bar_input()
+
+    assert acted == [(1.0, 1) if slider else (GLOW_BUTTON, 1)] * 2
 
 
 def test_meta_style_marks_leave_panel_and_edge_midpoints_clear():

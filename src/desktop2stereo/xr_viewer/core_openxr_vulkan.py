@@ -7813,12 +7813,18 @@ class OpenXrVulkanPresenter(
             if all(value <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD for value in triggers):
                 self._navigation_wait_for_release = False
             return True
+        # A hand that lets go while the other one owns the rail starts afresh.
+        for hand, value in enumerate(triggers):
+            if value <= SETTINGS_MENU_TRIGGER_RELEASE_THRESHOLD:
+                self._navigation_trigger_down[hand] = False
         if self._navigation_slider:
             return self._handle_navigation_slider_input(triggers)
         if self._navigation_press is not None:
             return self._handle_navigation_press(triggers)
 
-        best: tuple[float, int, tuple[int, ...], float, float] | None = None
+        # Both lasers can rest on the rail: the one pulling its trigger wins,
+        # then the nearer one.
+        best: tuple[tuple[bool, float], int, tuple[int, ...], float, float] | None = None
         for hand in (0, 1):
             if self._menu_claims_hand(hand):
                 continue
@@ -7829,15 +7835,16 @@ class OpenXrVulkanPresenter(
             key = navigation_button_at(u, v)
             if not key:
                 continue
-            if best is None or reach < best[0]:
-                best = (reach, hand, key, u, v)
+            rank = (triggers[hand] <= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD, reach)
+            if best is None or rank < best[0]:
+                best = (rank, hand, key, u, v)
         if best is None:
             for hand in (0, 1):
                 self._navigation_trigger_down[hand] = False
             self._navigation_hover = ()
             return False
 
-        _reach, hand, key, _u, _v = best
+        _rank, hand, key, _u, _v = best
         self._navigation_hover = key
         was_down = self._navigation_trigger_down[hand]
         down = triggers[hand] > (
@@ -7958,7 +7965,7 @@ class OpenXrVulkanPresenter(
                 self._set_navigation_slider_value(control.value_from_u(hit[0]), persist=False)
             return True
 
-        best: tuple[float, int, str, float] | None = None
+        best: tuple[tuple[bool, float], int, str, float] | None = None
         for hand in (0, 1):
             if self._menu_claims_hand(hand):
                 continue
@@ -7969,14 +7976,15 @@ class OpenXrVulkanPresenter(
             part = navigation_slider_at(u, v)
             if part == "icon" and self._navigation_slider != CURVED_SCREEN_BUTTON:
                 part = ""  # only the curve slider's icon is a switch
-            if part and (best is None or reach < best[0]):
-                best = (reach, hand, part, u)
+            rank = (triggers[hand] <= SETTINGS_MENU_TRIGGER_PRESS_THRESHOLD, reach)
+            if part and (best is None or rank < best[0]):
+                best = (rank, hand, part, u)
         if best is None:
             self._navigation_trigger_down = [False, False]
             self._navigation_slider_hover = ""
             return False
 
-        _reach, hand, part, u = best
+        _rank, hand, part, u = best
         self._navigation_slider_hover = part
         was_down = self._navigation_trigger_down[hand]
         down = triggers[hand] > (
