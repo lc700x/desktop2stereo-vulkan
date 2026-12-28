@@ -309,9 +309,7 @@ class ScreenHandleGrab:
                     self.base_radius = base_length
                 if self.grab_axis is None:
                     self.grab_axis = radial / base_length
-                if self.keyboard:
-                    travel = 0.0
-                elif (
+                if (
                     grip_position is not None and self.grip_start_position is not None
                     and float(np.dot(self.grip_start_position - head_vec, self.grab_axis)) > 1e-6
                 ):
@@ -323,13 +321,12 @@ class ScreenHandleGrab:
                     # Aim-only fallback: wrist rotation changes angles, whereas
                     # translation along the initial viewing axis changes depth.
                     travel = float(np.dot(translation, self.grab_axis))
-                radius = (
-                    float(self.base_radius)
-                    if self.keyboard
-                    else max(MIN_SCREEN_DISTANCE, self.base_radius + accelerated_drag_distance(travel))
+                # A panel already past the far limit (a keyboard under a 20 m
+                # screen) may not go further, but grabbing it must not pull it in.
+                radius = min(
+                    max(MAX_SCREEN_DISTANCE, self.base_radius),
+                    max(MIN_SCREEN_DISTANCE, self.base_radius + accelerated_drag_distance(travel)),
                 )
-                if not self.keyboard:
-                    radius = min(radius, MAX_SCREEN_DISTANCE)
                 if rotation_delta is not None:
                     rotated_radial = rotation_delta @ radial
                     rotated_axis = rotated_radial / base_length
@@ -534,11 +531,12 @@ def _navigation_label(draw: ImageDraw.ImageDraw, text: str, scale: int) -> None:
 
 
 def navigation_slider_at(u: float, v: float) -> str:
-    """Hit-test the rail in slider mode: minus, track, plus, done or nothing."""
+    """Hit-test the rail in slider mode: icon, minus, track, plus, done or nothing."""
     width, height = NAVIGATION_TEXTURE_SIZE
     px, py = float(u) * width, (1.0 - float(v)) * height
     dy = py - _NAVIGATION_RAIL_CENTER_Y
     for part, center in (
+        ("icon", _NAVIGATION_SLIDER_ICON_X),
         ("minus", _NAVIGATION_SLIDER_MINUS_X),
         ("plus", _NAVIGATION_SLIDER_PLUS_X),
         ("done", _NAVIGATION_SLIDER_DONE_X),
@@ -557,8 +555,13 @@ def navigation_slider_rgba(
     value_text: str,
     label: str,
     hovered: str = "",
+    switch_on: bool | None = None,
 ) -> np.ndarray:
-    """Render the rail as one horizontal slider for the long-pressed icon."""
+    """Render the rail as one horizontal slider for the long-pressed icon.
+
+    With ``switch_on`` set, the icon is a switch: it sits on a button and turns
+    90 degrees while on.
+    """
     from .overlay_textures import load_overlay_font_for_text
 
     width, height = NAVIGATION_TEXTURE_SIZE
@@ -578,15 +581,26 @@ def navigation_slider_rgba(
             radius=half * scale, fill=fill,
         )
 
+    text_color = _theme_rgba("text_primary")
     size = NAVIGATION_ICON_SIZE * scale
-    mask = _navigation_icon_mask(icon).resize((size, size), Image.Resampling.LANCZOS)
+    mask = _navigation_icon_mask(icon)
+    color = _theme_rgba("primary_hover")
+    if switch_on is not None:
+        circle(
+            _NAVIGATION_SLIDER_ICON_X, 42,
+            _theme_rgba("primary" if switch_on else "surface_container_high"),
+            _theme_rgba("primary_hover") if hovered == "icon" else None,
+        )
+        size = round(size * 0.78)
+        color = text_color
+        if switch_on:
+            mask = mask.rotate(90)
     image.paste(
-        _theme_rgba("primary_hover"),
+        color,
         (round(_NAVIGATION_SLIDER_ICON_X * scale - size / 2), round(center_y - size / 2)),
-        mask,
+        mask.resize((size, size), Image.Resampling.LANCZOS),
     )
 
-    text_color = _theme_rgba("text_primary")
     for part, x in (("minus", _NAVIGATION_SLIDER_MINUS_X), ("plus", _NAVIGATION_SLIDER_PLUS_X)):
         circle(x, 36, _theme_rgba("primary" if hovered == part else "surface_container_high"))
         bar(x - 15, x + 15, 3, text_color)
@@ -621,12 +635,15 @@ def navigation_bar_rgba(
     hovered: tuple[int, ...] = (),
     enabled_buttons: tuple[tuple[int, ...], ...] = (),
     tooltip: str = "",
+    vertical_curve: bool = False,
 ) -> np.ndarray:
     """Render the larger head-relative navigation rail and its circular arc."""
     width, height = NAVIGATION_TEXTURE_SIZE
     scale = 2
     image, draw = _navigation_shell(scale)
     icon_source = {key: _navigation_icon_mask(key) for key in _SCREEN_BUTTONS}
+    if vertical_curve:
+        icon_source[CURVED_SCREEN_BUTTON] = icon_source[CURVED_SCREEN_BUTTON].rotate(90)
     active = set(enabled_buttons)
     for key, x_norm, v in navigation_bar_button_centers():
         x = x_norm * width * scale

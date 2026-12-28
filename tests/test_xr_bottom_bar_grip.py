@@ -66,7 +66,8 @@ def test_keyboard_bottom_bar_uses_grip_motion_instead_of_the_static_ray():
     assert presenter._handle_screen_window_input(allow_hover=True)
     moved = presenter._keyboard_pose_mat4()[:3, 3]
     head = presenter._head_position_w
-    expected_radius = np.linalg.norm(start - head)
+    travel = np.linalg.norm(origin + (0.25, 0.0, 0.0) - head) - np.linalg.norm(origin - head)
+    expected_radius = np.linalg.norm(start - head) + accelerated_drag_distance(float(travel))
     assert np.linalg.norm(moved - head) == pytest.approx(expected_radius, abs=1e-6)
     assert np.linalg.norm(moved - start) > 0.05
 

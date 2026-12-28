@@ -77,17 +77,18 @@ def test_display_bar_push_tracks_hand_travel_one_to_one() -> None:
     assert _distance(result) > 3.0
 
 
-def test_keyboard_bar_keeps_a_fixed_distance_and_orientation() -> None:
+def test_keyboard_bar_pull_follows_the_screen_depth_curve() -> None:
     head = np.zeros(3)
-    grab, origin, direction = _grab((0.0, -1.6, -3.0), head, keyboard=True)
+    keyboard, origin, direction = _grab((0.0, -1.6, -3.0), head, keyboard=True)
+    screen, screen_origin, _ = _grab((0.0, -1.6, -3.0), head)
 
-    distances = []
     for _ in range(3):
-        result, origin = _pull(grab, origin, direction, head, np.array((0.0, 0.0, 0.10)))
-        distances.append(_distance(result))
+        result, origin = _pull(keyboard, origin, direction, head, np.array((0.0, 0.0, 0.10)))
+        expected, screen_origin = _pull(screen, screen_origin, direction, head, np.array((0.0, 0.0, 0.10)))
+        assert _distance(result) == pytest.approx(_distance(expected))
 
-    assert result[3] == (0.0, 0.0, 0.0)  # the keyboard keeps its orientation
-    assert distances[-1] == pytest.approx(distances[0])
+    assert _distance(result) < np.linalg.norm((0.0, -1.6, -3.0)) - 0.3
+    assert result[3] == (0.0, 0.0, 0.0)  # the presenter turns the keyboard to face the head
 
 
 def test_settings_panel_claims_only_the_hand_pointing_at_it() -> None:

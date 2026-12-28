@@ -5,7 +5,7 @@ import pytest
 
 from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter
 from xr_viewer.panel_placement import panel_view_rect
-from xr_viewer.screen_handles import MOVE_HANDLE
+from xr_viewer.screen_handles import MOVE_HANDLE, accelerated_drag_distance
 
 
 def _presenter() -> OpenXrVulkanPresenter:
@@ -68,11 +68,13 @@ def test_keyboard_bottom_bar_repositions_on_sphere_and_keeps_facing_head():
     ray_origin = [start + np.array((0.0, 0.0, 3.0))]
     drive = _grab_bar(p, inputs, ray_origin)
 
-    ray_origin[0] += np.array((0.45, 0.12, 0.0))
+    step = np.array((0.45, 0.12, 0.0))
+    ray_origin[0] += step
     drive()
     moved = p._keyboard_pose_mat4()
     assert p._keyboard_width == pytest.approx(width)
-    assert np.linalg.norm(moved[:3, 3] - p._head_position_w) == pytest.approx(radius, abs=1e-6)
+    pushed = radius + accelerated_drag_distance(float(np.dot(step, start - p._head_position_w) / radius))
+    assert np.linalg.norm(moved[:3, 3] - p._head_position_w) == pytest.approx(pushed, abs=1e-6)
     assert np.linalg.norm(moved[:3, 3] - start) > 0.1
     toward_head = p._head_position_w - moved[:3, 3]
     assert np.dot(moved[:3, 2], toward_head) > 0.0
@@ -114,3 +116,26 @@ def test_keyboard_shortcut_size_and_distance_changes_are_ignored():
     after = p._keyboard_pose_mat4()
     assert after == pytest.approx(before)
     assert p._keyboard_width == pytest.approx(before_width)
+
+
+def test_keyboard_keeps_its_pulled_distance_and_size_after_release():
+    p = _presenter()
+    del p._persist_panel_layout  # use the real one, which records the placement
+    inputs = {"trigger": 0.0}
+    start = p._keyboard_pose_mat4()[:3, 3].copy()
+    radius = np.linalg.norm(start - p._head_position_w)
+    width = p._keyboard_width
+    ray_origin = [start + np.array((0.0, 0.0, 3.0))]
+    drive = _grab_bar(p, inputs, ray_origin)
+
+    ray_origin[0] += np.array((0.0, 0.0, 0.15))  # pull toward the head
+    drive()
+    pulled = np.linalg.norm(p._keyboard_pose_mat4()[:3, 3] - p._head_position_w)
+    assert pulled < radius - 0.1
+    inputs["trigger"] = 0.0
+    drive()
+
+    p._restore_panel_layout("keyboard")
+
+    assert np.linalg.norm(p._keyboard_pose_mat4()[:3, 3] - p._head_position_w) == pytest.approx(pulled)
+    assert p._keyboard_width == pytest.approx(width)

@@ -1874,8 +1874,7 @@ class OpenXrVulkanPresenter(
         self._settings_menu_grab_relative: np.ndarray | None = None
         self._settings_menu_grab_filtered_pose: np.ndarray | None = None
         self._settings_menu_grab_start_position: np.ndarray | None = None
-        self._settings_menu_grab_radial_axis: np.ndarray | None = None
-        self._settings_menu_grab_radius: float | None = None
+        self._settings_menu_grab_drag: ScreenHandleGrab | None = None
         self._settings_menu_grab_local_uv: tuple[float, float] | None = None
         self._settings_menu_grab_anchor_w: np.ndarray | None = None
         self._settings_menu_grab_on_bar = False
@@ -6439,6 +6438,8 @@ class OpenXrVulkanPresenter(
             )
             if grab.keyboard:
                 position, _width, _, _ = result
+                if grab.handle == MOVE_HANDLE and head is not None:
+                    self._keyboard_panel_distance = float(np.linalg.norm(np.asarray(position) - head))
                 self._set_keyboard_world_position(position)
                 if grab.handle == MOVE_HANDLE:
                     # Orbit like the screen and the settings panel: the panel
@@ -7747,7 +7748,9 @@ class OpenXrVulkanPresenter(
             rgba = self._navigation_slider_texture()
         else:
             active, tooltip = self._navigation_button_states()
-            rgba = navigation_bar_rgba(self._navigation_hover, active, tooltip)
+            rgba = navigation_bar_rgba(
+                self._navigation_hover, active, tooltip, self._screen_curve_is_vertical()
+            )
         size = NAVIGATION_WORLD_SIZE
         if rgba.shape[1] != NAVIGATION_TEXTURE_SIZE[0] or rgba.shape[0] != NAVIGATION_TEXTURE_SIZE[1]:
             raise ValueError("navigation rail texture size changed without updating its swapchain")
@@ -7916,12 +7919,19 @@ class OpenXrVulkanPresenter(
         chinese = self._overlay_language().upper() == "CN"
         curve = self._navigation_slider == CURVED_SCREEN_BUTTON
         label = ("曲率" if curve else "边缘羽化") if chinese else control.label
+        vertical = self._screen_curve_is_vertical() if curve else None
+        if curve and self._navigation_slider_hover == "icon":
+            label = (
+                f"竖向曲面 · {'开' if vertical else '关'}" if chinese
+                else f"Vertical curve · {'On' if vertical else 'Off'}"
+            )
         return navigation_slider_rgba(
             self._navigation_slider,
             round((value - control.minimum) / (control.maximum - control.minimum), 4),
             f"{value:.0f}°" if curve else f"{value:.1f}%",
             label,
             self._navigation_slider_hover,
+            vertical,
         )
 
     def _close_navigation_slider(self) -> None:
@@ -7956,6 +7966,8 @@ class OpenXrVulkanPresenter(
                 continue
             u, v, reach = hit
             part = navigation_slider_at(u, v)
+            if part == "icon" and self._navigation_slider != CURVED_SCREEN_BUTTON:
+                part = ""  # only the curve slider's icon is a switch
             if part and (best is None or reach < best[0]):
                 best = (reach, hand, part, u)
         if best is None:
@@ -7978,6 +7990,8 @@ class OpenXrVulkanPresenter(
         if part == "done":
             self._close_navigation_slider()
             self._navigation_wait_for_release = True
+        elif part == "icon":
+            self._toggle_navigation_curve_vertical()
         elif part == "track":
             self._navigation_drag_hand = hand
             self._set_navigation_slider_value(control.value_from_u(u), persist=False)
@@ -8294,12 +8308,16 @@ class OpenXrVulkanPresenter(
         if pose is None:
             return
         relative = np.linalg.inv(self._head_panel_view_matrix()) @ pose
+        width = float(self._keyboard_width if panel == "keyboard" else self._settings_menu_world_size[0])
         self._saved_panel_layout["version"] = 2
         self._saved_panel_layout[panel] = {
             "position": [float(value) for value in relative[:3, 3]],
             "rotation": [float(value) for value in _mat3_to_quat_xyzw(relative[:3, :3])],
-            "width": float(self._keyboard_width if panel == "keyboard" else self._settings_menu_world_size[0]),
+            "width": width,
         }
+        # A placed panel keeps its size when reopened, as it does after a restart,
+        # instead of being resized to the distance it was pushed or pulled to.
+        self._panel_custom_widths[panel] = width
         self._panel_user_placed.add(panel)
         self._panel_restored.add(panel)
         states = getattr(self.config, "filament_screen_states", None)
@@ -8995,8 +9013,7 @@ class OpenXrVulkanPresenter(
         self._settings_menu_grab_relative = None
         self._settings_menu_grab_filtered_pose = None
         self._settings_menu_grab_start_position = None
-        self._settings_menu_grab_radial_axis = None
-        self._settings_menu_grab_radius = None
+        self._settings_menu_grab_drag = None
         self._settings_menu_grab_local_uv = None
         self._settings_menu_grab_anchor_w = None
         self._settings_menu_grab_on_bar = False
@@ -9020,6 +9037,15 @@ class OpenXrVulkanPresenter(
             dtype=np.float64,
         )
         return menu_matrix[:3, 3] + menu_matrix[:3, :3] @ local_point
+
+    def _settings_menu_drag_from(self, hand: int, grip: np.ndarray, pose: np.ndarray) -> ScreenHandleGrab:
+        """The screen bar's drag, anchored at the menu's and the hand's current poses."""
+        position = np.asarray(pose[:3, 3], dtype=np.float64).copy()
+        return ScreenHandleGrab(
+            hand, "grip", MOVE_HANDLE, (position, *self._settings_menu_world_size, (0.0, 0.0, 0.0)),
+            grip[:3, 3].copy(), np.zeros(3), 0.0, np.zeros(3), base_position=position,
+            grip_start_position=grip[:3, 3].copy(), grip_start_rotation=grip[:3, :3].copy(),
+        )
 
     def _handle_settings_menu_grip_drag(
         self, inputs, hits: tuple[tuple[float, float] | None, ...]
@@ -9065,9 +9091,8 @@ class OpenXrVulkanPresenter(
                 self._settings_menu_grab_local_uv = (float(hit[0]), float(hit[1]))
                 self._settings_menu_grab_filtered_pose = grip.copy()
                 self._settings_menu_grab_start_position = grip[:3, 3].copy()
-                self._settings_menu_grab_radial_axis = None
-                self._settings_menu_grab_radius = None
                 self._settings_menu_grab_relative = np.linalg.inv(grip) @ menu_matrix
+                self._settings_menu_grab_drag = self._settings_menu_drag_from(hand, grip, menu_matrix)
         hand = self._settings_menu_grab_hand
         if (
             hand is not None
@@ -9094,6 +9119,7 @@ class OpenXrVulkanPresenter(
                         self._settings_menu_grab_filtered_pose = raw_grip.copy()
                         self._settings_menu_grab_start_position = raw_grip[:3, 3].copy()
                         self._settings_menu_grab_relative = np.linalg.inv(raw_grip) @ pose
+                        self._settings_menu_grab_drag = self._settings_menu_drag_from(hand, raw_grip, pose)
                         self._settings_menu_grab_anchor_w = self._settings_menu_point_world(
                             self._settings_menu_grab_local_uv
                         )
@@ -9130,6 +9156,13 @@ class OpenXrVulkanPresenter(
             self._settings_menu_grab_filtered_pose = filtered
             target = filtered @ self._settings_menu_grab_relative
             if self._head_position_w is not None:
+                # Orbit the head and amplify push and pull, as the screen does.
+                drag = self._settings_menu_grab_drag
+                drag.screen = drag.apply(
+                    filtered[:3, 3], np.zeros(3), np.asarray(self._head_position_w, dtype=np.float64),
+                    grip_position=filtered[:3, 3], grip_rotation=filtered[:3, :3],
+                )
+                target[:3, 3] = drag.screen[0]
                 target[:3, :3] = self._keyboard_facing_rotation(
                     target[:3, 3], self._head_panel_view_matrix(),
                     np.zeros(2, dtype=np.float64),
@@ -10389,6 +10422,15 @@ class OpenXrVulkanPresenter(
             self._set_screen_curve_half_angle(
                 self._screen_curve_custom_angle or self._DEFAULT_SCREEN_CURVE_HALF_ANGLE
             )
+
+    def _toggle_navigation_curve_vertical(self) -> None:
+        """The rail's 90 degree switch; on a flat screen it also restores the curve."""
+        if self._screen_curve_is_vertical():
+            self._set_screen_curve_vertical(False)
+            return
+        if not self._screen_curved:
+            self._toggle_screen_curve()
+        self._set_screen_curve_vertical(True)
 
     def _set_screen_curve_vertical(self, enabled: bool) -> None:
         if not self._settings_menu_allow_curve or not self._screen_curved:

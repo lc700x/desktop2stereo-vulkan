@@ -118,13 +118,8 @@ def test_move_bar_translation_changes_radius_without_cartesian_distance_drift(ke
     moved = grab.apply(origin + normal * 0.25, direction, head)
 
     initial_radius = np.linalg.norm(np.asarray(screen[0]) - head)
-    if keyboard:
-        expected_radius = initial_radius
-    else:
-        axis = (np.asarray(screen[0]) - head) / initial_radius
-        expected_radius = initial_radius + accelerated_drag_distance(
-            float(np.dot(normal * 0.25, axis))
-        )
+    axis = (np.asarray(screen[0]) - head) / initial_radius
+    expected_radius = initial_radius + accelerated_drag_distance(float(np.dot(normal * 0.25, axis)))
     assert np.linalg.norm(np.asarray(moved[0]) - head) == pytest.approx(expected_radius)
     assert moved[1:3] == screen[1:3]
 
@@ -936,6 +931,7 @@ def test_keyboard_exposes_only_its_bottom_drag_handle(monkeypatch):
     origin += delta
     assert presenter._handle_screen_window_input(allow_hover=True)
     radius = np.linalg.norm(center - presenter._head_position_w)
+    radius += accelerated_drag_distance(float(np.dot(delta, center - presenter._head_position_w) / radius))
     assert np.linalg.norm(presenter._keyboard_pose_mat4()[:3, 3] - presenter._head_position_w) == pytest.approx(radius)
     assert presenter._keyboard_width == width
     assert presenter._filament_screen == screen
@@ -1090,3 +1086,56 @@ def test_adjustment_overlays_composite_above_lighting_and_controller_layers(monk
         *lighting, "screen-left", "screen-right", "controller", "controller-proxy",
         "screen_osd", "screen_crop_handles", "laser_cursor_1",
     ]
+
+
+def test_navigation_curve_slider_icon_switches_the_curve_90_degrees(monkeypatch):
+    p, step, _sent = _rail_under_ray(monkeypatch, CURVED_SCREEN_BUTTON)
+    step(0.9)
+    step(0.9, advance=0.6)
+    step(0.0)
+    step(0.0)
+    icon = next(u / 1000 for u in range(1000) if navigation_slider_at(u / 1000, 0.5) == "icon")
+    assert not p._screen_curved
+    off = p._navigation_slider_texture()
+
+    # On a flat screen the switch also restores the curve, so it shows at once.
+    step(0.9, uv=(icon, 0.5))
+    step(0.0)
+    assert p._screen_curve_is_vertical()
+    assert p._screen_curve_half_angle == pytest.approx(p._DEFAULT_SCREEN_CURVE_HALF_ANGLE)
+    assert not np.array_equal(p._navigation_slider_texture(), off)
+
+    step(0.9, uv=(icon, 0.5))
+    step(0.0)
+    assert p._screen_curved
+    assert not p._screen_curve_is_vertical()
+    assert p._navigation_slider == CURVED_SCREEN_BUTTON
+
+
+def test_navigation_feather_slider_icon_is_not_a_switch(monkeypatch):
+    p, step, sent = _rail_under_ray(monkeypatch, SOFT_EDGE_BUTTON)
+    step(0.9)
+    step(0.9, advance=0.6)
+    step(0.0)
+    step(0.0)
+    icon = next(u / 1000 for u in range(1000) if navigation_slider_at(u / 1000, 0.5) == "icon")
+
+    step(0.9, uv=(icon, 0.5))
+    step(0.0)
+
+    assert p._screen_feather == 0.0
+    assert not p._screen_curved
+    assert sent == []
+
+
+def test_navigation_rail_turns_the_curve_icon_while_the_curve_is_vertical():
+    upright = navigation_bar_rgba((), (CURVED_SCREEN_BUTTON,), "")
+    turned = navigation_bar_rgba((), (CURVED_SCREEN_BUTTON,), "", True)
+    _key, u, v = next(c for c in navigation_bar_button_centers() if c[0] == CURVED_SCREEN_BUTTON)
+    x, y = round(u * NAVIGATION_TEXTURE_SIZE[0]), round((1.0 - v) * NAVIGATION_TEXTURE_SIZE[1])
+    icon = (slice(y - 36, y + 36), slice(x - 36, x + 36))
+
+    changed = np.argwhere(np.any(upright != turned, axis=-1))
+    assert changed.size
+    assert np.abs(changed - (y, x)).max() <= 38  # only that icon changed
+    assert np.abs(turned[icon].astype(int) - np.rot90(upright[icon]).astype(int)).mean() < 6.0

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from xr_viewer.core_openxr_vulkan import OpenXrVulkanPresenter
+from xr_viewer.screen_handles import accelerated_drag_distance
 
 
 def _presenter() -> OpenXrVulkanPresenter:
@@ -100,3 +101,33 @@ def test_grip_release_clears_drag_state():
     p._handle_settings_menu_grip_drag(released, (None, None))
     assert p._settings_menu_grab_hand is None
     assert p._settings_menu_drag_travel == 0.0
+
+
+@pytest.mark.parametrize("push", [0.2, -0.2])
+def test_menu_drag_follows_the_screen_depth_curve_and_keeps_its_size(push):
+    p = _presenter()
+    p._grip_mat_r = _grip(0.0, -0.40)
+    p._grip_mat_l = None
+    inputs = ({"grip": 0.0}, {"grip": 0.9})
+    p._handle_settings_menu_grip_drag(inputs, (None, (0.5, 1.13)))
+    head = p._head_position_w
+    radius = np.linalg.norm(p._settings_menu_matrix()[:3, 3] - head)
+    hand = np.linalg.norm(p._grip_mat_r[:3, 3] - head)
+    width = p._settings_menu_world_size[0]
+
+    p._grip_mat_r = _grip(0.0, -0.40 - push)
+    for _ in range(90):  # let the pose filter settle
+        p._handle_settings_menu_grip_drag(inputs, (None, None))
+
+    travel = float(np.linalg.norm(p._grip_mat_r[:3, 3] - head) - hand)
+    pose = p._settings_menu_matrix()
+    expected = radius + accelerated_drag_distance(travel)
+    assert np.linalg.norm(pose[:3, 3] - head) == pytest.approx(expected, abs=1e-3)
+    assert abs(expected - radius) > 2.0 * abs(travel)  # amplified, not one to one
+    assert np.dot(pose[:3, 2], head - pose[:3, 3]) > 0.0
+
+    p._handle_settings_menu_grip_drag(({"grip": 0.0}, {"grip": 0.0}), (None, None))
+    p._close_settings_menu()
+    p._open_settings_menu()
+    assert p._settings_menu_matrix()[:3, 3] == pytest.approx(pose[:3, 3], abs=1e-6)
+    assert p._settings_menu_world_size[0] == pytest.approx(width)
