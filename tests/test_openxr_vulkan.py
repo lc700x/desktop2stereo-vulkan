@@ -5933,7 +5933,8 @@ def test_vulkan_controller_proxy_uses_final_transparent_projection_layer() -> No
 
     assert '"clear_color": (0.0, 0.0, 0.0, 0.0)' in source
     assert "clear_target=True" in source
-    assert "BLEND_TEXTURE_SOURCE_ALPHA_BIT" in source
+    assert "_controller_overlay_layer" in source
+    assert "BLEND_TEXTURE_SOURCE_ALPHA_BIT" in inspect.getsource(OpenXrVulkanPresenter._controller_overlay_layer)
     assert "order=projection->quad->controller/laser/guide" in source
 
 

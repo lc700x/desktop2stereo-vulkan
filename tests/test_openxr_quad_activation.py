@@ -16,6 +16,42 @@ from xr_viewer.core_openxr_vulkan import (
 )
 
 
+@pytest.mark.parametrize(("runtime_name", "as_quads"), [("SteamVR/OpenXR", True), ("Oculus", False)])
+def test_steamvr_controller_layer_is_one_frustum_filling_quad_per_eye(
+    monkeypatch, runtime_name: str, as_quads: bool
+) -> None:
+    xr = pytest.importorskip("xr")
+    monkeypatch.setattr(OpenXrCompositionBuilder, "projection_layer", lambda *_a, **_k: "projection")
+    presenter = OpenXrVulkanPresenter()
+    presenter._openxr_runtime_name = runtime_name
+    presenter.xr = xr
+    presenter.reference_space = None
+    # Eye turned 90 degrees to the left (about +Y), with an asymmetric frustum.
+    half = np.sqrt(0.5)
+    view = SimpleNamespace(
+        pose=xr.Posef(
+            orientation=xr.Quaternionf(x=0.0, y=half, z=0.0, w=half),
+            position=xr.Vector3f(x=1.0, y=2.0, z=3.0),
+        ),
+        fov=xr.Fovf(angle_left=-np.pi / 4, angle_right=np.arctan(0.5), angle_up=np.pi / 4, angle_down=-np.pi / 4),
+    )
+    swapchain = SimpleNamespace(handle=xr.Swapchain(), width=64, height=32, array_size=1)
+
+    layer = presenter._controller_overlay_layer([view, view], [swapchain, swapchain])
+
+    if not as_quads:
+        assert layer == "projection"
+        return
+    assert [quad.eye_visibility for quad in layer] == [xr.EyeVisibility.LEFT, xr.EyeVisibility.RIGHT]
+    distance = presenter._CONTROLLER_QUAD_DISTANCE_M
+    quad = layer[0]
+    assert (quad.size.width, quad.size.height) == pytest.approx((1.5 * distance, 2.0 * distance))
+    # Forward is -X after the turn; the narrower right edge pulls the centre left (+Z).
+    assert (quad.pose.position.x, quad.pose.position.y, quad.pose.position.z) == pytest.approx(
+        (1.0 - distance, 2.0, 3.0 + 0.25 * distance)
+    )
+
+
 def test_quad_glow_is_opt_in(monkeypatch) -> None:
     monkeypatch.delenv("D2S_OPENXR_QUAD_GLOW", raising=False)
     assert not OpenXrVulkanPresenter()._screen_quad_glow_requested

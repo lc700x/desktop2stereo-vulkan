@@ -994,6 +994,47 @@ class OpenXrCompositionBuilder:
             views=projection_views,
         )
 
+    def view_quad_layers(
+        self, views: list[Any], swapchains: list[_EyeSwapchain], *,
+        layer_flags: Any, distance: float,
+    ) -> list[Any]:
+        """Show what a projection layer would, as one frustum-filling quad per eye."""
+        quads = []
+        for eye_index, view in enumerate(views[:2]):
+            swapchain = swapchains[eye_index if len(swapchains) > 1 else 0]
+            left, right = math.tan(view.fov.angle_left), math.tan(view.fov.angle_right)
+            down, up = math.tan(view.fov.angle_down), math.tan(view.fov.angle_up)
+            rotation = _xr_quat_to_mat4(view.pose.orientation)[:3, :3]
+            offset = rotation @ ((left + right) * 0.5, (down + up) * 0.5, -1.0) * distance
+            eye = view.pose.position
+            quads.append(self.xr.CompositionLayerQuad(
+                layer_flags=layer_flags,
+                space=self.reference_space,
+                eye_visibility=(self.xr.EyeVisibility.LEFT if eye_index == 0
+                                else self.xr.EyeVisibility.RIGHT),
+                sub_image=self.xr.SwapchainSubImage(
+                    swapchain=swapchain.handle,
+                    image_rect=self.xr.Rect2Di(
+                        offset=self.xr.Offset2Di(x=0, y=0),
+                        extent=self.xr.Extent2Di(width=swapchain.width, height=swapchain.height),
+                    ),
+                    image_array_index=eye_index if swapchain.array_size >= 2 else 0,
+                ),
+                pose=self.xr.Posef(
+                    orientation=view.pose.orientation,
+                    position=self.xr.Vector3f(
+                        x=float(eye.x + offset[0]),
+                        y=float(eye.y + offset[1]),
+                        z=float(eye.z + offset[2]),
+                    ),
+                ),
+                size=self.xr.Extent2Df(
+                    width=float((right - left) * distance),
+                    height=float((up - down) * distance),
+                ),
+            ))
+        return quads
+
     def quad_layer(
         self, swapchain: _EyeSwapchain, position: tuple[float, float, float],
         width: float, height: float, rotation: tuple[float, float, float],
@@ -1047,6 +1088,8 @@ class OpenXrVulkanPresenter(
     _DEFAULT_SCREEN_FEATHER = 0.08
     _MAX_SCREEN_FEATHER = 0.15
     _NAVIGATION_LONG_PRESS_S = 0.5
+    # About arm's length, so the runtime reprojects the controllers correctly.
+    _CONTROLLER_QUAD_DISTANCE_M = 0.5
     _SCREEN_CURVE_AXIS_HORIZONTAL = "horizontal"
     _SCREEN_CURVE_AXIS_VERTICAL = "vertical"
     # Copy shader mode: target (u, v) samples media (v, 1 - u) so the
@@ -3140,12 +3183,17 @@ class OpenXrVulkanPresenter(
                         controller_proxy_layer = self._render_vulkan_controller_proxy_layer(
                             views
                         )
-                        ordered_layers = self._order_quad_and_controller_layers(controller_layer, controller_proxy_layer)
+                        controller_layers = [
+                            item
+                            for layer in (controller_layer, controller_proxy_layer)
+                            if layer is not None
+                            # SteamVR gets one quad per eye instead of a projection layer.
+                            for item in (layer if isinstance(layer, list) else [layer])
+                        ]
+                        ordered_layers = self._order_quad_and_controller_layers(*controller_layers)
                         # Retain the ctypes payloads; composition order comes from layer_pointers.
                         layer_structures.extend(self._last_quad_layers)
-                        layer_structures.extend(
-                            item for item in (controller_layer, controller_proxy_layer) if item is not None
-                        )
+                        layer_structures.extend(controller_layers)
                         layer_pointers.extend(ctypes.pointer(item) for item in ordered_layers)
                         if self._on_breakdown_add_time is not None:
                             self._on_breakdown_add_time(
@@ -18279,15 +18327,7 @@ class OpenXrVulkanPresenter(
             else [swapchain]
         )
         try:
-            layer = OpenXrCompositionBuilder(
-                self.xr, self.reference_space
-            ).projection_layer(
-                views,
-                composition_swapchains,
-                layer_flags=(
-                    self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
-                ),
-            )
+            layer = self._controller_overlay_layer(views, composition_swapchains)
         except Exception as exc:
             self._controller_eye_composition_available = False
             print(
@@ -18298,12 +18338,25 @@ class OpenXrVulkanPresenter(
             return None
         if not self._controller_composition_layer_logged:
             self._controller_composition_layer_logged = True
+            form = "per-eye-quad" if isinstance(layer, list) else "projection"
             print(
                 "[OpenXRViewer] Controller composition layer active: "
-                "order=screen-quad->full-controller-projection->foreground-ui",
+                f"order=screen-quad->full-controller-{form}->foreground-ui",
                 flush=True,
             )
         return layer
+
+    def _controller_overlay_layer(self, views: list[Any], swapchains: list[_EyeSwapchain]) -> Any:
+        """Build the layer that shows controllers and lasers above the screen."""
+        builder = OpenXrCompositionBuilder(self.xr, self.reference_space)
+        flags = self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
+        # SteamVR draws quad layers over projection layers whatever the submission
+        # order, so there the screen and keyboard would cover the controllers.
+        if self._steamvr_runtime_active():
+            return builder.view_quad_layers(
+                views, swapchains, layer_flags=flags, distance=self._CONTROLLER_QUAD_DISTANCE_M
+            )
+        return builder.projection_layer(views, swapchains, layer_flags=flags)
 
     def _render_vulkan_controller_proxy_layer(
         self, views: list[Any]
@@ -18372,11 +18425,7 @@ class OpenXrVulkanPresenter(
                 "order=projection->quad->controller/laser/guide",
                 flush=True,
             )
-        return OpenXrCompositionBuilder(self.xr, self.reference_space).projection_layer(
-            views,
-            swapchains,
-            layer_flags=self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT,
-        )
+        return self._controller_overlay_layer(views, swapchains)
 
     def _wait_for_media_swapchain_release(
         self,
@@ -22397,8 +22446,10 @@ class OpenXrVulkanPresenter(
         """Drop whole info panels, largest first, so menus and controllers always fit."""
         if self._openxr_layer_limit is None:
             return
-        # Reserve the panorama, scene and controller projections beside the screen.
-        budget = self._openxr_layer_limit - 3 - len(self._last_screen_quad_layers) - foreground_count
+        # Reserve the panorama, scene and controller layers beside the screen;
+        # SteamVR's controller layer is two quads.
+        reserved = 4 if self._steamvr_runtime_active() else 3
+        budget = self._openxr_layer_limit - reserved - len(self._last_screen_quad_layers) - foreground_count
         while regular and sum(len(item[0]) for item in regular) > budget:
             regular.remove(max(regular, key=lambda item: len(item[0])))
 
