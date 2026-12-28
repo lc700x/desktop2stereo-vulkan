@@ -13,6 +13,7 @@ import time
 import weakref
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -144,6 +145,41 @@ def test_openxr_core_device_features_enable_amd_windows_robustness(
     assert (enabled is not None) == (supports_anisotropy or expected_robustness)
     assert bool(getattr(enabled, "samplerAnisotropy", False)) == supports_anisotropy
     assert bool(getattr(enabled, "robustBufferAccess", False)) == expected_robustness
+
+
+@pytest.mark.parametrize(("minor", "submit2"), [(2, False), (3, True), (4, True)])
+def test_openxr_context_uses_submit2_only_with_a_vulkan_13_instance(monkeypatch, minor, submit2) -> None:
+    # SteamVR caps the instance at 1.2: vkQueueSubmit2 is then null on AMD even
+    # though the GPU reports 1.4 and synchronization2.
+    for name, value in {
+        "_load_vulkan_proc_addr": lambda xr: (None, None),
+        "_openxr_platform_module": lambda xr: MagicMock(),
+        "_cffi_struct_pointer": lambda *args: None,
+        "_ctypes_handle_to_cffi": lambda *args: object(),
+        "find_graphics_queue_family": lambda *args: 0,
+        "_require_timeline_semaphore_features": lambda *args, **kwargs: (None, True),
+        "_select_openxr_core_device_features": lambda *args: None,
+        "VulkanExportableImage": SimpleNamespace(
+            required_device_extensions=lambda: (),
+            optional_external_semaphore_extensions=lambda: (),
+        ),
+    }.items():
+        monkeypatch.setattr(core_openxr_vulkan, name, value)
+    monkeypatch.setitem(sys.modules, "vulkan", MagicMock())
+    adopt = MagicMock()
+    monkeypatch.setattr(core_openxr_vulkan.VulkanContext, "adopt", adopt)
+    presenter = OpenXrVulkanPresenter.__new__(OpenXrVulkanPresenter)
+    presenter.xr = MagicMock()
+    presenter.xr.create_vulkan_instance_khr.return_value = (None, 0)
+    presenter.xr.create_vulkan_device_khr.return_value = (None, 0)
+    presenter.instance = presenter.system_id = None
+    presenter.config = SimpleNamespace(application_name="test")
+    presenter._openxr_runtime_name = "SteamVR/OpenXR"
+    presenter._rocm_backend = False
+
+    presenter._create_vulkan_objects(core_openxr_vulkan.make_vulkan_version(1, minor, 0))
+
+    assert adopt.call_args.kwargs["synchronization2_enabled"] is submit2
 
 
 def test_desktop_settings_actions_coalesce_transient_slider_updates() -> None:

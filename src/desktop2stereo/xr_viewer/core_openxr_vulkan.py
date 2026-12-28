@@ -11717,7 +11717,11 @@ class OpenXrVulkanPresenter(
             owns_instance=True,
             owns_device=True,
             timeline_semaphore_enabled=True,
-            synchronization2_enabled=synchronization2_enabled,
+            # vkQueueSubmit2 is Vulkan 1.3 core, limited by the instance version
+            # as well as the GPU's. SteamVR caps the instance at 1.2, where AMD
+            # returns a null pointer for it.
+            synchronization2_enabled=synchronization2_enabled
+            and int(api_version) >= make_vulkan_version(1, 3, 0),
             sampler_anisotropy_enabled=sampler_anisotropy_enabled,
             compute_queue_index=1 if requested_queue_count >= 2 else 0,
             # Projection may submit screen, Glow and controller-depth work in
