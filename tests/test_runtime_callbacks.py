@@ -646,3 +646,24 @@ def test_media_preroll_measures_actual_pipeline_without_starting_source_clock(mo
     assert calls[-2] == "reset_temporal"
     assert calls[-1] == ("calibrate", pytest.approx(9.0))
     assert source._presentation_clock_pending is True
+
+
+def test_output_windows_stay_capturable_while_the_magnifier_excludes_them(monkeypatch) -> None:
+    if sys.platform != "win32":
+        pytest.skip("Windows HWND capture exclusion is not available on this host")
+    from viewer.window_control import WDA_NONE
+
+    callbacks = _callbacks()
+    affinity_calls = []
+    monkeypatch.setattr(
+        "viewer.window_control.set_hwnd_capture_affinity",
+        lambda hwnd, affinity: affinity_calls.append((hwnd, affinity)) or True,
+    )
+    assert callbacks.update_capture_window_exclusion(0x1234, True) is True
+
+    callbacks.set_magnifier_capture(True)
+    callbacks.capture_session_update(SimpleNamespace(), None)
+
+    assert callbacks.update_capture_window_exclusion(0x5678, True) is True
+    assert callbacks.capture_window_handles() == (0x1234, 0x5678)
+    assert affinity_calls == [(0x1234, WDA_NONE)]

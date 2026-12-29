@@ -1224,6 +1224,7 @@ def run_processing_runtime(*, max_seconds: float | None = None) -> int:
             exclusion_config.update(
                 on_window_exclusion_ready=callbacks.restore_capture_window_visibility,
                 on_window_exclusion_fallback=callbacks.apply_global_capture_exclusion,
+                on_magnifier_capture=callbacks.set_magnifier_capture,
             )
         context.capture_config = replace(context.capture_config, **exclusion_config)
 

@@ -510,6 +510,72 @@ def patched_source(source: str) -> str:
     return source
 
 
+def cross_patched_source(source: str) -> str:
+    """Route frames captured on the monitor's card through ``cross.py``.
+
+    Applies on top of ``patched_source``. Older native modules never set
+    ``cross_slot``, so the patched wrapper keeps working with them.
+    """
+    if "_CrossBridge" in source:
+        return source
+    newline = "\r\n" if "\r\n" in source else "\n"
+    source = source.replace("\r\n", "\n")
+
+    def replace(old: str, new: str) -> None:
+        nonlocal source
+        if source.count(old) != 1:
+            raise ValueError(
+                "Unsupported wc-rocm source layout; no file was changed. "
+                f"Missing unique source block {old!r}"
+            )
+        source = source.replace(old, new, 1)
+
+    native_import = "from ._wc_rocm import WcCapture as _NativeWcCapture\n"
+    replace(
+        native_import,
+        native_import + "from .cross import CrossBridge as _CrossBridge, HipRuntime as _HipRuntime\n",
+    )
+    replace("        self._semaphore     = None\n", "        self._semaphore     = None\n        self._cross = None\n")
+    start = "                if (w, h) != self._last_wh:\n"
+    end = "                    self._stream, synchronize=self.synchronize_copy\n                )\n"
+    if source.count(start) != 1 or source.count(end) != 1:
+        raise ValueError("Unsupported wc-rocm source layout; missing the D3D11 bridge block")
+    block = source[source.index(start):source.index(end)]
+    indented = "".join(f"    {line}" if line.strip() else line for line in (block + end).splitlines(True))
+    replace(
+        block + end,
+        "                if getattr(gpu_frame, 'cross_slot', -1) >= 0:\n"
+        "                    # Captured on the monitor's card.\n"
+        "                    if self._cross is None:\n"
+        "                        self._cross = _CrossBridge(\n"
+        "                            self._inner, _HipRuntime(_find_hip_dll()), self.device_id,\n"
+        "                            # Waiting here would hold the frame until the queued inference ends.\n"
+        "                            defer_sync=True,\n"
+        "                        )\n"
+        "                    bridge = self._cross.select(gpu_frame)\n"
+        "                    if bridge is None:\n"
+        "                        continue\n"
+        "                    tensor = bridge.update(self._stream)\n"
+        "                else:\n" + indented,
+    )
+    next_frame = "                res = self._inner.get_frame(self._last_id, timeout=0.1)\n"
+    replace(
+        next_frame,
+        "                if self._cross is not None:\n"
+        "                    self._cross.wait()  # taking a frame frees the previous slot\n" + next_frame,
+    )
+    replace(
+        "        finally:\n            self.stop()\n",
+        "        finally:\n"
+        "            if self._cross is not None:\n"
+        "                self._cross.close()\n"
+        "                self._cross = None\n"
+        "            self.stop()\n",
+    )
+    compile(source, "wc_rocm/__init__.py", "exec")
+    return source.replace("\n", newline)
+
+
 def main() -> int:
     if sys.platform != "win32":
         return 0
@@ -531,6 +597,10 @@ def main() -> int:
         package_name="wc_rocm",
         module_name="_wc_rocm",
     )
+    if "_NativeWcCapture" in patched:
+        patched = cross_patched_source(patched)
+        cross_source = Path(__file__).with_name("wc_cuda_cross.py").read_bytes()
+        target.with_name("cross.py").write_bytes(cross_source)
     if patched != source:
         target.write_bytes(patched.encode("utf-8"))
     print(

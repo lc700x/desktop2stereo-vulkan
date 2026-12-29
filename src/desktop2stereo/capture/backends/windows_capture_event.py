@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import platform
 import sys
 import threading
 import time
@@ -13,6 +14,8 @@ from capture.types import FrameCopyMode, capture_frame_from_raw, native_resource
 
 CAPTURE_CURSOR_DELAY_S = 0.2
 CAPTURE_GAP_LOG_LIMIT = 3
+# A Magnifier capture that stays entirely black this long does not work on this GPU.
+MAGNIFIER_BLACK_FRAME_LIMIT = 60
 _PENDING_CAPTURE_GAP_LOGS = []
 _PENDING_CAPTURE_GAP_LOCK = threading.Lock()
 _CAPTURE_GAP_DEFER_RELEASED = False
@@ -356,6 +359,12 @@ class WindowsCaptureEventRunner:
         self._capture_adapter_luid = 0
         self._window_exclusion_disabled = False
         self._window_exclusion_fallback_logged = False
+        self._magnifier = None
+        self._magnifier_wanted = False
+        self._magnifier_active = False
+        self._magnifier_confirmed = False
+        self._magnifier_black_frames = 0
+        self._restart_session = False
 
     @property
     def session(self):
@@ -371,10 +380,21 @@ class WindowsCaptureEventRunner:
         elif self._session is not None and hasattr(self._session, "stop"):
             self._session.stop()
 
-    def _fallback_window_exclusion(self, reason: str) -> None:
+    def _fallback_window_exclusion(self, reason: str, *, allow_magnifier: bool = True) -> None:
         if self._window_exclusion_disabled:
             return
         self._window_exclusion_disabled = True
+        if allow_magnifier and self._magnifier_eligible():
+            self._magnifier_wanted = True
+            print(
+                "[WindowCapture] Per-session WGC exclusion is unavailable on Windows "
+                f"{platform.version()} ({reason}); using the Windows Magnifier",
+                flush=True,
+            )
+            return
+        self._apply_global_window_exclusion(reason)
+
+    def _apply_global_window_exclusion(self, reason: str) -> None:
         callback = getattr(self.config, "on_window_exclusion_fallback", None)
         if callable(callback):
             callback(reason)
@@ -385,6 +405,60 @@ class WindowsCaptureEventRunner:
                 f"using global capture exclusion ({reason})",
                 flush=True,
             )
+
+    def _magnifier_eligible(self) -> bool:
+        return bool(
+            self.capture_tool in {"WindowsCaptureCUDA", "WindowsCaptureROCm"}
+            and self.config.capture_mode == "Monitor"
+            and callable(getattr(self.config, "excluded_window_handles_provider", None))
+        )
+
+    def _set_magnifier_active(self, active: bool) -> None:
+        if active == self._magnifier_active:
+            return
+        self._magnifier_active = active
+        callback = getattr(self.config, "on_magnifier_capture", None)
+        if callable(callback):
+            callback(active)
+
+    def _start_magnifier(self) -> int | None:
+        """Return the Magnifier window to capture, or None after falling back."""
+        if self._magnifier is None:
+            from capture.backends.windows_magnifier_host import MagnifierCaptureHost
+
+            host = MagnifierCaptureHost(
+                lambda: _capture_monitor_rect(self.config.monitor_index),
+                self.config.excluded_window_handles_provider,
+                self._magnifier_failed,
+            )
+            try:
+                host.start()
+            except Exception as exc:  # noqa: BLE001 - keep capturing with global exclusion
+                self._magnifier_wanted = False
+                self._apply_global_window_exclusion(f"Windows Magnifier capture failed: {exc}")
+                return None
+            self._magnifier = host
+            self._set_magnifier_active(True)
+            print("[WindowCapture] Capturing the monitor through the Windows Magnifier", flush=True)
+        return self._magnifier.hwnd
+
+    def _stop_magnifier(self) -> None:
+        host, self._magnifier = self._magnifier, None
+        if host is not None:
+            self._set_magnifier_active(False)
+            host.stop()
+
+    def _magnifier_failed(self, reason: str) -> None:
+        """Hide the output globally and reopen an ordinary monitor session."""
+        if not self._magnifier_wanted:
+            return
+        self._magnifier_wanted = False
+        self._restart_session = True
+        self._set_magnifier_active(False)
+        self._apply_global_window_exclusion(f"Windows Magnifier capture failed: {reason}")
+        stop = getattr(self._session, "stop", None)
+        if callable(stop):
+            stop()
 
     def _accept_software_paced_frame(self, now: float) -> bool:
         if not _software_throttle_enabled(self.capture_tool):
@@ -651,6 +725,13 @@ class WindowsCaptureEventRunner:
                 is_hard_idle=is_hard_idle,
             )
         on_closed_callback = on_closed
+        # The provider is set only for same-monitor Local Viewer, where the
+        # capture outline would be drawn around the stereo output.
+        if callable(getattr(self.config, "excluded_window_handles_provider", None)):
+            os.environ["D2S_WGC_HIDE_BORDER"] = "1"
+        if _env_bool("D2S_FORCE_MAGNIFIER_CAPTURE") and self._magnifier_eligible():
+            self._window_exclusion_disabled = True
+            self._magnifier_wanted = True
 
         while not shutdown_event.is_set():
             if on_tick is not None:
@@ -661,6 +742,9 @@ class WindowsCaptureEventRunner:
                 time.sleep(0.1)
                 continue
 
+            self._restart_session = False
+            if not self._magnifier_wanted:
+                self._stop_magnifier()
             capture_kwargs = _windows_capture_kwargs(
                 self.config,
                 self.capture_tool,
@@ -679,7 +763,8 @@ class WindowsCaptureEventRunner:
                 capture_kwargs.pop("excluded_window_handles", None)
                 exclusion_requested = False
                 self._fallback_window_exclusion(
-                    "no output window handles were registered before the capture session"
+                    "no output window handles were registered before the capture session",
+                    allow_magnifier=False,
                 )
             if exclusion_requested and not callable(
                 getattr(WindowsCapture, "set_excluded_windows", None)
@@ -689,6 +774,17 @@ class WindowsCaptureEventRunner:
                 self._fallback_window_exclusion(
                     "the installed GPU capture binding has no session-exclusion method"
                 )
+            if self._magnifier_wanted:
+                magnifier_hwnd = self._start_magnifier()
+                capture_kwargs.pop("excluded_window_handles", None)
+                exclusion_requested = False
+                initial_excluded_window_handles = ()
+                if magnifier_hwnd is not None:
+                    # The monitor index stays: it names the card to capture on.
+                    capture_kwargs["window_hwnd"] = magnifier_hwnd
+                    # The host already redraws at most once per refresh, and unevenly:
+                    # any longer interval makes WGC drop the redraws that land early.
+                    capture_kwargs["minimum_update_interval"] = 1
             if self.config.capture_mode != "Window":
                 if os.environ.get('D2S_DEBUG', '0') in ('1', 'true', 'yes', 'on'):
                     print(
@@ -711,6 +807,8 @@ class WindowsCaptureEventRunner:
                 self._fallback_window_exclusion(
                     "the installed GPU capture extension has no session-exclusion support"
                 )
+                if self._magnifier_wanted:
+                    continue
             active_cap = cap
             active_exclusion_requested = exclusion_requested
             active_initial_excluded_window_handles = initial_excluded_window_handles
@@ -772,6 +870,14 @@ class WindowsCaptureEventRunner:
                     return
                 if configuration_iteration < required_iteration:
                     return
+                if "window_hwnd" in _capture_kwargs and not self._magnifier_confirmed:
+                    if bool(frame.frame_buffer[::64, ::64, :3].any()):
+                        self._magnifier_confirmed = True
+                    else:
+                        self._magnifier_black_frames += 1
+                        if self._magnifier_black_frames >= MAGNIFIER_BLACK_FRAME_LIMIT:
+                            self._magnifier_failed("the captured frames are black")
+                        return
                 if (
                     _exclusion_requested
                     and not window_exclusion_ready_sent
@@ -938,15 +1044,19 @@ class WindowsCaptureEventRunner:
                     # list; the output windows are excluded globally instead.
                     self._fallback_window_exclusion(str(exc))
                     continue
+                if self._restart_session:
+                    continue
                 if session_closed and on_closed_callback is not None:
                     on_closed_callback()
                 if on_error is not None:
                     on_error(exc)
                 else:
+                    self._stop_magnifier()
                     raise
                 time.sleep(0.5)
             else:
-                if session_closed and on_closed_callback is not None:
+                # Closing the session to leave the Magnifier is not a lost source.
+                if session_closed and on_closed_callback is not None and not self._restart_session:
                     on_closed_callback()
             finally:
                 self._control = None
@@ -957,6 +1067,8 @@ class WindowsCaptureEventRunner:
             if shutdown_event.is_set():
                 break
             time.sleep(0.1)
+
+        self._stop_magnifier()
 
         if self._replay_thread is not None:
             self._replay_thread.join(timeout=0.2)

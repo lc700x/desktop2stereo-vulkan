@@ -1,4 +1,4 @@
-"""CUDA side of cross-adapter capture: import the D3D12 buffers and wait on their fence."""
+"""CUDA or HIP side of cross-adapter capture: import the D3D12 buffers and wait on their fence."""
 
 import ctypes
 
@@ -58,10 +58,27 @@ def _check(result, operation):
         raise RuntimeError(f"{operation} failed: {result}")
 
 
+class HipRuntime:
+    """amdhip64 under the CUDA runtime names CrossBridge calls; structs and values match."""
+
+    def __init__(self, hip_path):
+        # A private handle: CrossBridge sets argtypes that differ from the wrapper's own.
+        self._hip = ctypes.WinDLL(hip_path)
+
+    def __getattr__(self, name):
+        return getattr(self._hip, "hip" + name.removeprefix("cuda"))
+
+
 class CrossBridge:
     """Copies the selected cross-adapter slot into a CUDA tensor, like the D3D11 bridge."""
 
-    def __init__(self, native, cudart, device_id=0, reuse_output_buffer=False, output_buffer_count=3):
+    def __init__(
+        self, native, cudart, device_id=0, reuse_output_buffer=False, output_buffer_count=3, defer_sync=False
+    ):
+        """``defer_sync`` returns the tensor before its copy ends, for consumers ordered on the same
+        stream. The caller then calls ``wait()`` before taking the next frame."""
+        self._defer_sync = bool(defer_sync)
+        self._pending = None
         self._native = native
         self._cudart = cudart
         self.device_id = device_id
@@ -122,8 +139,8 @@ class CrossBridge:
             _check(self._cudart.cudaImportExternalSemaphore(ctypes.byref(self._semaphore), ctypes.byref(desc)),
                    "cudaImportExternalSemaphore")
             self._generation, self._pitch, self.width, self.height = generation, pitch, width, height
-            print(f"[wc-cuda] Monitor is on another GPU: capturing there, copying {width}x{height} "
-                  "to the CUDA GPU over PCIe", flush=True)
+            print(f"[capture] Monitor is on another GPU: capturing there, copying {width}x{height} "
+                  "to the compute GPU over PCIe", flush=True)
         finally:
             # CUDA keeps its own reference to imported D3D12 objects.
             close_handle = ctypes.windll.kernel32.CloseHandle
@@ -152,11 +169,22 @@ class CrossBridge:
         _check(self._cudart.cudaMemcpy2DAsync(
             tensor.data_ptr(), row, self._pointers[self._slot], self._pitch,
             row, self.height, _DEVICE_TO_DEVICE, handle), "cudaMemcpy2DAsync")
-        # The slot is rewritten once the next frame is taken, so finish reading it now.
-        _check(self._cudart.cudaStreamSynchronize(handle), "cudaStreamSynchronize")
+        # The slot is rewritten once the next frame is taken, so its copy must end before then.
+        if self._defer_sync:
+            self._pending = torch.cuda.Event()
+            self._pending.record(stream)
+        else:
+            _check(self._cudart.cudaStreamSynchronize(handle), "cudaStreamSynchronize")
         return tensor
 
+    def wait(self):
+        """Finish a deferred copy."""
+        pending, self._pending = self._pending, None
+        if pending is not None:
+            pending.synchronize()
+
     def close(self):
+        self.wait()
         for pointer in self._pointers:
             self._cudart.cudaFree(pointer)
         for memory in self._memories:

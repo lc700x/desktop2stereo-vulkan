@@ -34,6 +34,7 @@ class RuntimeCallbacks:
         self._capture_window_late_hidden_handles: set[int] = set()
         self._capture_window_lock = threading.RLock()
         self._capture_exclusion_fallback_logged = False
+        self._capture_magnifier_active = False
         self._controller_saved_depth_strength = max(
             0.0,
             float(getattr(context.stereo_runtime.stereo_config, "depth_strength", 1.0)),
@@ -883,6 +884,9 @@ class RuntimeCallbacks:
             else:
                 self._capture_window_handles.discard(handle)
                 self._capture_window_late_hidden_handles.discard(handle)
+            if self._capture_magnifier_active:
+                # The Magnifier re-reads this list, so the window stays capturable.
+                return True
             if session is None:
                 # The initial exclusion list is applied when the capture
                 # session starts. Windows keeps the window hidden until its
@@ -938,6 +942,22 @@ class RuntimeCallbacks:
                 "late output window could not be added to the active WGC session"
             )
         return False
+
+    def set_magnifier_capture(self, active: bool) -> None:
+        """The Magnifier leaves the output windows out itself, so show them to everyone else."""
+        with self._capture_window_lock:
+            self._capture_magnifier_active = bool(active)
+            handles = tuple(self._capture_window_handles)
+        if not active:
+            return
+        from viewer.window_control import WDA_NONE, set_hwnd_capture_affinity
+
+        failed = [hwnd for hwnd in handles if not set_hwnd_capture_affinity(hwnd, WDA_NONE)]
+        if failed:
+            print(
+                f"[WindowCapture] Could not restore capture visibility for HWNDs {failed}",
+                flush=True,
+            )
 
     def apply_global_capture_exclusion(self, reason: str) -> None:
         if sys.platform == "darwin":

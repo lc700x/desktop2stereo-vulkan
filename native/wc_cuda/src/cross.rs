@@ -1,9 +1,11 @@
 //! Cross-adapter frame transfer.
 //!
 //! WGC on a card that does not own the captured monitor costs about one display
-//! frame. In that case capture runs on the owning card, and its copy queue moves
-//! each frame into a D3D12 cross-adapter heap that the CUDA card imports. No
-//! pixel is touched by the CPU. Python waits on the shared D3D12 fence.
+//! frame, and reads a Magnifier window as black. In that case capture runs on the
+//! owning card, and its copy queue moves each frame into a D3D12 cross-adapter
+//! heap that the compute card imports through CUDA or HIP (`wc_rocm` includes
+//! this file). No pixel is touched by the CPU. Python waits on the shared D3D12
+//! fence.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -152,7 +154,7 @@ pub fn monitor_adapter(monitor: *mut std::ffi::c_void) -> Option<(LUID, u32, u32
 }
 
 impl CrossTransfer {
-    /// `device` is the D3D11 capture device; `target_luid` is the CUDA card.
+    /// `device` is the D3D11 capture device; `target_luid` is the compute card.
     pub fn open(
         device: &ID3D11Device,
         target_luid: LUID,

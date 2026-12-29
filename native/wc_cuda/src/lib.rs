@@ -404,9 +404,14 @@ impl WcCapture {
 
                 // A monitor owned by another card is captured there and copied
                 // across, which is one frame faster. Window captures can move
-                // between monitors and keep capturing on the CUDA card.
+                // between monitors and keep capturing on the CUDA card. A window
+                // given with a monitor index is that monitor's Magnifier host,
+                // which only the owning card can read.
                 let cross_capture = match luid {
-                    Some(target) if window_title.is_none() && window_hwnd.is_none() => {
+                    Some(target)
+                        if window_title.is_none()
+                            && (window_hwnd.is_none() || monitor_index.is_some()) =>
+                    {
                         open_cross_capture(target, monitor_index.unwrap_or(1), &cross_shared)
                     }
                     _ => None,
@@ -465,6 +470,16 @@ impl WcCapture {
                         }
                         _ => MinimumUpdateIntervalSettings::Default,
                     };
+                // D2S sets this for same-monitor Local Viewer, where Windows' yellow
+                // capture outline would surround the stereo output itself.
+                let border_settings = if std::env::var_os("D2S_WGC_HIDE_BORDER")
+                    .is_some_and(|value| value == "1")
+                    && GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false)
+                {
+                    DrawBorderSettings::WithoutBorder
+                } else {
+                    DrawBorderSettings::Default
+                };
                 let callback_arc = Arc::new(Mutex::new(handler));
 
                 let result = Arc::new(Mutex::new(None));
@@ -478,7 +493,7 @@ impl WcCapture {
                     } else {
                         CursorCaptureSettings::WithoutCursor
                     },
-                    DrawBorderSettings::Default,
+                    border_settings,
                     SecondaryWindowSettings::Default,
                     minimum_update_interval_settings,
                     DirtyRegionSettings::Default,

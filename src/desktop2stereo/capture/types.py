@@ -24,6 +24,9 @@ class CaptureConfig:
     excluded_window_handles_provider: Callable[[], tuple[int, ...]] | None = None
     on_window_exclusion_ready: Callable[[], None] | None = None
     on_window_exclusion_fallback: Callable[[str], None] | None = None
+    # Told when capture goes through the Windows Magnifier, the fallback that
+    # keeps the output window visible to remote desktop tools.
+    on_magnifier_capture: Callable[[bool], None] | None = None
     media_path: str | None = None
     media_control_path: str | None = None
     media_gui_control_path: str | None = None

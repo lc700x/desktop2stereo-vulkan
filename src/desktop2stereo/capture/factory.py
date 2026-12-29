@@ -80,6 +80,7 @@ def normalize_config(config: CaptureConfig | None = None) -> CaptureConfig:
         excluded_window_handles_provider=config.excluded_window_handles_provider,
         on_window_exclusion_ready=config.on_window_exclusion_ready,
         on_window_exclusion_fallback=config.on_window_exclusion_fallback,
+        on_magnifier_capture=getattr(config, "on_magnifier_capture", None),
         gpu_required=bool(config.gpu_required),
         media_path=config.media_path,
         media_control_path=config.media_control_path,

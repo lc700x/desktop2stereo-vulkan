@@ -326,7 +326,7 @@ def cross_patched_source(source: str) -> str:
     Applies on top of ``patched_source``. Older native modules never set
     ``cross_slot``, so the patched wrapper keeps working with them.
     """
-    if "_CrossBridge" in source:
+    if "defer_sync=True" in source:
         return source
     newline = "\r\n" if "\r\n" in source else "\n"
     source = source.replace("\r\n", "\n")
@@ -340,37 +340,58 @@ def cross_patched_source(source: str) -> str:
             )
         source = source.replace(old, new, 1)
 
-    native_import = "from ._wc_cuda import WcCapture as _NativeWcCapture\n"
-    replace(native_import, native_import + "from .cross import CrossBridge as _CrossBridge\n")
-    replace("        self._bridges = {}\n", "        self._bridges = {}\n        self._cross = None\n")
-    start = "                    texture_ptr = int(gpu_frame.texture_ptr)\n"
-    end = "                    self._bridge = bridge\n"
-    if source.count(start) != 1 or source.count(end) != 1:
-        raise ValueError("Unsupported wc-cuda source layout; missing the D3D11 bridge block")
-    block = source[source.index(start):source.index(end)]
-    indented = "".join(f"    {line}" if line.strip() else line for line in block.splitlines(True))
+    def add_cross_path() -> None:
+        nonlocal source
+        native_import = "from ._wc_cuda import WcCapture as _NativeWcCapture\n"
+        replace(native_import, native_import + "from .cross import CrossBridge as _CrossBridge\n")
+        replace("        self._bridges = {}\n", "        self._bridges = {}\n        self._cross = None\n")
+        start = "                    texture_ptr = int(gpu_frame.texture_ptr)\n"
+        end = "                    self._bridge = bridge\n"
+        if source.count(start) != 1 or source.count(end) != 1:
+            raise ValueError("Unsupported wc-cuda source layout; missing the D3D11 bridge block")
+        block = source[source.index(start):source.index(end)]
+        indented = "".join(f"    {line}" if line.strip() else line for line in block.splitlines(True))
+        replace(
+            block + end,
+            "                    if getattr(gpu_frame, 'cross_slot', -1) >= 0:\n"
+            "                        # Captured on the monitor's card.\n"
+            "                        if self._cross is None:\n"
+            "                            self._cross = _CrossBridge(\n"
+            "                                self._inner, _get_cudart(), self.device_id,\n"
+            "                                reuse_output_buffer=self._reuse_output_buffer,\n"
+            "                                output_buffer_count=self._output_buffer_count,\n"
+            "                            )\n"
+            "                        bridge = self._cross.select(gpu_frame)\n"
+            "                        if bridge is None:\n"
+            "                            continue\n"
+            "                    else:\n" + indented + end,
+        )
+        replace(
+            "        finally:\n            self.stop()\n",
+            "        finally:\n"
+            "            if self._cross is not None:\n"
+            "                self._cross.close()\n"
+            "                self._cross = None\n"
+            "            self.stop()\n",
+        )
+
+    # Installs patched before this have the path but still wait for each copy.
+    if "_CrossBridge" not in source:
+        add_cross_path()
+    count = "                                output_buffer_count=self._output_buffer_count,\n                            )\n                        bridge = self._cross.select"
     replace(
-        block + end,
-        "                    if getattr(gpu_frame, 'cross_slot', -1) >= 0:\n"
-        "                        # Captured on the monitor's card.\n"
-        "                        if self._cross is None:\n"
-        "                            self._cross = _CrossBridge(\n"
-        "                                self._inner, _get_cudart(), self.device_id,\n"
-        "                                reuse_output_buffer=self._reuse_output_buffer,\n"
-        "                                output_buffer_count=self._output_buffer_count,\n"
-        "                            )\n"
-        "                        bridge = self._cross.select(gpu_frame)\n"
-        "                        if bridge is None:\n"
-        "                            continue\n"
-        "                    else:\n" + indented + end,
+        count,
+        count.replace(
+            "count,\n                            )",
+            "count,\n                                # The consumer stream waits on the GPU, so the CPU need not.\n"
+            "                                defer_sync=True,\n                            )",
+        ),
     )
+    next_frame = "                res = self._inner.get_frame(self._last_id, timeout=0.1)\n"
     replace(
-        "        finally:\n            self.stop()\n",
-        "        finally:\n"
-        "            if self._cross is not None:\n"
-        "                self._cross.close()\n"
-        "                self._cross = None\n"
-        "            self.stop()\n",
+        next_frame,
+        "                if self._cross is not None:\n"
+        "                    self._cross.wait()  # taking a frame frees the previous slot\n" + next_frame,
     )
     compile(source, "wc_cuda/__init__.py", "exec")
     return source.replace("\n", newline)

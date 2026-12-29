@@ -240,6 +240,25 @@ def _install_capture_module(monkeypatch, module_name):
     return module
 
 
+@pytest.fixture(autouse=True)
+def _no_real_magnifier(monkeypatch):
+    """Keep fallback tests from opening a real Magnifier window."""
+
+    class UnavailableHost:
+        def __init__(self, *_args):
+            pass
+
+        def start(self):
+            raise RuntimeError("no Magnifier in tests")
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(
+        "capture.backends.windows_magnifier_host.MagnifierCaptureHost", UnavailableHost
+    )
+
+
 def test_load_windows_capture_selects_cuda_and_rocm_modules(monkeypatch):
     cuda = _install_capture_module(monkeypatch, "wc_cuda")
     rocm = _install_capture_module(monkeypatch, "wc_rocm")
@@ -1079,7 +1098,7 @@ def test_missing_gpu_session_exclusion_binding_falls_back_with_status(monkeypatc
     )
 
     assert "excluded_window_handles" not in module.WindowsCapture.last_instance.kwargs
-    assert fallback and "no session-exclusion method" in fallback[0]
+    assert fallback and "Magnifier capture failed" in fallback[0]
     assert errors
 
 
@@ -1132,7 +1151,7 @@ def test_rejected_session_exclusion_reopens_capture_without_reporting_a_failure(
 
     assert len(sessions) == 2
     assert "excluded_window_handles" not in sessions[1]
-    assert fallback and "window exclusion" in fallback[0]
+    assert fallback and "Magnifier capture failed" in fallback[0]
     assert errors == []
     assert closed == [2]
 
@@ -1312,6 +1331,7 @@ class WindowsCapture:
     def start(self):
         try:
             while self._running:
+                res = self._inner.get_frame(self._last_id, timeout=0.1)
                 if res:
                     texture_ptr = int(gpu_frame.texture_ptr)
                     bridge = self._bridges.get(texture_ptr)
@@ -1325,6 +1345,171 @@ class WindowsCapture:
     assert "if getattr(gpu_frame, 'cross_slot', -1) >= 0:" in patched
     assert "                        texture_ptr = int(gpu_frame.texture_ptr)\n" in patched
     assert "self._cross.close()" in patched
+    assert "defer_sync=True" in patched
+    assert patched.index("self._cross.wait()") < patched.index("self._inner.get_frame(")
+    # An install patched before the copy was deferred is upgraded to the same result.
+    earlier = patched.replace(
+        "                if self._cross is not None:\n"
+        "                    self._cross.wait()  # taking a frame frees the previous slot\n", "",
+    ).replace(
+        "                                # The consumer stream waits on the GPU, so the CPU need not.\n"
+        "                                defer_sync=True,\n", "",
+    )
+    assert earlier != patched
+    assert patch["cross_patched_source"](earlier) == patched
     assert (root / "wc_cuda_cross.py").is_file()
     with pytest.raises(ValueError, match="Unsupported wc-cuda source layout"):
         patch["cross_patched_source"]("class DifferentCapture: pass\n")
+
+
+def test_bundled_rocm_capture_patch_adds_cross_adapter_path_once():
+    import runpy
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "src/env_install"
+    patch = runpy.run_path(str(root / "apply-wc-rocm-patches.py"))
+    source = '''from ._wc_rocm import WcCapture as _NativeWcCapture
+
+class WindowsCapture:
+    def __init__(self):
+        self._semaphore     = None
+
+    def _capture_loop(self):
+        try:
+            while self._running:
+                res = self._inner.get_frame(self._last_id, timeout=0.1)
+                if (w, h) != self._last_wh:
+                    self._bridges = [None, None]
+                tensor = self._bridges[buf_idx].update(
+                    self._stream, synchronize=self.synchronize_copy
+                )
+        finally:
+            self.stop()
+'''
+    patched = patch["cross_patched_source"](source)
+
+    assert patch["cross_patched_source"](patched) == patched
+    assert "if getattr(gpu_frame, 'cross_slot', -1) >= 0:" in patched
+    assert "_HipRuntime(_find_hip_dll())" in patched
+    # The copy is left running, and finished before the next frame frees its slot.
+    assert "defer_sync=True" in patched
+    assert patched.index("self._cross.wait()") < patched.index("self._inner.get_frame(")
+    assert "                    if (w, h) != self._last_wh:\n" in patched
+    assert "self._cross.close()" in patched
+    with pytest.raises(ValueError, match="Unsupported wc-rocm source layout"):
+        patch["cross_patched_source"]("class DifferentCapture: pass\n")
+
+
+def _magnifier_run(monkeypatch, *, host_error=None, frames=()):
+    """Run capture on a Windows build that rejects session exclusion.
+
+    ``frames`` are fed to the frame handler of the Magnifier session.
+    """
+    module = _install_capture_module(monkeypatch, "wc_cuda")
+    module.WindowsCapture.set_excluded_windows = lambda self, handles: 2
+    module.WindowsCapture.window_exclusion_available = True
+    monkeypatch.setattr(windows_capture_event, "_setup_dpi_awareness", lambda: None)
+    monkeypatch.setattr(
+        windows_capture_event.WindowsCaptureEventRunner,
+        "_start_keyboard_worker",
+        lambda self, event: None,
+    )
+    monkeypatch.setattr(
+        windows_capture_event,
+        "_capture_adapter_luid",
+        lambda *_args, **_kwargs: (0x1234, None),
+    )
+    log = SimpleNamespace(sessions=[], fallback=[], active=[], closed=[], errors=[], stopped_hosts=0, received=[])
+
+    class FakeHost:
+        hwnd = 0x999
+
+        def __init__(self, monitor_rect_provider, excluded_handles_provider, on_failure):
+            pass
+
+        def start(self):
+            if host_error:
+                raise RuntimeError(host_error)
+            return self.hwnd
+
+        def stop(self):
+            log.stopped_hosts += 1
+
+    monkeypatch.setattr(
+        "capture.backends.windows_magnifier_host.MagnifierCaptureHost", FakeHost
+    )
+    shutdown_event = threading.Event()
+
+    def start(self):
+        log.sessions.append(self.kwargs)
+        close = next(handler for handler in self.handlers if handler.__name__ == "on_closed")
+        if "excluded_window_handles" in self.kwargs:
+            close()
+            raise RuntimeError("Capture error: WGC window exclusion is unavailable: (0x80004002)")
+        for frame in frames if "window_hwnd" in self.kwargs else ():
+            self.handlers[0](frame, FakeControl())
+        close()
+        if not getattr(self, "stopped", False):
+            shutdown_event.set()
+
+    module.WindowsCapture.start = start
+    runner = windows_capture_event.WindowsCaptureEventRunner(
+        CaptureConfig(
+            os_name="Windows",
+            capture_tool="WindowsCaptureCUDA",
+            device_id=0,
+            excluded_window_handles_provider=lambda: (0x1234,),
+            on_window_exclusion_fallback=log.fallback.append,
+            on_magnifier_capture=log.active.append,
+        )
+    )
+    runner.run(
+        shutdown_event=shutdown_event,
+        on_frame=log.received.append,
+        on_error=log.errors.append,
+        on_closed=lambda: log.closed.append(len(log.sessions)),
+    )
+    return log
+
+
+def test_rejected_session_exclusion_captures_the_magnifier_window(monkeypatch):
+    log = _magnifier_run(monkeypatch)
+
+    assert len(log.sessions) == 2
+    assert log.sessions[1]["window_hwnd"] == 0x999
+    assert log.sessions[1]["monitor_index"] == 1  # names the card to capture on
+    assert log.sessions[1]["minimum_update_interval"] == 1  # no second frame gate
+    assert "excluded_window_handles" not in log.sessions[1]
+    assert log.fallback == []
+    assert log.active == [True, False]
+    assert log.stopped_hosts == 1
+    assert log.errors == []
+
+
+def test_magnifier_start_failure_hides_the_output_globally(monkeypatch):
+    log = _magnifier_run(monkeypatch, host_error="no magnifier")
+
+    assert log.sessions[1]["monitor_index"] == 1
+    assert "window_hwnd" not in log.sessions[1]
+    assert log.fallback and "no magnifier" in log.fallback[0]
+    assert log.active == []
+    assert log.errors == []
+
+
+def test_black_magnifier_frames_reopen_the_monitor_capture(monkeypatch):
+    import numpy as np
+
+    monkeypatch.setattr(windows_capture_event, "MAGNIFIER_BLACK_FRAME_LIMIT", 2)
+    black = FakeFrame(np.zeros((128, 128, 4), dtype=np.uint8))
+
+    log = _magnifier_run(monkeypatch, frames=(black, black))
+
+    assert len(log.sessions) == 3
+    assert log.sessions[2]["monitor_index"] == 1
+    assert "window_hwnd" not in log.sessions[2]
+    assert log.fallback and "black" in log.fallback[0]
+    assert log.active == [True, False]
+    assert log.stopped_hosts == 1
+    assert log.received == []
+    # Only the last session's close is reported; the deliberate restart is not.
+    assert log.closed == [3]
