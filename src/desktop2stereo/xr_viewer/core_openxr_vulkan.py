@@ -4107,6 +4107,8 @@ class OpenXrVulkanPresenter(
             self._hand_operation_guide_visible = not bool(
                 self._hand_operation_guide_visible
             )
+            # The long press brings up the FPS panel with the guide.
+            self._hand_fps_visible = self._hand_operation_guide_visible
             self._operation_guide_visible = (
                 self._screen_operation_guide_visible
                 or self._hand_operation_guide_visible
@@ -20578,6 +20580,17 @@ class OpenXrVulkanPresenter(
         # visibility and the native guide state.
         if not bool(getattr(self, "_filament_controller_overlay_empty", False)):
             return False
+        # Only the Projection pass refreshes that flag, so a controller that
+        # moves again must bring the pass back or it stays hidden for good.
+        now = float(self._frame_now or 0.0)
+        if not self._controller_input_disabled and any(
+            grip is not None and now - float(moved) <= self._LASER_HIDE_AFTER
+            for grip, moved in (
+                (self._grip_mat_l, self._laser_last_move_l),
+                (self._grip_mat_r, self._laser_last_move_r),
+            )
+        ):
+            return False
         mode = self._normalize_filament_glow_mode(self._filament_glow_mode)
         # Glow is scene content independent of the controller overlay. Keep its
         # Projection target alive even when controllers become idle; a cached
@@ -22439,6 +22452,9 @@ class OpenXrVulkanPresenter(
         foreground_order = {
             key: 1 for key in _HANDLE_QUAD_KEYS if key != _NAVIGATION_QUAD_KEY
         }
+        # The B-button tooltip points at the controller, so the controller layer
+        # must not cover it.
+        foreground_order["controller_proxy_callout"] = -1
         if screen_osd_active:
             foreground_order["screen_osd"] = 0
         # Navigation is UI, not scene content: it must stay above the green

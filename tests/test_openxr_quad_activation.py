@@ -256,6 +256,8 @@ def test_projection_skip_ignores_tracked_grip_without_visible_overlay() -> None:
     presenter._filament_glow_mode = "off"
     presenter._grip_mat_l = None
     presenter._grip_mat_r = np.eye(4)
+    presenter._frame_now = 100.0
+    presenter._laser_last_move_r = 0.0  # tracked but idle
 
     assert presenter._can_skip_projection_layer_for_quad() is True
 
@@ -486,3 +488,20 @@ def test_desktop_feather_slider_drives_the_screen_quad_feather() -> None:
 
     presenter._apply_desktop_settings_action("screen:feather", 0.0)
     assert presenter._screen_feather == 0.0
+
+
+@pytest.mark.parametrize(("idle_seconds", "skips"), ((0.0, False), (30.0, True)))
+def test_moving_controller_brings_projection_back_to_refresh_visibility(idle_seconds, skips) -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._screen_quad_reprojection_requested = True
+    presenter._screen_quad_reprojection_active = True
+    presenter._last_screen_quad_layers = ["screen"]
+    presenter._screen_curved = False
+    presenter._filament_glow_mode = "off"
+    presenter._filament_controller_overlay_empty = True
+    presenter._grip_mat_l = None
+    presenter._grip_mat_r = np.eye(4)
+    presenter._frame_now = 100.0
+    presenter._laser_last_move_r = 100.0 - idle_seconds
+
+    assert presenter._can_skip_projection_layer_for_quad() is skips

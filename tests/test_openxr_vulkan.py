@@ -4038,6 +4038,8 @@ def test_quad_only_projection_skip_requires_no_visible_scene_content() -> None:
     # Grip tracking alone is not visible Projection content. Filament retains
     # the pose for ray math after the controller model and guide are hidden.
     presenter._grip_mat_r = np.eye(4)
+    presenter._frame_now = 100.0
+    presenter._laser_last_move_r = 0.0  # tracked but idle
     assert presenter._can_skip_projection_layer_for_quad() is True
 
     presenter._filament_controller_overlay_empty = False
@@ -4514,7 +4516,7 @@ def test_vulkan_b_long_press_toggles_hand_guide_and_menu_clears_it() -> None:
     presenter._frame_now = 2.01
     presenter._handle_controller_shortcuts()
 
-    assert presenter._hand_fps_visible is False
+    assert presenter._hand_fps_visible is True
     assert presenter._hand_operation_guide_visible is True
     assert presenter._operation_guide_visible is True
     assert presenter._fps_overlay_visible is False
@@ -4523,6 +4525,7 @@ def test_vulkan_b_long_press_toggles_hand_guide_and_menu_clears_it() -> None:
     presenter._dispatch_controller_shortcut("cycle_status_panel")
     assert presenter._fps_overlay_visible is True
     assert presenter._hand_operation_guide_visible is False
+    assert presenter._hand_fps_visible is False
     assert presenter._screen_operation_guide_visible is False
     assert presenter._operation_guide_visible is False
 
