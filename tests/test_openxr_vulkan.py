@@ -1859,6 +1859,7 @@ def test_rocm_vdxr_precreates_only_required_guide_quads(monkeypatch) -> None:
 
     assert presenter.xr.created == [
         (2048, 768),
+        (256, 256),
         handle_atlas_size(),
         handle_atlas_size(),
         handle_atlas_size(),
@@ -1866,6 +1867,7 @@ def test_rocm_vdxr_precreates_only_required_guide_quads(monkeypatch) -> None:
     ]
     assert set(presenter._overlay_quad_entries) == {
         "hand_help",
+        "hand_fps",
         "screen_crop_handles",
         "keyboard_handles",
         "settings_menu_handles",
@@ -1900,6 +1902,8 @@ def test_rocm_guide_quads_survive_default_vdxr_isolation_only(monkeypatch) -> No
         ("settings_menu",),
         ("controller_proxy_callout",),
         ("hand_help",),
+        ("hand_fps",),
+        ("screen_fps",),
         ("screen_crop_handles",),
         ("keyboard_handles",),
         ("settings_menu_handles",),
@@ -1909,6 +1913,7 @@ def test_rocm_guide_quads_survive_default_vdxr_isolation_only(monkeypatch) -> No
     assert [spec[0] for spec in presenter._filter_tool_quad_specs_for_runtime(specs)] == [
         "controller_proxy_callout",
         "hand_help",
+        "hand_fps",
         "screen_crop_handles",
         "keyboard_handles",
         "settings_menu_handles",

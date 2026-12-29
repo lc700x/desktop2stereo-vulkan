@@ -12290,9 +12290,9 @@ class OpenXrVulkanPresenter(
             keys = list(keys_override)
         elif self._tool_quads_disabled():
             # VDXR rejects mid-frame swapchain creation. Reserve the controller
-            # help and per-panel handle layers it is safe to expose in its
-            # isolated ROCm path; explicit full isolation above creates none.
-            keys = ["hand_help", *_HANDLE_QUAD_KEYS]
+            # help, hand FPS and per-panel handle layers it is safe to expose
+            # in its isolated ROCm path; explicit full isolation above creates none.
+            keys = ["hand_help", "hand_fps", *_HANDLE_QUAD_KEYS]
             if self._vulkan_controller_proxy_enabled or self._controller_guide_quad_fallback:
                 keys.append("controller_proxy_callout")
         else:
@@ -20470,6 +20470,7 @@ class OpenXrVulkanPresenter(
             allowed = {
                 "controller_proxy_callout",
                 "hand_help",
+                "hand_fps",
                 *_HANDLE_QUAD_KEYS,
             }
             for hand, key in enumerate(_WINDOW_CURSOR_QUAD_KEYS):
