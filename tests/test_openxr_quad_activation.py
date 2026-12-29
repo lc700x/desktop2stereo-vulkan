@@ -183,6 +183,70 @@ def test_failed_full_controller_projection_disables_quad_split_for_next_frame(
     assert presenter._controller_eye_composition_available is False
 
 
+def _lazy_controller_presenter(monkeypatch, created: list, *, fail: bool = False):
+    @contextmanager
+    def acquire(_xr, swapchain):
+        yield 0
+
+    def create_swapchain(width, height, **_kwargs):
+        created.append((width, height))
+        if fail:
+            raise RuntimeError("out of device memory")
+        return SimpleNamespace(handle=len(created), images=[], width=width, height=height)
+
+    monkeypatch.setattr("xr_viewer.core_openxr_vulkan._acquired_swapchain_image", acquire)
+    monkeypatch.setattr("xr_viewer.core_openxr_vulkan._update_filament_camera", lambda *_a, **_k: None)
+    monkeypatch.setattr(OpenXrCompositionBuilder, "projection_layer", lambda *_a, **_k: "controller-layer")
+    presenter = OpenXrVulkanPresenter()
+    presenter._create_projection_swapchain = create_swapchain
+    presenter._destroy_projection_swapchain = lambda _eye: None
+    presenter._can_skip_filament_background = lambda: True
+    presenter.swapchains = [SimpleNamespace(width=64, height=32), SimpleNamespace(width=64, height=32)]
+    presenter.swapchain_format = 43
+    presenter._controller_brand = SimpleNamespace(left_glb="left", right_glb="right")
+    presenter.xr = SimpleNamespace(CompositionLayerFlags=SimpleNamespace(BLEND_TEXTURE_SOURCE_ALPHA_BIT=7))
+    presenter.reference_space = object()
+    presenter.filament_bridge = SimpleNamespace(
+        controller_abi_available=True,
+        controller_eye_composition_layer_abi_available=True,
+        set_active_eye=lambda _eye: None,
+        create_controller_overlay_eye_swapchain=lambda *_a, **_k: None,
+        render_controller_overlay_eye=lambda *_a: None,
+    )
+    presenter._initialize_controller_eye_composition_layers(presenter.filament_bridge)
+    return presenter
+
+
+def test_controller_layer_is_allocated_on_first_visible_controller(monkeypatch) -> None:
+    created: list = []
+    presenter = _lazy_controller_presenter(monkeypatch, created)
+    views = [object(), object()]
+
+    # Available before allocation, so the screen stays on its own Quad/Cylinder.
+    assert presenter._controller_eye_composition_available is True
+    presenter._filament_controller_overlay_empty = True
+    assert presenter._render_controller_composition_layer(views) is None
+    assert created == []
+
+    presenter._filament_controller_overlay_empty = False
+    assert presenter._render_controller_composition_layer(views) == "controller-layer"
+    assert presenter._render_controller_composition_layer(views) == "controller-layer"
+    assert created == [(64, 32), (64, 32)]
+
+    presenter._filament_controller_overlay_empty = True
+    assert presenter._render_controller_composition_layer(views) is None
+
+
+def test_controller_layer_allocation_failure_returns_screen_to_projection(monkeypatch) -> None:
+    created: list = []
+    presenter = _lazy_controller_presenter(monkeypatch, created, fail=True)
+    presenter._filament_controller_overlay_empty = False
+
+    assert presenter._render_controller_composition_layer([object(), object()]) is None
+    assert presenter._controller_eye_composition_available is False
+    assert presenter._controller_eye_composition_swapchains == []
+
+
 def test_projection_skip_ignores_tracked_grip_without_visible_overlay() -> None:
     presenter = OpenXrVulkanPresenter()
     presenter._screen_quad_reprojection_requested = True

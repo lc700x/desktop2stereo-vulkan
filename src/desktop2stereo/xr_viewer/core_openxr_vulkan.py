@@ -253,6 +253,10 @@ _OPENXR_MEDIA_VOLUME_UPDATE_INTERVAL_SECONDS = 0.1
 # that the XR compositor may still be reading (VDXR VkErrorDeviceLost).
 _QUAD_SWAPCHAIN_CACHE_SECONDS = 5.0
 _QUAD_SWAPCHAIN_CACHE_MAX_ENTRIES = 2
+# Auto render scale stops supersampling at this eye edge (the widest per-eye
+# panel among the headset presets). It never goes below the runtime's
+# recommended size, and manual render scale is not limited.
+OPENXR_AUTO_EYE_MAX_EDGE = 3840
 
 
 def _coalesce_desktop_settings_actions(
@@ -1202,7 +1206,6 @@ class OpenXrVulkanPresenter(
         self.swapchains: list[_EyeSwapchain] = []
         self._controller_composition_swapchain: _EyeSwapchain | None = None
         self._controller_eye_composition_swapchains: list[_EyeSwapchain] = []
-        self._controller_eye_composition_depths: list[VulkanDepthAttachment] = []
         self._controller_eye_composition_available = False
         self._controller_composition_layer_logged = False
         self._controller_depth_composition_logged = False
@@ -11434,12 +11437,6 @@ class OpenXrVulkanPresenter(
             except Exception:
                 pass
         self._controller_eye_composition_swapchains.clear()
-        for depth in self._controller_eye_composition_depths:
-            try:
-                depth.close()
-            except Exception:
-                pass
-        self._controller_eye_composition_depths.clear()
         self._controller_eye_composition_available = False
         for attachment in self._filament_depth_attachments:
             try:
@@ -12053,6 +12050,23 @@ class OpenXrVulkanPresenter(
             raise OpenXrVulkanUnavailableError(
                 "PRIMARY_STEREO view configuration is unavailable"
             )
+        if self._openxr_render_scale_auto:
+            # Preset scales assume the vendor's small default eye buffer. A
+            # runtime already set to supersample (PICO at 5184px) would be
+            # multiplied again and exhaust VRAM.
+            longest = max(
+                max(view.recommended_image_rect_width, view.recommended_image_rect_height)
+                for view in view_configs[:2]
+            )
+            capped = max(1.0, OPENXR_AUTO_EYE_MAX_EDGE / float(longest))
+            if capped < float(render_scale):
+                print(
+                    "[OpenXRViewer] Automatic render scale limited by eye size: "
+                    f"requested={float(render_scale):.2f}x effective={capped:.2f}x "
+                    f"max_edge={OPENXR_AUTO_EYE_MAX_EDGE}",
+                    flush=True,
+                )
+                render_scale = capped
         eye_extents = []
         for view_config in view_configs[:2]:
             width = _scaled_dimension(
@@ -12392,9 +12406,6 @@ class OpenXrVulkanPresenter(
         for eye in reversed(self._controller_eye_composition_swapchains):
             self._destroy_projection_swapchain(eye)
         self._controller_eye_composition_swapchains.clear()
-        for depth in self._controller_eye_composition_depths:
-            depth.close()
-        self._controller_eye_composition_depths.clear()
         self._controller_eye_composition_available = False
         for attachment in self._filament_depth_attachments:
             attachment.close()
@@ -12463,15 +12474,15 @@ class OpenXrVulkanPresenter(
 
     def _create_projection_swapchain(
         self, width: int, height: int, *, array_size: int = 1,
-        sampled: bool = False,
     ) -> _EyeSwapchain:
         xr = self.xr
+        # The compositor samples these images. Without SAMPLED, PICO's runtime
+        # keeps its own 3-image ring per eye and copies every frame into it.
         usage_flags = (
             xr.SwapchainUsageFlags.COLOR_ATTACHMENT_BIT
             | xr.SwapchainUsageFlags.TRANSFER_DST_BIT
+            | xr.SwapchainUsageFlags.SAMPLED_BIT
         )
-        if sampled:
-            usage_flags |= xr.SwapchainUsageFlags.SAMPLED_BIT
         if self._preview_queue is not None or (self._filament_multiview_layer_readback_requested and array_size >= 2):
             usage_flags |= xr.SwapchainUsageFlags.TRANSFER_SRC_BIT
         create_info = xr.SwapchainCreateInfo(
@@ -12488,7 +12499,7 @@ class OpenXrVulkanPresenter(
         if startup_trace:
             print(
                 "[OpenXRViewer] Startup trace: xrCreateSwapchain begin "
-                f"size={width}x{height} array={array_size} sampled={int(sampled)}",
+                f"size={width}x{height} array={array_size}",
                 flush=True,
             )
         try:
@@ -13904,7 +13915,11 @@ class OpenXrVulkanPresenter(
             file_reader.shutdown(wait=True)
 
     def _initialize_controller_eye_composition_layers(self, bridge: Any) -> None:
-        """Create independent transparent per-eye targets for full Filament controls."""
+        """Decide whether full Filament controls get their own per-eye layer.
+
+        The targets are allocated on first use: two full-size eye swapchains
+        cost hundreds of MiB that an idle dark room never shows.
+        """
         self._controller_eye_composition_available = False
         if (
             self._vulkan_controller_proxy_enabled
@@ -13920,51 +13935,46 @@ class OpenXrVulkanPresenter(
             )
         ):
             return
+        self._controller_eye_composition_available = True
+        print(
+            "[OpenXRViewer] Full Filament controller Projection available: "
+            "screen Quad may stay active",
+            flush=True,
+        )
+
+    def _create_controller_eye_composition_targets(self, bridge: Any) -> None:
+        """Allocate the transparent per-eye targets; disable the layer on failure."""
+        eye_targets: list[_EyeSwapchain] = []
         try:
-            eye_targets: list[_EyeSwapchain] = []
-            depths: list[VulkanDepthAttachment] = []
             for eye in self.swapchains:
                 eye_targets.append(
                     self._create_projection_swapchain(eye.width, eye.height)
                 )
-                depths.append(VulkanDepthAttachment(
-                    self.vulkan,
-                    eye.width,
-                    eye.height,
-                    label=f"openxr-controller-overlay-eye{len(depths)}",
-                ))
             for eye_index, eye_target in enumerate(eye_targets):
-                depth = depths[eye_index]
+                # The translucent controller View draws into Filament's own
+                # buffers and blits here, so no depth image is borrowed.
                 bridge.create_controller_overlay_eye_swapchain(
                     eye_index,
                     (image.image for image in eye_target.images),
                     format=self.swapchain_format,
                     width=eye_target.width,
                     height=eye_target.height,
-                    depth_image=depth.image,
-                    depth_format=depth.format,
+                    depth_image=None,
+                    depth_format=0,
                 )
             self._controller_eye_composition_swapchains = eye_targets
-            self._controller_eye_composition_depths = depths
-            self._controller_eye_composition_available = True
             print(
                 "[OpenXRViewer] Full Filament controller Projection ready: "
-                "per-eye transparent swapchains=2; screen Quad may stay active",
+                "per-eye transparent swapchains=2",
                 flush=True,
             )
         except Exception as exc:
-            for eye in reversed(locals().get("eye_targets", [])):
+            for eye in reversed(eye_targets):
                 try:
                     self._destroy_projection_swapchain(eye)
                 except Exception:
                     pass
-            for depth in locals().get("depths", []):
-                try:
-                    depth.close()
-                except Exception:
-                    pass
-            self._controller_eye_composition_swapchains.clear()
-            self._controller_eye_composition_depths.clear()
+            self._controller_eye_composition_available = False
             print(
                 "[OpenXRViewer] Full Filament controller Projection unavailable; "
                 f"using shared screen Projection: {type(exc).__name__}: {exc}",
@@ -18142,6 +18152,8 @@ class OpenXrVulkanPresenter(
             or self._vulkan_controller_proxy_enabled
             or self._single_sbs_projection_active
             or getattr(self, "_filament_controller_overlay_empty", False)
+            # The per-eye layer draws the same controls above the screen.
+            or getattr(self, "_controller_eye_composition_available", False)
         ):
             return
         if not bool(getattr(bridge, "controller_overlay_abi_available", False)):
@@ -18275,7 +18287,12 @@ class OpenXrVulkanPresenter(
             # Older bridges finish their bounded startup tracing in end_frame,
             # which the controller-only ABI does not call. Warm up both eyes
             # first so skipping backgrounds cannot turn tracing into frame logs.
-            and self._filament_background_frame_count >= 8
+            # The per-eye controller layer never uses that ABI, and warming up
+            # would allocate full-size HDR buffers that stay resident.
+            and (
+                self._filament_background_frame_count >= 8
+                or getattr(self, "_controller_eye_composition_available", False)
+            )
             and profile_allows_skip
             and not self.config.filament_glb_path
             and not self.config.filament_panorama_path
@@ -18306,6 +18323,7 @@ class OpenXrVulkanPresenter(
             and not self._vulkan_projection_quality_chain_requested
             and clear_alpha == 0.0
             and not getattr(self, "_filament_controller_overlay_empty", False)
+            and not getattr(self, "_controller_eye_composition_available", False)
             and callable(getattr(self.filament_bridge, "render_controller_overlay", None))
         )
 
@@ -18318,6 +18336,16 @@ class OpenXrVulkanPresenter(
             return None
         started = time.perf_counter()
         if getattr(self, "_controller_eye_composition_available", False):
+            # Nothing to show: skip the layer. Only the empty dark room may,
+            # because rendering it also leaves Filament's clear alpha at 0,
+            # which room and panorama backgrounds depend on.
+            if (
+                getattr(self, "_filament_controller_overlay_empty", False)
+                and self._can_skip_filament_background()
+            ):
+                return None
+            if not self._controller_eye_composition_swapchains:
+                self._create_controller_eye_composition_targets(bridge)
             if len(self._controller_eye_composition_swapchains) != 2 or len(views) < 2:
                 self._controller_eye_composition_available = False
                 return None

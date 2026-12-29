@@ -573,14 +573,14 @@ class FilamentVulkanBridge:
         if not self._controller_eye_composition_layer_abi_available:
             raise FilamentBridgeError("Per-eye controller composition ABI is unavailable")
         values = [ctypes.c_void_p(_as_pointer_value(image)) for image in image_handles]
-        if not values or depth_image is None:
-            raise ValueError("per-eye controller swapchain requires images and depth")
+        if not values:
+            raise ValueError("per-eye controller swapchain requires images")
         array_type = ctypes.c_void_p * len(values)
+        depth = None if depth_image is None else ctypes.c_void_p(_as_pointer_value(depth_image))
         self._check_result(
             self._library.filament_bridge_create_controller_overlay_eye_swapchain_with_depth(
                 self._handle, int(eye_index), array_type(*values), len(values),
-                int(format), int(width), int(height),
-                ctypes.c_void_p(_as_pointer_value(depth_image)), int(depth_format),
+                int(format), int(width), int(height), depth, int(depth_format),
             ),
             "create_controller_overlay_eye_swapchain",
         )

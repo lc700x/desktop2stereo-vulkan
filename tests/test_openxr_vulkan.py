@@ -600,6 +600,8 @@ def test_projection_swapchain_retries_runtime_failure_once() -> None:
     assert len(attempts) == 2
     assert attempts[0][0] is attempts[1][0] is presenter.session
     assert attempts[0][1] is attempts[1][1]
+    # Color attachment, transfer destination and sampled by the compositor.
+    assert attempts[0][1].usage_flags == 1 | 2 | 16
 
 
 def test_projection_swapchains_use_runtime_recommendation_times_render_scale() -> None:
@@ -626,6 +628,34 @@ def test_projection_swapchains_use_runtime_recommendation_times_render_scale() -
     presenter._create_projection_swapchains_for_scale(1.5)
 
     assert created == [(1500, 1200), (1350, 1050)]
+
+
+@pytest.mark.parametrize(
+    ("auto", "recommended", "edge"),
+    (
+        (True, 5184, 5184),  # already supersampled: keep the runtime's own size
+        (False, 5184, 7465),
+        (True, 3000, 3840),
+        (True, 1504, 2166),
+    ),
+)
+def test_auto_render_scale_caps_supersampled_runtime_eye_size(auto: bool, recommended: int, edge: int) -> None:
+    presenter = OpenXrVulkanPresenter(OpenXrVulkanConfig(render_scale_auto=auto))
+    view = SimpleNamespace(
+        recommended_image_rect_width=recommended,
+        recommended_image_rect_height=recommended,
+        max_image_rect_width=8192,
+        max_image_rect_height=8192,
+    )
+    presenter._view_configuration_views = (view, view)
+    created = []
+    presenter._create_projection_swapchain = lambda width, height, **_kwargs: (
+        created.append((width, height)) or SimpleNamespace()
+    )
+
+    presenter._create_projection_swapchains_for_scale(1.44)
+
+    assert created == [(edge, edge), (edge, edge)]
 
 
 def test_single_sbs_projection_uses_proxy_controller_layer() -> None:
@@ -2803,7 +2833,7 @@ def test_controller_deferred_batch_drain_runs_when_finish_wait_fails() -> None:
 
 @pytest.mark.parametrize(
     "guard",
-    [None, "startup", "room", "multiview", "passthrough", "projection_only", "legacy_order", "old_bridge"],
+    [None, "startup", "room", "multiview", "passthrough", "projection_only", "legacy_order", "old_bridge", "per_eye_layer"],
 )
 def test_empty_filament_background_skip_preserves_nonempty_and_legacy_paths(guard) -> None:
     presenter = OpenXrVulkanPresenter()
@@ -2824,7 +2854,11 @@ def test_empty_filament_background_skip_preserves_nonempty_and_legacy_paths(guar
         presenter._filament_controller_overlay_after_composer = False
     elif guard == "old_bridge":
         presenter.filament_bridge.controller_overlay_abi_available = False
-    assert presenter._can_skip_filament_background() is (guard in (None, "passthrough"))
+    elif guard == "per_eye_layer":
+        # The per-eye controller layer needs no warm-up frames.
+        presenter._filament_background_frame_count = 0
+        presenter._controller_eye_composition_available = True
+    assert presenter._can_skip_filament_background() is (guard in (None, "passthrough", "per_eye_layer"))
 
 
 @pytest.mark.parametrize(
