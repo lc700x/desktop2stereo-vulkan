@@ -3190,7 +3190,7 @@ class OpenXrVulkanPresenter(
                             item
                             for layer in (controller_layer, controller_proxy_layer)
                             if layer is not None
-                            # SteamVR gets one quad per eye instead of a projection layer.
+                            # SteamVR and PICO get one quad per eye, not a projection layer.
                             for item in (layer if isinstance(layer, list) else [layer])
                         ]
                         ordered_layers = self._order_quad_and_controller_layers(*controller_layers)
@@ -13924,11 +13924,6 @@ class OpenXrVulkanPresenter(
         cost hundreds of MiB that an idle dark room never shows.
         """
         self._controller_eye_composition_available = False
-        # PICO's compositor ignores alpha on projection layers under the opaque
-        # blend mode, so a second transparent one blacks out the screen under
-        # it. Draw the controls into the single projection there instead.
-        if "pico" in str(getattr(self, "_openxr_runtime_name", "") or "").casefold():
-            return
         if (
             self._vulkan_controller_proxy_enabled
             or self._multiview_active
@@ -18429,7 +18424,9 @@ class OpenXrVulkanPresenter(
         flags = self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT
         # SteamVR draws quad layers over projection layers whatever the submission
         # order, so there the screen and keyboard would cover the controllers.
-        if self._steamvr_runtime_active():
+        # PICO ignores alpha on projection layers under the opaque blend mode, so
+        # a transparent one blacks out the glow and screen; its quads keep alpha.
+        if self._pico_runtime_active() or self._steamvr_runtime_active():
             return builder.view_quad_layers(
                 views, swapchains, layer_flags=flags, distance=self._CONTROLLER_QUAD_DISTANCE_M
             )
@@ -20835,7 +20832,10 @@ class OpenXrVulkanPresenter(
                 eye_index=eye_index, sub_image_rect=rect,
                 next_ptr=next_ptr,
             )
-            if cylinder_layer is not None:
+            if isinstance(cylinder_layer, list):  # PICO's flat chords
+                layers.extend(cylinder_layer)
+                layer_types.extend(["QuadStrip"] * len(cylinder_layer))
+            elif cylinder_layer is not None:
                 layers.append(cylinder_layer)
                 layer_types.append("CylinderKHR")
             else:
@@ -22539,8 +22539,8 @@ class OpenXrVulkanPresenter(
         if self._openxr_layer_limit is None:
             return
         # Reserve the panorama, scene and controller layers beside the screen;
-        # SteamVR's controller layer is two quads.
-        reserved = 4 if self._steamvr_runtime_active() else 3
+        # SteamVR's and PICO's controller layer is two quads.
+        reserved = 4 if self._steamvr_runtime_active() or self._pico_runtime_active() else 3
         budget = self._openxr_layer_limit - reserved - len(self._last_screen_quad_layers) - foreground_count
         while regular and sum(len(item[0]) for item in regular) > budget:
             regular.remove(max(regular, key=lambda item: len(item[0])))
@@ -22977,22 +22977,59 @@ class OpenXrVulkanPresenter(
             )
         )
         x, y, span_x, span_y = sub_image_rect or (0, 0, width, height)
-        cylinder_kwargs: dict[str, Any] = {}
+        layer_kwargs: dict[str, Any] = {
+            "layer_flags": self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT,
+            "space": self.reference_space,
+            "eye_visibility": eye_visibility,
+        }
         if next_ptr is not None:
-            cylinder_kwargs["next"] = next_ptr
-        return self.xr.CompositionLayerCylinderKHR(
-            **cylinder_kwargs,
-            layer_flags=self.xr.CompositionLayerFlags.BLEND_TEXTURE_SOURCE_ALPHA_BIT,
-            space=self.reference_space,
-            eye_visibility=eye_visibility,
-            sub_image=self.xr.SwapchainSubImage(
+            layer_kwargs["next"] = next_ptr
+
+        def sub_image(left: int, span: int):
+            return self.xr.SwapchainSubImage(
                 swapchain=entry["swapchain"],
                 image_rect=self.xr.Rect2Di(
-                    offset=self.xr.Offset2Di(x=x, y=y),
-                    extent=self.xr.Extent2Di(width=span_x, height=span_y),
+                    offset=self.xr.Offset2Di(x=left, y=y),
+                    extent=self.xr.Extent2Di(width=span, height=span_y),
                 ),
                 image_array_index=0,
-            ),
+            )
+
+        if self._pico_runtime_active():
+            # PICO's runtime draws the right eye of a CylinderKHR layer with the
+            # left eye's field of view, so send the arc as flat quad chords.
+            # They must all be one size: PICO draws every quad of a swapchain
+            # with the mesh of the last one submitted. Its 16-layer limit
+            # leaves room for 4 strips per eye beside the FPS panel.
+            count = max(3, min(4, math.ceil(central_angle / 0.25)))
+            step = central_angle / count
+            chord = self.xr.Extent2Df(width=2.0 * radius * math.sin(step / 2.0), height=axis_extent)
+            distance = radius * math.cos(step / 2.0)
+            strips = []
+            for index in range(count):
+                angle = (index + 0.5) * step - central_angle / 2.0
+                cos_angle, sin_angle = math.cos(angle), math.sin(angle)
+                strip = np.array((
+                    (cos_angle, 0.0, -sin_angle, distance * sin_angle),
+                    (0.0, 1.0, 0.0, 0.0),
+                    (sin_angle, 0.0, cos_angle, -distance * cos_angle),
+                    (0.0, 0.0, 0.0, 1.0),
+                ))
+                strip_position, strip_rotation = self._overlay_pose_from_matrix(pose_matrix @ strip)
+                left, right = index * span_x // count, (index + 1) * span_x // count
+                strips.append(self.xr.CompositionLayerQuad(
+                    **layer_kwargs,
+                    sub_image=sub_image(x + left, right - left),
+                    pose=self.xr.Posef(
+                        orientation=self.xr.Quaternionf(**dict(zip("xyzw", map(float, strip_rotation)))),
+                        position=self.xr.Vector3f(**dict(zip("xyz", map(float, strip_position)))),
+                    ),
+                    size=chord,
+                ))
+            return strips
+        return self.xr.CompositionLayerCylinderKHR(
+            **layer_kwargs,
+            sub_image=sub_image(x, span_x),
             pose=self.xr.Posef(
                 orientation=self.xr.Quaternionf(x=qx, y=qy, z=qz, w=qw),
                 position=self.xr.Vector3f(

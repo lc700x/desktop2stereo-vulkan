@@ -59,6 +59,9 @@ class CoreControllerPoseMixin:
     def _steamvr_runtime_active(self) -> bool:
         return "steamvr" in str(getattr(self, "_openxr_runtime_name", "") or "").casefold()
 
+    def _pico_runtime_active(self) -> bool:
+        return "pico" in str(getattr(self, "_openxr_runtime_name", "") or "").casefold()
+
     def _restore_huawei_left_poses(self) -> None:
         """Rebuild the left grip and aim poses the huaweiVR SteamVR driver omits.
 

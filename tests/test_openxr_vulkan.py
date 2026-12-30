@@ -14067,6 +14067,74 @@ def test_build_screen_quad_layers_vertical_maps_crop_into_transposed_swapchain()
         ) == (24, 32, 168, 288)
 
 
+@pytest.mark.parametrize("axis", ["horizontal", "vertical"])
+def test_pico_curved_screen_is_sent_as_equal_flat_strips_on_the_cylinder_arc(axis) -> None:
+    presenter = OpenXrVulkanPresenter()
+
+    class FakeXr:
+        CompositionLayerFlags = SimpleNamespace(BLEND_TEXTURE_SOURCE_ALPHA_BIT=1)
+        EyeVisibility = SimpleNamespace(BOTH="both", LEFT="left", RIGHT="right")
+        CompositionLayerCylinderKHR = staticmethod(lambda **kwargs: kwargs)
+        CompositionLayerQuad = staticmethod(lambda **kwargs: kwargs)
+        SwapchainSubImage = staticmethod(lambda **kwargs: kwargs)
+        Rect2Di = staticmethod(lambda **kwargs: kwargs)
+        Offset2Di = staticmethod(lambda **kwargs: kwargs)
+        Extent2Di = staticmethod(lambda **kwargs: kwargs)
+        Extent2Df = staticmethod(lambda **kwargs: kwargs)
+        Posef = staticmethod(lambda **kwargs: kwargs)
+        Quaternionf = staticmethod(lambda **kwargs: kwargs)
+        Vector3f = staticmethod(lambda **kwargs: kwargs)
+
+    presenter.xr = FakeXr()
+    presenter.reference_space = "reference"
+    presenter._openxr_cylinder_supported = True
+    presenter._screen_curved = True
+    presenter._screen_curve_axis = axis
+    presenter._screen_curve_half_angle = 0.349
+    presenter._filament_screen = ((0.1, 0.2, -2.0), 2.4, 1.35, (20.0, -5.0, 0.0))
+    presenter._screen_quad_edge_alpha = False
+    presenter._quad_swapchains = [
+        SimpleNamespace(handle=f"eye-{eye}", width=3840, height=2160) for eye in (0, 1)
+    ]
+
+    def matrix(pose):
+        result = _xr_quat_to_mat4(SimpleNamespace(**pose["orientation"])).astype(np.float64)
+        result[:3, 3] = [pose["position"][name] for name in "xyz"]
+        return result
+
+    cylinders, _types = presenter._build_screen_quad_layers()
+    presenter._openxr_runtime_name = "PICO XR Runtime"
+    strips, types = presenter._build_screen_quad_layers()
+
+    assert types == ["QuadStrip"] * 6
+    assert [strip["eye_visibility"] for strip in strips] == ["left"] * 3 + ["right"] * 3
+    # PICO draws every quad of one swapchain with the last one's mesh.
+    assert all(strip["size"] == strips[0]["size"] for strip in strips)
+
+    cylinder = cylinders[0]
+    arc = matrix(cylinder["pose"])
+    radius, half = cylinder["radius"], cylinder["central_angle"] / 2.0
+
+    def on_arc(angle):
+        return (arc @ (radius * math.sin(angle), 0.0, -radius * math.cos(angle), 1.0))[:3]
+
+    for eye_strips in (strips[:3], strips[3:]):
+        rects = [strip["sub_image"]["image_rect"] for strip in eye_strips]
+        assert [rect["offset"]["x"] for rect in rects] == [0, 1280, 2560]
+        assert [rect["extent"] for rect in rects] == [{"width": 1280, "height": 2160}] * 3
+        for index, strip in enumerate(eye_strips):
+            pose = matrix(strip["pose"])
+            reach = pose[:3, 0] * strip["size"]["width"] / 2.0
+            start = -half + 2.0 * half * index / 3
+            # Both edges sit on the cylinder, so neighbouring strips meet.
+            np.testing.assert_allclose(pose[:3, 3] - reach, on_arc(start), atol=1e-5)
+            np.testing.assert_allclose(pose[:3, 3] + reach, on_arc(start + 2.0 * half / 3), atol=1e-5)
+            assert np.dot(pose[:3, 2], arc[:3, 3] - pose[:3, 3]) > 0.0
+            assert strip["size"]["height"] == pytest.approx(
+                radius * cylinder["central_angle"] / cylinder["aspect_ratio"]
+            )
+
+
 def test_vertical_curve_quad_glow_falls_back_to_projection_layer(monkeypatch) -> None:
     presenter = OpenXrVulkanPresenter()
     presenter.vulkan = object()
@@ -14635,6 +14703,12 @@ def test_layer_limit_drops_the_largest_info_panel_before_any_ui() -> None:
     presenter._openxr_layer_limit = 16
     presenter._fit_info_panels_to_layer_limit(panels, 6)
     assert [spec for _layers, spec in panels] == ["osd", "help"]
+
+    # PICO's controller layer is two quads, so one optional layer less fits.
+    presenter._openxr_runtime_name = "PICO XR Runtime"
+    panels = [(["a"] * 4, "a"), (["b"] * 3, "b")]
+    presenter._fit_info_panels_to_layer_limit(panels, 4)
+    assert [spec for _layers, spec in panels] == ["b"]
 
 
 def test_layer_limit_survives_a_runtime_that_closes_the_rejected_frame() -> None:
