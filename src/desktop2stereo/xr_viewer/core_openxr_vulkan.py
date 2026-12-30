@@ -1680,6 +1680,7 @@ class OpenXrVulkanPresenter(
             else 0.0
         )
         self._controller_b_button_local: np.ndarray | None = None
+        self._controller_face_shown = False
         self._controller_b_button_resolved = False
         self._controller_inputs = ({}, {})
         self._last_controller_input_error: str | None = None
@@ -22709,6 +22710,15 @@ class OpenXrVulkanPresenter(
                 "geometry", "tracking unavailable", "right grip or head pose missing"
             )
             return None
+        # The callout points at the right controller, so it hides with it.
+        if self._controller_input_disabled or (
+            float(self._frame_now or 0.0) - float(self._laser_last_move_r)
+            > self._LASER_HIDE_AFTER
+        ):
+            self._report_controller_guide_state(
+                "geometry", "hidden", "right controller is hidden"
+            )
+            return None
         grip = np.asarray(self._grip_mat_r, dtype=np.float64)
         head_position = np.asarray(self._head_position_w, dtype=np.float64)
         if (
@@ -22739,6 +22749,12 @@ class OpenXrVulkanPresenter(
         def normalized(vector):
             vector = np.asarray(vector, dtype=np.float64)
             return vector / max(float(np.linalg.norm(vector)), 1e-6)
+
+        if not self._controller_face_turned_to_head(grip, to_head):
+            self._report_controller_guide_state(
+                "geometry", "hidden", "button face is not turned to the head"
+            )
+            return None
 
         button_position = self._controller_b_button_world_position()
         if button_position is None:
@@ -22824,6 +22840,41 @@ class OpenXrVulkanPresenter(
             )
             self._controller_b_button_resolved = True
         return self._controller_b_button_local
+
+    def _controller_face_turned_to_head(self, grip, to_head) -> bool:
+        """Whether the right A/B face stands upright and looks at the head."""
+        rotation = euler_to_mat4(
+            0.0, math.radians(self._controller_calibration_rotation_deg), 0.0
+        )[:3, :3]
+        normal = grip[:3, :3] @ rotation @ self._controller_face_normal()
+        normal /= max(float(np.linalg.norm(normal)), 1e-6)
+        # Show within 45 degrees, keep until 55 so hand tremor cannot flicker it.
+        limit = math.cos(math.radians(55.0 if self._controller_face_shown else 45.0))
+        upright = abs(float(normal[1])) <= math.sin(math.acos(limit))
+        face, head = normal[[0, 2]], np.asarray(to_head)[[0, 2]]
+        length = float(np.linalg.norm(face) * np.linalg.norm(head))
+        self._controller_face_shown = bool(
+            upright and length > 1e-6 and float(face @ head) >= limit * length
+        )
+        return self._controller_face_shown
+
+    def _controller_face_normal(self) -> np.ndarray:
+        """Model-local normal of the face carrying A, B and the thumbstick."""
+        glb = getattr(self._controller_brand, "right_glb", None)
+        if glb is not None and not self._vulkan_controller_proxy_enabled:
+            points = [
+                controller_button_local_position(str(glb), name)
+                for name in ("a_button", "b_button", "thumbstick")
+            ]
+            if all(point is not None for point in points):
+                a, b, stick = (np.asarray(point, dtype=np.float64) for point in points)
+                normal = np.cross(b - a, stick - a)
+                length = float(np.linalg.norm(normal))
+                if length > 1e-9:
+                    # The face is on top of the model.
+                    return normal / (length if normal[1] >= 0.0 else -length)
+        # No usable nodes: the direction the bundled models share.
+        return np.asarray((0.0, 0.8, -0.6), dtype=np.float64)
 
     def _controller_b_button_world_position(self):
         if self._grip_mat_r is None:

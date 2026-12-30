@@ -517,3 +517,41 @@ def test_pico_runtime_gets_no_second_projection_layer(monkeypatch, runtime, sepa
     presenter._initialize_controller_eye_composition_layers(presenter.filament_bridge)
 
     assert presenter._controller_eye_composition_available is separate_layer
+
+
+@pytest.mark.parametrize(("idle_seconds", "shown"), ((0.0, True), (30.0, False)))
+def test_b_tooltip_hides_with_the_idle_right_controller(idle_seconds, shown) -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._controller_brand = None
+    presenter._controller_calibration_rotation_deg = 0.0
+    presenter._grip_mat_r = _right_grip_pitched(_FACE_TO_HEAD_DEG)
+    presenter._head_position_w = np.asarray((0.0, 0.3, 0.4))
+    presenter._frame_now = 100.0
+    presenter._laser_last_move_r = 100.0 - idle_seconds
+
+    assert (presenter._controller_guide_geometry() is not None) is shown
+
+
+# Pitches the fallback face normal (0, 0.8, -0.6) to point along +Z.
+_FACE_TO_HEAD_DEG = 126.87
+
+
+def _right_grip_pitched(degrees: float) -> np.ndarray:
+    grip = np.eye(4)
+    c, s = np.cos(np.radians(degrees)), np.sin(np.radians(degrees))
+    grip[1:3, 1:3] = ((c, -s), (s, c))
+    return grip
+
+
+@pytest.mark.parametrize(
+    ("turned_away_deg", "shown"),
+    ((0.0, True), (40.0, True), (-40.0, True), (60.0, False), (-60.0, False), (180.0, False)),
+)
+def test_b_tooltip_needs_the_button_face_upright_toward_the_head(turned_away_deg, shown) -> None:
+    presenter = OpenXrVulkanPresenter()
+    presenter._controller_brand = None
+    presenter._controller_calibration_rotation_deg = 0.0
+    presenter._grip_mat_r = _right_grip_pitched(_FACE_TO_HEAD_DEG + turned_away_deg)
+    presenter._head_position_w = np.asarray((0.0, 0.3, 0.4))
+
+    assert (presenter._controller_guide_geometry() is not None) is shown

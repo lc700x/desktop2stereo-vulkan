@@ -920,6 +920,7 @@ def test_controller_callout_texture_keeps_controller_center_transparent() -> Non
 
 def test_controller_guide_pose_hides_beyond_headset_distance() -> None:
     presenter = OpenXrVulkanPresenter()
+    presenter._controller_face_turned_to_head = lambda *_: True
     presenter._grip_mat_r = np.eye(4, dtype=np.float64)
     presenter._aim_mat_r = np.eye(4, dtype=np.float64)
     presenter._head_position_w = np.asarray((0.0, 0.0, 0.4), dtype=np.float64)
@@ -1212,6 +1213,7 @@ def test_controller_button_position_does_not_require_opengl_renderer(
 
 def test_controller_guide_stays_head_facing_while_endpoint_follows_b_button() -> None:
     presenter = OpenXrVulkanPresenter()
+    presenter._controller_face_turned_to_head = lambda *_: True
     presenter._head_position_w = np.asarray((0.0, 0.0, 0.2), dtype=np.float64)
     presenter._grip_mat_r = np.eye(4, dtype=np.float64)
     presenter._aim_mat_r = np.eye(4, dtype=np.float64)
@@ -1657,6 +1659,7 @@ def test_screen_geometry_uses_capture_aspect_over_stale_render_metadata() -> Non
 
 def test_filament_controller_guide_tracks_geometry_and_visibility() -> None:
     presenter = OpenXrVulkanPresenter()
+    presenter._controller_face_turned_to_head = lambda *_: True
     presenter._head_position_w = np.asarray((0.0, 0.0, 0.2), dtype=np.float64)
     presenter._grip_mat_r = np.eye(4, dtype=np.float64)
     presenter._controller_b_button_local = np.asarray(
@@ -1721,6 +1724,7 @@ def test_filament_controller_guide_does_not_require_controller_model() -> None:
 
 def test_controller_guide_geometry_handles_vertical_head_direction() -> None:
     presenter = OpenXrVulkanPresenter()
+    presenter._controller_face_turned_to_head = lambda *_: True
     presenter._head_position_w = np.asarray((0.0, 1.0, 0.0), dtype=np.float64)
     presenter._grip_mat_r = np.eye(4, dtype=np.float64)
     presenter._controller_brand = None
