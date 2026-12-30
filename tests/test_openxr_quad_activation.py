@@ -505,3 +505,15 @@ def test_moving_controller_brings_projection_back_to_refresh_visibility(idle_sec
     presenter._laser_last_move_r = 100.0 - idle_seconds
 
     assert presenter._can_skip_projection_layer_for_quad() is skips
+
+
+@pytest.mark.parametrize(
+    ("runtime", "separate_layer"), (("PICO XR Runtime", False), ("SteamVR/OpenXR", True))
+)
+def test_pico_runtime_gets_no_second_projection_layer(monkeypatch, runtime, separate_layer) -> None:
+    presenter = _lazy_controller_presenter(monkeypatch, [])
+    presenter._openxr_runtime_name = runtime
+
+    presenter._initialize_controller_eye_composition_layers(presenter.filament_bridge)
+
+    assert presenter._controller_eye_composition_available is separate_layer

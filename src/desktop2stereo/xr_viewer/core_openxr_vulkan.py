@@ -13923,6 +13923,11 @@ class OpenXrVulkanPresenter(
         cost hundreds of MiB that an idle dark room never shows.
         """
         self._controller_eye_composition_available = False
+        # PICO's compositor ignores alpha on projection layers under the opaque
+        # blend mode, so a second transparent one blacks out the screen under
+        # it. Draw the controls into the single projection there instead.
+        if "pico" in str(getattr(self, "_openxr_runtime_name", "") or "").casefold():
+            return
         if (
             self._vulkan_controller_proxy_enabled
             or self._multiview_active
